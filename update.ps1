@@ -1,0 +1,20 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param([string]$ProjectDirectory = (Join-Path $HOME 'AI-Team-Lab'), [string]$ConfigDirectory)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$origin = & git -C $PSScriptRoot remote get-url origin
+if ($LASTEXITCODE -ne 0 -or $origin -ne 'https://github.com/smakdenis/astra-harness.git') {
+    throw 'Unexpected source repository.'
+}
+$dirty = & git -C $PSScriptRoot status --porcelain
+if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Save or commit source changes before updating.' }
+$branch = & git -C $PSScriptRoot branch --show-current
+if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Switch the source checkout to main before updating.' }
+& git -C $PSScriptRoot pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw 'Source update failed. Installed project was not changed.' }
+$engine = (Get-Process -Id $PID).Path
+$arguments = @('-ProjectDirectory', $ProjectDirectory)
+if ($ConfigDirectory) { $arguments += @('-ConfigDirectory', $ConfigDirectory) }
+& $engine -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install.ps1') @arguments
+exit $LASTEXITCODE

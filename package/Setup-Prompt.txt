@@ -1,0 +1,17 @@
+Установи или обнови команду Astra из AI-Team-Vision.zip на этом компьютере. Распакуй архив целиком и проверь скрипты, версию OpenCode Desktop (ориентир 2.6.3), путь проекта и активные задачи. Дождись завершения задач. Сохрани чаты, память, аккаунты, личные настройки и файлы. До замены сделай резервную копию.
+
+Если проект уже есть, включая старую команду с 13 ролями без team-memory, обнови его на месте из AI-Team-Migrate. Используй реальный путь вместо стандартного. Не создавай второй проект. При нескольких кандидатах уточни путь.
+Windows PowerShell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Migrate-Team.ps1" -ProjectDirectory "$HOME\AI-Team-Lab" -FilesOnly
+macOS
+bash ./Migrate-Team.sh --project "$HOME/AI-Team-Lab"
+
+Только для новой установки используй папку AI-Team-OpenCode.
+Windows PowerShell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Install-Team.ps1" -FilesOnly
+macOS
+bash ./Install-Team.sh --files-only
+
+Перезагрузи конфигурацию, открой проект TEAM_PROJECT в Desktop. Проверь debug agents, plugin list, 17 стандартных ролей, Dots, team-memory, team-quota, astra-images, lead-context и vercel-token-pass. Проверь Astra High как team-lead, балансировку ChatGPT и Vercel по лимитам, MiMo в резерве и повышение моделей при ошибках. Проверь team-quota status без генераций. Неизвестные остатки пометь явно. Используй существующие подключения. При необходимости открой /connect для OpenAI через ChatGPT и Vercel AI Gateway с ключом только для Token Pass. Секреты ввожу сам в окне авторизации. Не выводить ключи и не записывать в проект. Не запускай платных тестов. Сообщи пути проекта и копии, результаты и что осталось непроверенным.
+
+Проверь, что astra-images совпадает с версией из архива по SHA-256. В ней есть vision/v2/, выбор Terra для простого чтения и Astra для сложного анализа. Не переноси старый кэш с других компьютеров. Сообщи результат проверки.
