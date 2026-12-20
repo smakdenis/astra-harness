@@ -339,6 +339,7 @@ export default Plugin.define({
       const user = messages.findLast(m => m.type === "user")
       if (!user?.text) return
       const report = /^рейтинг команды[.!?]?$/iu.test(user.text.trim())
+      if(!report && !Object.keys(event.tools??{}).length && ["gpt-6.1-terra","gpt-6.1-sol"].includes(event.model.id))return
       if (report && event.tools) {
         for (const key of Object.keys(event.tools)) delete event.tools[key]
       } else if (event.tools && localReadOnly(user.text)) {

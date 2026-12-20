@@ -226,10 +226,52 @@ export default Plugin.define({
       return selected?.id===id&&selected.key===activeKeys.get(id)?selected.key:undefined
     }
 
+    // Per-message records are idempotent on repeated idle notifications.
+    const meterPrefix="usage/v1/"+encodeURIComponent(ctx.location.directory)+"/"
+    await ctx.session.hook("experimental.idle",async ({sessionID})=>{
+      try{
+        const history=await ctx.session.context({sessionID})
+        const start=history.findLastIndex(m=>m.type==="user")
+        if(start<0)return
+        for(const m of history.slice(start+1)){
+          if(m.type!=="assistant" || !m.agent?.startsWith("team-") || m.model?.providerID!=="openai" || !m.tokens || !m.time?.completed || !m.id)continue
+          const t=m.tokens
+          const row={model:m.model.id,at:m.time.completed,input:t.input,output:t.output,reasoning:t.reasoning,cache:t.cache.read+t.cache.write}
+          await ctx.storage.set(meterPrefix+(9999999999999-row.at)+"/"+m.id,row)
+        }
+      }catch{console.warn("team-quota: usage recording failed")}
+    })
+    async function usageReport(){
+      try{
+        const now=Date.now()
+        const models=new Map<string,number[]>()
+        let after:string|undefined
+        do{
+          const page=await ctx.storage.scan({prefix:meterPrefix,after,limit:100})
+          for(const e of page.entries){
+            const r:any=e.value
+            if(now-r.at>86400000){await ctx.storage.remove(e.key);continue}
+            const a=models.get(r.model)??[0,0,0,0,0,0]
+            const u=r.input+r.output+r.reasoning
+            a[0]+=r.input;a[1]+=r.output;a[2]+=r.reasoning;a[3]+=u;a[4]+=r.cache
+            if(now-r.at<=18000000)a[5]+=u
+            models.set(r.model,a)
+          }
+          after=page.next
+        }while(after)
+        if(!models.size)return "\n\nOpenAI в этом проекте: за 24 часа пока нет записей с начала учёта."
+        const totals=[0,0,0,0,0,0]
+        const lines=[...models].map(([model,a])=>{
+          a.forEach((v,i)=>totals[i]+=v)
+          return "| "+model+" | "+a.join(" | ")+" |"
+        })
+        return "\n\nOpenAI / ChatGPT · токены команды в этом проекте за последние 24 ч с начала учёта. Это локальные счётчики завершённых вызовов, не процент подписки.\n\n| Модель | Вход | Выход | Рассуждение | Без кэша | Кэш | За 5 ч без кэша |\n|---|---:|---:|---:|---:|---:|---:|\n"+lines.join("\n")+"\n| Всего | "+totals.join(" | ")+" |"
+      }catch{return "\n\nЛокальные счётчики OpenAI недоступны."}
+    }
     await ctx.rpc.register(api,{
       async status() {
         const rows=await all()
-        return {report:report(rows),providers:JSON.stringify(rows)}
+        return {report:report(rows)+await usageReport(),providers:JSON.stringify(rows)}
       },
     })
 
@@ -240,7 +282,7 @@ export default Plugin.define({
         if(isTracked(event.model.providerID))rememberSession(event.sessionID,event.model.providerID)
         if(/^\s*(?:лимиты команды|лимит команды|team quota)[.!?]?\s*$/iu.test(turn.text)) {
           for(const name of Object.keys(event.tools))delete event.tools[name]
-          event.system.push({type:"text",text:"Верни дословно таблицу из локальной проверки ниже. Не додумывай остатки, не вызывай инструменты.\n"+report(rows)})
+          event.system.push({type:"text",text:"Верни дословно все таблицы из локальной проверки ниже. Не додумывай остатки, не вызывай инструменты.\n"+report(rows)+await usageReport()})
           return
         }
         event.system.push({type:"text",text:leaderGuidance(rows,turn.usage,turn.starts)})

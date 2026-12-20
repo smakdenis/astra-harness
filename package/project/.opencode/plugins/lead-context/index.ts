@@ -45,7 +45,7 @@ export default Plugin.define({
         const user = messages.findLast(message => message.type === "user")
         if(user && !user.files?.length && chooseLead(user.text??"")?.id===event.model.id){
           for(const name of Object.keys(event.tools)) delete event.tools[name]
-          event.system.push({type:"text",text:"Самостоятельный текстовый ответ. Не делегируй. Проверь точность перед ответом."})
+          event.system.push({type:"text",text:"Строгий формат: только результат, без отчёта о ролях, без строк Приняты и Отклонены. Не делегируй. Проверь точность."})
           return
         }
         if (!user || user.files?.length || !textOnly(user.text ?? "")) return

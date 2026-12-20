@@ -63,7 +63,11 @@ const getJSON=async(url, options)=>{
   assert.fail("Unexpected quota endpoint")
 }
 const plugin=new Function("Plugin","Rpc","ToolError","policy","fetch",code)({define:v=>v},{define:v=>v},class extends Error{constructor(o){super(o.message)}},p,getJSON)
+const store=new Map()
+const fixtureRows=[]
 await plugin.setup({
+  location:{directory:'fixture'},
+  storage:{get:k=>store.get(k),set:(k,v)=>store.set(k,v),remove:k=>store.delete(k),scan:({prefix})=>({entries:[...store].filter(([k])=>k.startsWith(prefix)).map(([key,value])=>({key,value}))})},
   integration:{connection:{
     active: async id => id==="vercel"?(connection?{type:"credential",id:connection}:undefined):{type:"credential",id},
     resolve:async connection=>({type:"key",key:connection.id==="xiaomi-token-plan-sgp"?"tp-fixture":fakeSecret}),
@@ -73,11 +77,15 @@ await plugin.setup({
   tool:{hook:async(k,cb)=>toolHooks[k]=cb},
   session:{
     hook:async(k,cb)=>sessionHooks[k]=cb,
-    context:async({sessionID})=>sessionID==="root"?[{type:"user",id:userID,text:"Сделай работу"}]:[],
+    context:async({sessionID})=>sessionID==="root"?[{type:"user",id:userID,text:"Сделай работу"}]:fixtureRows,
     get:async()=>undefined
   }
 })
 const status=await handler()
+fixtureRows.push({type:'user'},{id:'step1',type:'assistant',agent:'team-lead',time:{completed:Date.now()},model:{providerID:'openai',id:'test'},tokens:{input:120,output:12,reasoning:6,cache:{read:400,write:3}}})
+await sessionHooks['experimental.idle']({sessionID:'fixture'})
+await sessionHooks['experimental.idle']({sessionID:'fixture'})
+assert.ok((await handler()).report.includes('| Всего | 120 | 12 | 6 | 138 | 403 | 138 |'))
 assert.doesNotMatch(JSON.stringify(status),/fixture-key-never-log/)
 assert.equal(calls.length,2)
 await handler()
