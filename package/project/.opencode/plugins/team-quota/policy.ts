@@ -20,6 +20,9 @@ export type Snapshot = {
   unit?: "tokens" | "credits" | "usd"
   passActive?: boolean
   monthlyPercent?: number
+  dailyBudget?: number
+  dailyRate?: number
+  projectedLeft?: number
   resetAt?: number
   windows?: Window[]
   cooldownUntil?: number
@@ -234,6 +237,14 @@ export function denyDelegation(role:string,s:Snapshot|undefined,text:string,star
 }
 
 const nfmt=(n:number)=>n.toLocaleString("ru-RU",{maximumFractionDigits:0})
+export function forecast(s:Snapshot,base?:{at:number,left:number}) {
+  if(s.status!=="reported" || !s.resetAt || s.resetAt<=s.checkedAt || s.remaining==null)return s
+  const days=(s.resetAt-s.checkedAt)/86400000
+  const dailyBudget=s.remaining/days
+  if(!base || s.checkedAt-base.at<86400000 || base.left<s.remaining)return {...s,dailyBudget}
+  const dailyRate=(base.left-s.remaining)*86400000/(s.checkedAt-base.at)
+  return {...s,dailyBudget,dailyRate,projectedLeft:Math.max(0,s.remaining-days*dailyRate)}
+}
 export function report(rows:Snapshot[],now=Date.now()):string {
   const lines=rows.map(s=>{
     const value=s.percent==null?"—":s.percent.toFixed(1)+"%"
@@ -241,7 +252,10 @@ export function report(rows:Snapshot[],now=Date.now()):string {
     const amounts=s.unit==="usd" && s.remaining!=null?" (месяц "+usd(s.remaining)+(s.total!=null?" / "+usd(s.total):"")+
       (s.monthlyPercent!=null?", "+s.monthlyPercent.toFixed(1)+"%":"")+")":
       s.remaining!=null&&s.total!=null?" ("+nfmt(s.remaining)+" / "+nfmt(s.total)+(s.unit==="credits"?" кредитов":" токенов")+")":""
-    const reserved=s.reserved!=null?" Резерв по API "+nfmt(s.reserved)+".":""
+    const format=(v:number)=>s.unit==="usd"?usd(v):nfmt(v)
+    const reserved=(s.reserved!=null?" Резерв по API "+nfmt(s.reserved)+".":"")+
+      (s.dailyBudget!=null?" До сброса в среднем "+format(s.dailyBudget)+"/сутки. "+
+        (s.dailyRate!=null?"Темп "+format(s.dailyRate)+"/сутки, прогноз остатка "+format(s.projectedLeft!)+".":"Недостаточно истории для прогноза."):"")
     const reset=s.resetAt? " Сброс "+new Date(s.resetAt).toISOString().slice(0,16).replace("T"," ")+" UTC.":""
     const windows=s.windows?.map(w=>(w.minutes?Math.round(w.minutes/60*10)/10+" ч ":"окно ")+w.percent.toFixed(1)+"%"+(w.resetAt?" до "+new Date(w.resetAt).toISOString().slice(0,16).replace("T"," ")+" UTC":"")).join(", ")
     const state=s.cooldownUntil&&s.cooldownUntil>now?"Ограничение до "+new Date(s.cooldownUntil).toISOString().slice(11,16)+" UTC.":s.passActive===false?"Нет Token Pass":s.status==="reported"?(s.percent===0?"Исчерпан":s.percent!=null&&s.percent<=RESERVE?"Резерв":isLow(s)?"Низкий остаток":"Доступно"):s.status==="stale"?"Устаревший снимок":s.reason??"Нет данных"
@@ -263,7 +277,8 @@ export function poolRoute(rows:Snapshot[],used:TaskUsage,starts:Starts={},now=Da
   const passReady=pass?.passActive===true && passLeft!=null && passLeft>LOW && ready("team-vercel-pro",pass)
   const backup=ready("team-pro",mimo)
   const openTight=!openReady || isLow(open) || used.openai.uncached>=80000 || used.openai.total>=400000
-  const passBusy=used.vercel.uncached>=30000 || used.vercel.total>=150000
+  const passBusy=used.vercel.uncached>=30000 || used.vercel.total>=150000 ||
+    (pass?.dailyRate!=null && pass.dailyBudget!=null && pass.dailyRate>pass.dailyBudget*1.1)
   const reset=pass?.windows?.[0]?.resetAt
   const nearReset=reset!=null && reset>now && reset-now<3600000
   // ChatGPT may report no percentage. In that case use measured pass headroom.
@@ -287,7 +302,7 @@ export function leaderGuidance(rows:Snapshot[],used:TaskUsage,starts:Starts={}):
   if(route.openReady) hints.push("Sol — сложные расчёты, Astra — приёмка и 3D."+(route.openTight?" Береги OpenAI.":""))
   else hints.push("Не запускай подчинённых OpenAI. Перепроверь расчёт доступным способом.")
   if(route.favorPass) hints.push("Предпочти Vercel: GLM Flash — поля, DeepSeek — длинный текст, GLM 5.3 — код, Kimi — аудит.")
-  else if(route.passReady) hints.push("Предпочти OpenAI, Vercel для профильных задач и разгрузки.")
+  else if(route.passReady) hints.push("Предпочти OpenAI. При достаточном бюджете Vercel поручай код team-vercel-dev, большие документы team-bulk, поля team-vercel-flash.")
   else hints.push("Автоматические поручения перенеси из Vercel в доступный пул.")
   hints.push(route.backup?"MiMo — резерв при сбое, нехватке лимита или преимуществе по качеству.":"MiMo сейчас не планируй.")
   if(route.audit) hints.push("При закупке назначь на аудит условий "+route.audit+". Kimi передавай только нужные факты текстом.")

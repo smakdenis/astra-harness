@@ -19,3 +19,4 @@ jobs:
       - run: node tests/quota.mjs
       - run: node tests/vision.mjs
       - run: node tests/install.mjs
+      - run: node tests/lead.mjs

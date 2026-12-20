@@ -40,9 +40,12 @@ function rate(rows: Observation[]) {
   const uncachedMean = metered.length ? Math.round(metered.reduce((n,r) => n + r.uncached!,0) / metered.length) : null
   const seconds = Math.round(rows.reduce((v,r) => v + r.ms, 0) / n / 1000)
   const quality = 100 * (wins + partial * 0.5 + 2) / (n + 4)
-  const usage = rows.reduce((v,r) => v + (r.uncached ?? r.tokens), 0) / n
+  // Charge failed attempts to the accepted results in the same task family.
+  const perWin = metered.filter(r=>r.ok).length
+  const successCost = perWin ? Math.round(metered.reduce((sum,r)=>sum+r.uncached!,0)/perWin) : null
+  const usage = successCost ?? tokens
   const score = Math.round(quality - Math.min(7, usage / 5000) - Math.min(3, seconds / 40))
-  return { score, wins, partial, n, tokens, seconds, uncachedMean, measured:metered.length }
+  return { score, wins, partial, n, tokens, seconds, uncachedMean, successCost, measured:metered.length }
 }
 
 function guidance(rows: Observation[], domain: string, report: boolean) {
@@ -59,11 +62,11 @@ function guidance(rows: Observation[], domain: string, report: boolean) {
     const table = [
       "### Рейтинг команды",
       "",
-      "| Задача | Роль | Модель | Балл | Принято / частично / всего | С кэшем | Без кэша (N) | Секунды |",
-      "|---|---|---|---:|---:|---:|---:|---:|",
+      "| Задача | Роль | Модель | Балл | Принято / частично / всего | С кэшем | Без кэша (N) | На успех без кэша | Секунды |",
+      "|---|---|---|---:|---:|---:|---:|---:|---:|",
       ...stats.sort((a,b) => a.domain.localeCompare(b.domain) || b.score-a.score).map(s =>
         "| " + [s.domain, s.role, s.model, s.score, [s.wins,s.partial,s.n].join("/"), s.tokens,
-          s.measured ? s.uncachedMean+" ("+s.measured+")" : "—", s.seconds].join(" | ") + " |"),
+          s.measured ? s.uncachedMean+" ("+s.measured+")" : "—", s.successCost??"—", s.seconds].join(" | ") + " |"),
       "",
       "Средние значения по последним 40 оценкам каждой группы. N — число измерений без кэша. Прочерк означает отсутствие данных. Сравнивайте исполнителей на сходных задачах.",
     ]

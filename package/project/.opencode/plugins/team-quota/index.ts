@@ -4,7 +4,7 @@ import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import {
   providers, names, object, parseVercel, parseMimo, parseOpenAI, parseOpenAIHeaders,
   retryUntil, providerOfRole, isBudgetedDeveloper, emptyUsage, emptyTaskUsage, addUsage, higherMimoBudget,
-  workerBudget, overBudget, denyDelegation, alternatives, report, leaderGuidance,
+  workerBudget, overBudget, denyDelegation, alternatives, report, leaderGuidance, forecast,
   type ProviderID, type Snapshot, type TaskUsage,
 } from "./policy"
 
@@ -146,8 +146,19 @@ export default Plugin.define({
       if(previous?.key===key&&previous.due>now&&!expired)return decorate(id,previous.snapshot,key)
       const pending=inflight.get(id)
       if(pending?.key===key)return decorate(id,await pending.promise,key)
-      const promise=readQuota(id,connection).then(snapshot=>{
+      const promise=readQuota(id,connection).then(async snapshot=>{
         if(activeKeys.get(id)!==key)return unknown(id,"подключение изменилось")
+        if(snapshot.status==="reported" && snapshot.resetAt && snapshot.remaining!=null){
+          snapshot=forecast(snapshot)
+          try{
+            const slot="pace/v1/"+id
+            const base:any=await ctx.storage.get(slot)
+            const fingerprint=(await import("node:crypto")).createHash("sha256").update(key).digest("hex")
+            if(!base || base.account!==fingerprint || base.reset!==snapshot.resetAt || base.left<snapshot.remaining! || base.total!==snapshot.total){
+              await ctx.storage.set(slot,{account:fingerprint,reset:snapshot.resetAt!,at:snapshot.checkedAt,left:snapshot.remaining!,...(snapshot.total!=null?{total:snapshot.total}:{})})
+            }else snapshot=forecast(snapshot,base)
+          }catch{}
+        }
         const last=cache.get(id)
         // Keep a previous measured value visibly stale if a later GET failed.
         if(snapshot.status==="unknown" && last?.key===key && last.snapshot.percent!=null) {
