@@ -96,4 +96,3 @@ connection=undefined;userID="task3"
 await assert.rejects(()=>delegate("team-vercel-flash"),/нет активного/)
 assert.equal(JSON.parse((await handler()).providers).find(s=>s.id==="vercel").status,"disconnected")
 console.log("PASS: Vercel quota formats, monthly/window limit, reserve, independent pools, API errors/disconnection, redaction and snapshot cache")
-

@@ -10,13 +10,16 @@ const root=path.resolve(import.meta.dirname,'..')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'astra-install-test-'))
 const project=path.join(temp,'Team With Spaces'),global=path.join(temp,'Global Config')
 function run(target=project,ok=true){
-  const args=process.platform==='win32'
+  const windows=process.platform==='win32'&&!process.env.ASTRA_TEST_BASH
+  const bashPath=p=>process.platform==='win32'?p.replaceAll('\\','/').replace(/^([A-Za-z]):/,(_,drive)=>'/'+drive.toLowerCase()):p
+  const args=windows
     ? ['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(root,'install.ps1'),'-ProjectDirectory',target,'-ConfigDirectory',global]
-    : [path.join(root,'install.sh'),'--project',target,'--config-dir',global]
+    : [bashPath(path.join(root,'install.sh')),'--project',bashPath(target),'--config-dir',bashPath(global)]
   const env={...process.env}
   // Node does not perform PowerShell 7's PSModulePath cleanup for a 5.1 child.
   if(process.platform==='win32')for(const k of Object.keys(env))if(k.toLowerCase()==='psmodulepath')delete env[k]
-  const p=spawnSync(process.platform==='win32'?'powershell.exe':'bash',args,{encoding:'utf8',timeout:60000,env})
+  const engine=windows?'powershell.exe':(process.env.ASTRA_TEST_BASH||'bash')
+  const p=spawnSync(engine,args,{encoding:'utf8',timeout:60000,env})
   if(p.error)throw p.error
   assert.equal(p.status===0,ok,(p.stdout||'')+(p.stderr||''))
   return p.stdout
@@ -40,7 +43,8 @@ try{
   fs.appendFileSync(history,'\n// preserve local observations\n')
   fs.writeFileSync(path.join(global,'auth.json'),'local-placeholder')
   const output=run()
-  const backup=output.match(/BACKUP=(.+)/)?.[1]?.trim()
+  let backup=output.match(/BACKUP=(.+)/)?.[1]?.trim()
+  if(backup&&process.platform==='win32'&&process.env.ASTRA_TEST_BASH)backup=backup.replace(/^\/([a-z])\//,(_,drive)=>drive.toUpperCase()+':/')
   assert.ok(backup,'Replacement should create a backup')
   assert.equal(fs.readFileSync(path.join(backup,'project','opencode.jsonc'),'utf8'),customized)
   const updated=parseConfig(fs.readFileSync(configFile,'utf8')).value
