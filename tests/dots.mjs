@@ -15,11 +15,20 @@ for(const root of ['C:\\Projects\\Team','/home/example/Team']){
   const signal={Connect(){},Fire(){}}
   const stores=new Map()
   const specs={}
-  let directory=root, draft, query=''
+  let directory=root, draft, tab, query=''
+  const serverRoots=[
+    ...sessions.map(s=>({id:s.id,title:s.title,agent:s.agent,parentID:s.parentId,location:{directory:s.directory},time:s.id==='e'?{archived:1}:{}})),
+    {id:'f',title:'Старый диалог',agent:'build',location:{directory:other},time:{}},
+    {id:'g',title:'Скрытый тестовый проект',agent:'team-lead',location:{directory:root+'/test'},time:{}}
+  ]
   const services={
     Sessions:{List:()=>sessions,Routed:()=>sessions[0],Changed:signal,RoutedChanged:signal},
-    Server:{Resource(url){const id=url.split('/').pop();return {status:'ready',json:{data:{id,time:id==='e'?{archived:1}:{}}}}}},
-    Composer:{Directory:()=>directory},Tabs:{Open(){}},
+    Server:{Resource(url){
+      if(url==='/api/project')return {status:'ready',json:[{canonical:root,name:'Работа'},{canonical:other,name:'Разработка проекта'}]}
+      if(url.startsWith('/api/session?'))return {status:'ready',json:{data:serverRoots}}
+      const id=url.split('/').pop();return {status:'ready',json:{data:{id,time:id==='e'?{archived:1}:{}}}}
+    }},
+    Composer:{Directory:()=>directory},Tabs:{Open(s){tab=s}},
     Layout:{OpenDraft(s){draft=s},OpenProject(){}},
     Dialog:{Open(){},Close(){},IsOpen:()=>false},
     Store:{Value(name,initial){stores.set(name,initial);return {Get:()=>stores.get(name),Set:value=>stores.set(name,value)}}}
@@ -36,16 +45,23 @@ for(const root of ['C:\\Projects\\Team','/home/example/Team']){
   })
   const flatten=node=>[node,...(node.children||[]).flatMap(flatten)]
   const render=()=>flatten(specs.inbox.render({Handler:handler=>handler},false))
-  assert.ok(render().some(n=>n.label==='Team'))
-  assert.ok(render().some(n=>n.label==='Other'))
+  assert.ok(render().some(n=>n.label==='Работа'))
+  assert.ok(render().some(n=>n.label==='Разработка проекта'))
   assert.ok(render().some(n=>n.text==='Закупка'))
   assert.ok(render().some(n=>n.text==='Разработка'))
-  assert.ok(!render().some(n=>n.text==='Исполнитель'||n.text==='Другой агент'||n.text==='Архивный тест'))
+  assert.ok(!render().some(n=>['Исполнитель','Архивный тест','Скрытый тестовый проект'].includes(n.text)))
+  assert.ok(render().some(n=>n.text==='Другой агент'))
+  assert.ok(render().some(n=>n.text==='Старый диалог'))
+  render().find(n=>n.text==='Команда').onPress()
+  assert.ok(!render().some(n=>n.text==='Другой агент'||n.text==='Старый диалог'))
+  render().find(n=>n.text==='Все').onPress()
+  render().find(n=>n.label==='Старый диалог').onPress()
+  assert.equal(tab.sessionId,'f')
   assert.ok(specs.chats.show().busy)
   assert.ok(render().some(n=>n.text==='В работе · sol'))
-  render().find(n=>n.help==='Новый чат в Other').onPress()
+  render().find(n=>n.help==='Новый чат в Разработка проекта').onPress()
   assert.equal(draft.directory,other)
-  render().find(n=>n.label==='Other').onPress()
+  render().find(n=>n.label==='Разработка проекта').onPress()
   assert.ok(!render().some(n=>n.text==='Разработка'))
   query='Разработка'
   assert.ok(render().some(n=>n.text==='Разработка'))

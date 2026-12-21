@@ -19,7 +19,20 @@ module.exports = plugin.defineWindow((ctx) => {
     return windows ? path.toLowerCase() : path
   }
   const current = () => ctx.GetService("Composer").Directory() || dir
-  const projectName = folder => slash(folder).replace(/\/+$/,"").split("/").pop() || folder
+  let projectRevision=0
+  let sessionRevision=0
+  let lastProjects=null
+  let lastRoots=null
+  function projectCatalog(){
+    const result=server.Resource("/api/project",projectRevision,false,{server:"local"})
+    const list=Array.isArray(result.json)?result.json:result.json?.data
+    if(result.status==="ready"&&Array.isArray(list))lastProjects=list.filter(p=>!p.time?.archived)
+    return lastProjects
+  }
+  function projectName(folder){
+    const project=projectCatalog()?.find(p=>norm(p.canonical||p.worktree)===norm(folder))
+    return project?.name || slash(folder).replace(/\/+$/,"").split("/").pop() || folder
+  }
   const isLead = s => !s.parentId && (!s.agent || s.agent === "team-lead")
   const busy = s => s.busy || s.status === "busy"
   const attention = s => s.status === "waiting-permission" || s.status === "waiting-question"
@@ -37,7 +50,36 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   function chats(){
     const all=sessions.List({server:"local"})
-    return all.filter(s=>isLead(s)&&isVisible(s)).map(s=>{
+    const live=new Map(all.map(s=>[s.id,s]))
+    const projects=projectCatalog()
+    // Load the full user-facing history from the server. Sessions.List is
+    // only the sessions Desktop currently knows and can include archives.
+    const records=[]
+    let url="/api/session?parentID=null&archived=false&limit=1000"
+    let complete=true
+    for(let page=0;page<20;page++){
+      const response=server.Resource(url,sessionRevision,false,{server:"local"})
+      const items=response.json?.data
+      if(response.status!=="ready"||!Array.isArray(items)){complete=false;break}
+      records.push(...items)
+      const next=response.json.cursor?.next
+      if(items.length<1000||!next)break
+      url="/api/session?cursor="+encodeURIComponent(next)
+    }
+    if(complete)lastRoots=records
+    let roots
+    if(lastRoots&&projects){
+      const visibleIDs=new Set(projects.map(p=>p.id).filter(Boolean))
+      const visibleFolders=new Set(projects.map(p=>norm(p.canonical||p.worktree)))
+      roots=lastRoots.filter(s=>!s.parentID&&!s.time?.archived&&
+        (visibleIDs.has(s.projectID)||visibleFolders.has(norm(s.location?.directory)))).map(s=>({
+        ...live.get(s.id), id:s.id, title:s.title, directory:s.location?.directory,
+        agent:s.agent??live.get(s.id)?.agent, created:s.time?.created, updated:s.time?.updated
+      }))
+    }else{
+      roots=all.filter(s=>!s.parentId&&isVisible(s))
+    }
+    return roots.map(s=>{
       const kids=all.filter(c=>c.parentId===s.id && (busy(c)||attention(c)))
       const waiting=kids.find(attention)
       const roles=kids.map(c=>(c.agent||"").replace(/^team-/,"")).filter(Boolean)
@@ -65,6 +107,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   function open(){
     filter=0
+    projectRevision++
+    sessionRevision++
     query.SetText("")
     dialog.Open("inbox")
   }
@@ -92,7 +136,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const ids=pins.Get()
     const routed=sessions.Routed()
     const q=query.Text().trim().toLowerCase()
-    const shown=all.filter(s=>(filter===0 || (filter===1 ? ids.includes(s.id) : busy(s)||attention(s))) &&
+    const shown=all.filter(s=>(filter===0 || (filter===1 ? isLead(s) : filter===2 ? ids.includes(s.id) : busy(s)||attention(s))) &&
       (s.title || "").toLowerCase().includes(q))
     shown.sort((a,b)=> Number(ids.includes(b.id))-Number(ids.includes(a.id)) || (b.updated||b.created||0)-(a.updated||a.created||0))
     const button=(text,handler,variant)=>ui.button({text,variant:variant||"ghost",size:"small",onPress:view.Handler(handler)})
@@ -101,7 +145,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const active=!!routed && s.id===routed.id
       const st=status(s)
       const children=[ui.text(s.title||"Без названия",{color:"text-strong",size:14,truncate:true,noWrap:true,weight:active?"semibold":"medium"})]
-      let sub=st[0] || (active ? "Открыт" : "Team-lead")
+      let sub=st[0] || (active ? "Открыт" : isLead(s)?"Team-lead":(s.agent||"Чат"))
       if(s.messages) sub+="   ·   "+s.messages+" сообщ."
       children.push(ui.text(sub,{size:12,color:st[1],truncate:true}))
       const color=colors[(s.id.charCodeAt(s.id.length-1)||0)%colors.length]
@@ -139,20 +183,26 @@ module.exports = plugin.defineWindow((ctx) => {
         else nodes.push(...project.chats.map(chatRow))
       }
     }
-    if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===1?"Нажмите звезду рядом с чатом":filter===2?"Нет активных задач":"Создайте первый диалог с Team-lead",{size:13,color:"text-weak",pad:16,wrap:true}))
+    if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===2?"Нажмите звезду рядом с чатом":filter===3?"Нет активных задач":"Пока нет чатов",{size:13,color:"text-weak",pad:16,wrap:true}))
     return ui.frame({direction:"col",gap:12,pad:panel?12:18,w:"full",h:panel?"full":510},[
       row({gap:10},[badge(),ui.frame({direction:"col",grow:1,gap:2},[
         ui.text("Мои чаты",{size:17,weight:"semibold",color:"text-strong"}),label("Проекты и чаты команды")
       ]),button("+  Новый чат",()=>create(""),"contrast")]),
       ui.field({editor:query,placeholder:"Поиск по названию",variant:"filter",clearable:true}),
-      row({gap:3},["Все","Закреплены","В работе"].map((t,i)=>button(t,()=>{filter=i;signal.Fire()},filter===i?"neutral":"ghost"))),
+      row({gap:3},["Все","Команда","Закреплены","В работе"].map((t,i)=>button(t,()=>{filter=i;signal.Fire()},filter===i?"neutral":"ghost"))),
       ui.frame({direction:"col",grow:1,minH:0,scrollY:true,gap:2},nodes),
       row({justify:"between"},[button("+ Проект",()=>{close();layout.OpenProject("local")},"outline"),label("Чатов  ·  "+shown.length),button("Рейтинг команды",()=>create("Рейтинг команды"),"outline")])
     ])
   }
   query.Changed.Connect(()=>signal.Fire())
   sessions.Changed.Connect(()=>signal.Fire())
-  sessions.RoutedChanged.Connect(()=>signal.Fire())
+  sessions.RoutedChanged.Connect(()=>{projectRevision++;sessionRevision++;signal.Fire()})
+  if(server.OnEvent){
+    server.OnEvent("project.updated",{server:"local"}).Connect(()=>{projectRevision++;signal.Fire()})
+    for(const event of ["session.created","session.updated","session.deleted"]){
+      server.OnEvent(event,{server:"local"}).Connect(()=>{sessionRevision++;signal.Fire()})
+    }
+  }
   ctx.AddSlot({id:"activity",at:"sidebar.header",render:(v,p)=>{
     if(p.compact || (p.server && p.server!=="local")) return null
     const working=chats().filter(s=>busy(s)||attention(s))

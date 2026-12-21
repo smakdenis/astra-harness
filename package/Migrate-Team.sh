@@ -90,6 +90,7 @@ files=(
   .opencode/plugins/lead-context/index.ts
   .opencode/plugins/vercel-token-pass/index.ts
   .opencode/plugins/team-memory/history.ts
+  .opencode/plugins/team-memory/shared-history.ts
   .opencode/plugins/team-memory/index.ts
   .opencode/plugins/team-quota/policy.ts
   .opencode/plugins/team-quota/index.ts

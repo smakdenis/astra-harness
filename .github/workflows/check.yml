@@ -21,3 +21,4 @@ jobs:
       - run: node tests/install.mjs
       - run: node tests/lead.mjs
       - run: node tests/dots.mjs
+      - run: node tests/memory.mjs
