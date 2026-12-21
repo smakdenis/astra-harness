@@ -2,7 +2,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd -P)"
 project="$HOME/AI-Team-Lab"
-config_dir=""
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+runtime="$(command -v node || command -v bun || true)"
+[ -n "$runtime" ] || { echo "Install Node.js LTS or Bun before installing Astra Harness." >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --project) [ "$#" -ge 2 ] || exit 2; project="$2"; shift 2 ;;
@@ -22,5 +24,6 @@ else
     fi
     bash "$root/package/Install-Team.sh" --target "$project" "${args[@]}"
 fi
+"$runtime" "$root/package/global-team.cjs" "$config_dir" "$project"
 printf 'Astra Harness %s\n' "$(cat "$root/VERSION")"
 echo 'Open TEAM_PROJECT in OpenCode. Reload configuration when current tasks finish.'

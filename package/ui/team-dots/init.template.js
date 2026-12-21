@@ -16,8 +16,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const path = slash(s || "").replace(/\/+$/,"")
     return windows ? path.toLowerCase() : path
   }
-  const projectName = slash(dir).replace(/\/+$/,"").split("/").pop()
-  const ours = s => !!s && norm(s.directory) === norm(dir)
+  const current = () => ctx.GetService("Composer").Directory() || dir
+  const projectName = () => slash(current()).replace(/\/+$/,"").split("/").pop()
+  const ours = s => !!s && norm(s.directory) === norm(current())
   const isLead = s => !s.parentId && (!s.agent || s.agent === "team-lead")
   const busy = s => s.busy || s.status === "busy"
   const attention = s => s.status === "waiting-permission" || s.status === "waiting-question"
@@ -47,9 +48,9 @@ module.exports = plugin.defineWindow((ctx) => {
     close()
     tabs.Open({server:"local",sessionId:s.id,focus:true})
   }
-  function create(prompt){
+  function create(prompt,folder=current()){
     close()
-    layout.OpenDraft({serverKey:"local",directory:dir,prompt:prompt || ""})
+    layout.OpenDraft({serverKey:"local",directory:folder,prompt:prompt || ""})
   }
   function open(){
     filter=0
@@ -97,7 +98,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===1?"Нажмите звезду рядом с чатом":filter===2?"Нет активных задач":"Создайте первый диалог с Team-lead",{size:13,color:"text-weak",pad:16,wrap:true}))
     return ui.frame({direction:"col",gap:12,pad:panel?12:18,w:"full",h:panel?"full":510},[
       row({gap:10},[badge(),ui.frame({direction:"col",grow:1,gap:2},[
-        ui.text("Astra",{size:17,weight:"semibold",color:"text-strong"}),label("Team-lead  ·  "+projectName)
+        ui.text("Astra",{size:17,weight:"semibold",color:"text-strong"}),label("Team-lead  ·  "+projectName())
       ]),button("+  Новый чат",()=>create(""),"contrast")]),
       ui.field({editor:query,placeholder:"Поиск по названию",variant:"filter",clearable:true}),
       row({gap:3},["Все","Закреплены","В работе"].map((t,i)=>button(t,()=>{filter=i;signal.Fire()},filter===i?"neutral":"ghost"))),
@@ -129,7 +130,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddDialog({id:"inbox",title:"Чаты с оркестратором",size:"medium",render:view=>render(view,false)})
   ctx.AddCommand({id:"chats",title:"Dots · Чаты с Astra",keywords:"team lead чат оркестратор",editable:true,bind:"mod+shift+j",run:open})
   ctx.AddCommand({id:"new",title:"Dots · Новый чат с Astra",run:()=>create("")})
-  ctx.AddPanel({id:"chats-panel",title:"Чаты с Astra",icon:"team-dots:mark",description:"Диалоги "+projectName,render:view=>render(view,true)})
+  ctx.AddPanel({id:"chats-panel",title:"Чаты с Astra",icon:"team-dots:mark",description:"Чаты текущего проекта",render:view=>render(view,true)})
   const activeChats=()=>chats().filter(s=>busy(s)||attention(s)).sort((a,b)=>Number(attention(b))-Number(attention(a)))
   ctx.AddTitlebarItem({id:"chats",show:()=>{
     const active=activeChats()
@@ -151,10 +152,10 @@ module.exports = plugin.defineWindow((ctx) => {
   }})
   ctx.AddSlot({id:"start",at:"new-session.composer.after",render:(v,p)=>{
     const directory=p.directory || ctx.GetService("Composer").Directory()
-    if(norm(directory)!==norm(dir))return null
+    if(!directory)return null
     return row({py:8,justify:"center"},[
       ui.button({text:"Чаты с Astra",icon:"team-dots:mark",variant:"ghost",onPress:v.Handler(open)}),
-      ui.button({text:"Рейтинг команды",variant:"ghost",onPress:v.Handler(()=>create("Рейтинг команды"))})
+      ui.button({text:"Рейтинг команды",variant:"ghost",onPress:v.Handler(()=>create("Рейтинг команды",directory))})
     ])
   }})
 })

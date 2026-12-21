@@ -19,3 +19,7 @@ examples/bereg/mail.md
 .opencode/plugins/team-quota/policy.ts
 .opencode/plugins/team-quota/index.ts
 opencode.jsonc
+.opencode/plugins/team-focus/index.ts
+.opencode/plugins/team-focus/LICENSE
+.opencode/skills/i-have-adhd/SKILL.md
+.opencode/skills/i-have-adhd/LICENSE

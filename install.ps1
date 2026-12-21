@@ -6,6 +6,8 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$runtime=Get-Command node.exe,bun.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $runtime) { throw "Install Node.js LTS or Bun before installing Astra Harness." }
 $package = Join-Path $PSScriptRoot 'package'
 $project = [IO.Path]::GetFullPath($ProjectDirectory)
 if (Test-Path -LiteralPath $project) {
@@ -29,6 +31,9 @@ if ($existing) {
 if ($ConfigDirectory) { $arguments += @('-ConfigDirectory', [IO.Path]::GetFullPath($ConfigDirectory)) }
 $engine = (Get-Process -Id $PID).Path
 & $engine -NoProfile -ExecutionPolicy Bypass -File $script @arguments
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not $ConfigDirectory) { $ConfigDirectory = Join-Path $(if($env:XDG_CONFIG_HOME){$env:XDG_CONFIG_HOME}else{Join-Path $HOME '.config'}) 'opencode' }
+& $runtime.Source (Join-Path $package 'global-team.cjs') $ConfigDirectory $project
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host ('Astra Harness ' + (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim())
 Write-Host 'Open TEAM_PROJECT in OpenCode. Reload configuration when current tasks finish.'

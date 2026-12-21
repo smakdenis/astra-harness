@@ -26,6 +26,11 @@ function run(target=project,ok=true){
 }
 try{
   assert.match(run(),/TEAM_PROJECT=/)
+  const globalConfig=parseConfig(fs.readFileSync(path.join(global,'opencode.json'),'utf8')).value
+  assert.equal(globalConfig.default_agent,'team-lead')
+  assert.equal(Object.keys(globalConfig.agents).length,17)
+  assert.ok(fs.existsSync(path.join(global,'plugins','team-focus','index.ts')))
+  assert.ok(fs.existsSync(path.join(global,'skills','i-have-adhd','SKILL.md')))
   const configFile=path.join(project,'opencode.jsonc')
   const original=fs.readFileSync(configFile,'utf8')
   const config=parseConfig(original).value
