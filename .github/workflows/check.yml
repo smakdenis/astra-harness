@@ -20,3 +20,4 @@ jobs:
       - run: node tests/vision.mjs
       - run: node tests/install.mjs
       - run: node tests/lead.mjs
+      - run: node tests/dots.mjs

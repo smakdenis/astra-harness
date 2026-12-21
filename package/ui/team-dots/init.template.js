@@ -6,7 +6,9 @@ module.exports = plugin.defineWindow((ctx) => {
   const tabs = ctx.GetService("Tabs")
   const layout = ctx.GetService("Layout")
   const dialog = ctx.GetService("Dialog")
+  const server = ctx.GetService("Server")
   const pins = ctx.GetService("Store").Value("pins", [])
+  const collapsed = ctx.GetService("Store").Value("collapsedProjects", [])
   const query = ctx.CreateEditor("")
   const signal = ctx.CreateSignal()
   const dir = "__AI_TEAM_PROJECT_DIR__"
@@ -17,16 +19,25 @@ module.exports = plugin.defineWindow((ctx) => {
     return windows ? path.toLowerCase() : path
   }
   const current = () => ctx.GetService("Composer").Directory() || dir
-  const projectName = () => slash(current()).replace(/\/+$/,"").split("/").pop()
-  const ours = s => !!s && norm(s.directory) === norm(current())
+  const projectName = folder => slash(folder).replace(/\/+$/,"").split("/").pop() || folder
   const isLead = s => !s.parentId && (!s.agent || s.agent === "team-lead")
   const busy = s => s.busy || s.status === "busy"
   const attention = s => s.status === "waiting-permission" || s.status === "waiting-question"
   const colors = ["#7256D9","#128A80","#CD6942","#4079D3","#A94A8E"]
+  const archiveStates = new Map()
   let filter = 0
+  function isVisible(s){
+    // The host's Sessions.List also holds recently viewed archived sessions.
+    // Consult the authoritative server record before showing a root conversation.
+    const result=server.Resource("/api/session/"+encodeURIComponent(s.id),s.version??0,false,{server:"local"})
+    if(result.status==="ready" && result.json?.data?.id===s.id){
+      archiveStates.set(s.id,!result.json.data.time?.archived)
+    }
+    return archiveStates.get(s.id)===true
+  }
   function chats(){
-    const all=sessions.List({server:"local"}).filter(ours)
-    return all.filter(isLead).map(s=>{
+    const all=sessions.List({server:"local"})
+    return all.filter(s=>isLead(s)&&isVisible(s)).map(s=>{
       const kids=all.filter(c=>c.parentId===s.id && (busy(c)||attention(c)))
       const waiting=kids.find(attention)
       const roles=kids.map(c=>(c.agent||"").replace(/^team-/,"")).filter(Boolean)
@@ -57,6 +68,12 @@ module.exports = plugin.defineWindow((ctx) => {
     query.SetText("")
     dialog.Open("inbox")
   }
+  function toggleProject(folder){
+    const key=norm(folder)
+    const values=collapsed.Get()
+    collapsed.Set(values.includes(key)?values.filter(value=>value!==key):values.concat(key))
+    signal.Fire()
+  }
   function toggle(id) {
     const ids=pins.Get()
     pins.Set(ids.includes(id) ? ids.filter(x=>x!==id) : [id].concat(ids))
@@ -73,15 +90,15 @@ module.exports = plugin.defineWindow((ctx) => {
   function render(view, panel){
     const all=chats()
     const ids=pins.Get()
-    const current=sessions.Routed()
+    const routed=sessions.Routed()
     const q=query.Text().trim().toLowerCase()
     const shown=all.filter(s=>(filter===0 || (filter===1 ? ids.includes(s.id) : busy(s)||attention(s))) &&
       (s.title || "").toLowerCase().includes(q))
     shown.sort((a,b)=> Number(ids.includes(b.id))-Number(ids.includes(a.id)) || (b.updated||b.created||0)-(a.updated||a.created||0))
     const button=(text,handler,variant)=>ui.button({text,variant:variant||"ghost",size:"small",onPress:view.Handler(handler)})
-    const nodes=shown.map(s=>{
+    const chatRow=s=>{
       const pinned=ids.includes(s.id)
-      const active=!!current && s.id===current.id
+      const active=!!routed && s.id===routed.id
       const st=status(s)
       const children=[ui.text(s.title||"Без названия",{color:"text-strong",size:14,truncate:true,noWrap:true,weight:active?"semibold":"medium"})]
       let sub=st[0] || (active ? "Открыт" : "Team-lead")
@@ -94,29 +111,56 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
         ui.button({text:pinned?"★":"☆",size:"small",variant:"ghost",help:pinned?"Открепить":"Закрепить",onPress:view.Handler(()=>toggle(s.id))})
       ])
-    })
+    }
+    // Display working directories separately, including the current empty draft.
+    // A project heading and its add button always refer to the same folder.
+    const projects=new Map()
+    const folder=current()
+    if(filter===0 && !q)projects.set(norm(folder),{folder,chats:[]})
+    for(const s of shown){
+      if(!s.directory)continue
+      const key=norm(s.directory)
+      if(!projects.has(key))projects.set(key,{folder:s.directory,chats:[]})
+      projects.get(key).chats.push(s)
+    }
+    const nodes=[]
+    for(const project of projects.values()){
+      const key=norm(project.folder)
+      const expanded=!!q || filter!==0 || !collapsed.Get().includes(key)
+      nodes.push(row({h:32,px:4,gap:4},[
+        row({grow:1,minW:0,h:30,cursor:"pointer",role:"button",label:projectName(project.folder),help:project.folder,onPress:view.Handler(()=>toggleProject(project.folder))},[
+          ui.text(expanded?"▾":"▸",{size:12,color:"text-weak"}),
+          ui.text(projectName(project.folder),{size:13,weight:"semibold",truncate:true,grow:1,color:"text-strong"})
+        ]),
+        ui.button({text:"+",size:"small",variant:"ghost",help:"Новый чат в "+projectName(project.folder),onPress:view.Handler(()=>create("",project.folder))})
+      ]))
+      if(expanded){
+        if(!project.chats.length)nodes.push(ui.text("Пока нет чатов",{size:12,color:"text-weak",px:20}))
+        else nodes.push(...project.chats.map(chatRow))
+      }
+    }
     if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===1?"Нажмите звезду рядом с чатом":filter===2?"Нет активных задач":"Создайте первый диалог с Team-lead",{size:13,color:"text-weak",pad:16,wrap:true}))
     return ui.frame({direction:"col",gap:12,pad:panel?12:18,w:"full",h:panel?"full":510},[
       row({gap:10},[badge(),ui.frame({direction:"col",grow:1,gap:2},[
-        ui.text("Astra",{size:17,weight:"semibold",color:"text-strong"}),label("Team-lead  ·  "+projectName())
+        ui.text("Мои чаты",{size:17,weight:"semibold",color:"text-strong"}),label("Проекты и чаты команды")
       ]),button("+  Новый чат",()=>create(""),"contrast")]),
       ui.field({editor:query,placeholder:"Поиск по названию",variant:"filter",clearable:true}),
       row({gap:3},["Все","Закреплены","В работе"].map((t,i)=>button(t,()=>{filter=i;signal.Fire()},filter===i?"neutral":"ghost"))),
       ui.frame({direction:"col",grow:1,minH:0,scrollY:true,gap:2},nodes),
-      row({justify:"between"},[label("Чатов  ·  "+shown.length),button("Рейтинг команды",()=>create("Рейтинг команды"),"outline")])
+      row({justify:"between"},[button("+ Проект",()=>{close();layout.OpenProject("local")},"outline"),label("Чатов  ·  "+shown.length),button("Рейтинг команды",()=>create("Рейтинг команды"),"outline")])
     ])
   }
   query.Changed.Connect(()=>signal.Fire())
-  sessions.Changed.Connect(s=>{if(ours(s))signal.Fire()})
+  sessions.Changed.Connect(()=>signal.Fire())
   sessions.RoutedChanged.Connect(()=>signal.Fire())
   ctx.AddSlot({id:"activity",at:"sidebar.header",render:(v,p)=>{
     if(p.compact || (p.server && p.server!=="local")) return null
     const working=chats().filter(s=>busy(s)||attention(s))
     const waiting=working.some(attention)
     const hue=waiting?"status-warning":working.length?"status-success":"text-weak"
-    const nodes=[row({h:32,px:6,radius:7,hover:"surface-hover",cursor:"pointer",role:"button",label:"Чаты с Astra",onPress:v.Handler(open)},[
-      dot(hue,8),ui.text("Astra",{size:14,weight:"semibold",color:"text-strong",grow:1}),
-      ui.text(working.length?"В работе · "+working.length:"Свободна",{size:12,color:hue})
+    const nodes=[row({h:32,px:6,radius:7,hover:"surface-hover",cursor:"pointer",role:"button",label:"Мои чаты",onPress:v.Handler(open)},[
+      dot(hue,8),ui.text("Мои чаты",{size:14,weight:"semibold",color:"text-strong",grow:1}),
+      ui.text(working.length?"В работе · "+working.length:"Нет задач",{size:12,color:hue})
     ])]
     working.forEach(s=>{
       const st=status(s)
@@ -127,14 +171,14 @@ module.exports = plugin.defineWindow((ctx) => {
     })
     return ui.frame({w:"full",direction:"col",px:7,py:3,maxH:208,scrollY:true,gap:2},nodes)
   }})
-  ctx.AddDialog({id:"inbox",title:"Чаты с оркестратором",size:"medium",render:view=>render(view,false)})
-  ctx.AddCommand({id:"chats",title:"Dots · Чаты с Astra",keywords:"team lead чат оркестратор",editable:true,bind:"mod+shift+j",run:open})
-  ctx.AddCommand({id:"new",title:"Dots · Новый чат с Astra",run:()=>create("")})
-  ctx.AddPanel({id:"chats-panel",title:"Чаты с Astra",icon:"team-dots:mark",description:"Чаты текущего проекта",render:view=>render(view,true)})
+  ctx.AddDialog({id:"inbox",title:"Мои чаты",size:"medium",render:view=>render(view,false)})
+  ctx.AddCommand({id:"chats",title:"Мои чаты",keywords:"dots astra team lead чат оркестратор проект",editable:true,bind:"mod+shift+j",run:open})
+  ctx.AddCommand({id:"new",title:"Мои чаты · Новый чат",run:()=>create("")})
+  ctx.AddPanel({id:"chats-panel",title:"Мои чаты",icon:"team-dots:mark",description:"Проекты и диалоги команды",render:view=>render(view,true)})
   const activeChats=()=>chats().filter(s=>busy(s)||attention(s)).sort((a,b)=>Number(attention(b))-Number(attention(a)))
   ctx.AddTitlebarItem({id:"chats",show:()=>{
     const active=activeChats()
-    return {icon:"team-dots:mark",label:"Чаты",busy:active.length>0,title:active.length?active.map(s=>status(s)[0]+" — "+s.title).join("  ·  "):"Чаты с Astra · Нет активных задач"}
+    return {icon:"team-dots:mark",label:"Мои чаты",busy:active.length>0,title:active.length?active.map(s=>status(s)[0]+" — "+s.title).join("  ·  "):"Мои чаты · Нет активных задач"}
   },run:open})
   ctx.AddSlot({id:"live",at:"window.bottom",render:v=>{
     const active=activeChats()
@@ -142,7 +186,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.text(s.title||"Без названия",{truncate:true,noWrap:true,size:12,color:"text-strong",shrink:true}),
       ui.text(status(s)[0],{size:12,color:status(s)[1]})
     ]))
-    const summary=active.length?"Astra · В работе "+active.length:"Astra · Нет активных задач"
+    const summary=active.length?"Мои чаты · В работе "+active.length:"Мои чаты · Нет активных задач"
     return row({h:32,px:12,w:"full",fill:"bg-weak",scrollX:true},[
       row({cursor:"pointer",role:"button",label:summary,onPress:v.Handler(open),h:28},[
         dot(active.some(attention)?"status-warning":active.length?"status-success":"text-weak",7),
@@ -154,7 +198,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const directory=p.directory || ctx.GetService("Composer").Directory()
     if(!directory)return null
     return row({py:8,justify:"center"},[
-      ui.button({text:"Чаты с Astra",icon:"team-dots:mark",variant:"ghost",onPress:v.Handler(open)}),
+      ui.button({text:"Мои чаты",icon:"team-dots:mark",variant:"ghost",onPress:v.Handler(open)}),
       ui.button({text:"Рейтинг команды",variant:"ghost",onPress:v.Handler(()=>create("Рейтинг команды",directory))})
     ])
   }})

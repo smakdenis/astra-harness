@@ -1,9 +1,12 @@
 id = "team-dots"
-name = "Dots · Чаты с Astra"
-version = "1.0.0"
+name = "Мои чаты"
+version = "1.1.0"
 contract = "1.21"
 entry = "init.js"
-description = "Чаты с Team-lead в установленном проекте. Поиск, закрепление и статусы сессий."
+description = "Проекты и чаты с Team-lead. Поиск, закрепление и статусы сессий."
 
 [[stores]]
 name = "pins"
+
+[[stores]]
+name = "collapsedProjects"
