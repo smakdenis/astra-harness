@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: '24'
       - run: node tests/privacy.mjs
+      - run: node --test tests/hardware.test.cjs tests/benchmark.test.cjs tests/local.test.cjs
       - run: node tests/config.mjs
       - run: node tests/quota.mjs
       - run: node tests/vision.mjs

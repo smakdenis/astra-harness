@@ -16,6 +16,8 @@ function run(target=project,ok=true){
     ? ['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(root,'install.ps1'),'-ProjectDirectory',target,'-ConfigDirectory',global]
     : [bashPath(path.join(root,'install.sh')),'--project',bashPath(target),'--config-dir',bashPath(global)]
   const env={...process.env}
+  const key=Object.keys(env).find(k=>k.toLowerCase()==='path')||'PATH'
+  env[key]=path.dirname(process.execPath)+path.delimiter+(env[key]||'')
   // Node does not perform PowerShell 7's PSModulePath cleanup for a 5.1 child.
   if(process.platform==='win32')for(const k of Object.keys(env))if(k.toLowerCase()==='psmodulepath')delete env[k]
   const engine=windows?'powershell.exe':(process.env.ASTRA_TEST_BASH||'bash')

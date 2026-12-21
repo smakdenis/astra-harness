@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([string]$ProjectDirectory = (Join-Path $HOME 'AI-Team-Lab'), [string]$ConfigDirectory)
+param([string]$ProjectDirectory = (Join-Path $HOME 'AI-Team-Lab'), [string]$ConfigDirectory, [string]$LocalModel = 'plan')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $origin = & git -C $PSScriptRoot remote get-url origin
@@ -14,7 +14,7 @@ if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Switch the source check
 & git -C $PSScriptRoot pull --ff-only origin main
 if ($LASTEXITCODE -ne 0) { throw 'Source update failed. Installed project was not changed.' }
 $engine = (Get-Process -Id $PID).Path
-$arguments = @('-ProjectDirectory', $ProjectDirectory)
+$arguments = @('-ProjectDirectory', $ProjectDirectory, '-LocalModel', $LocalModel)
 if ($ConfigDirectory) { $arguments += @('-ConfigDirectory', $ConfigDirectory) }
 & $engine -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install.ps1') @arguments
 exit $LASTEXITCODE

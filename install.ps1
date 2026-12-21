@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [string]$ProjectDirectory = (Join-Path $HOME 'AI-Team-Lab'),
-    [string]$ConfigDirectory
+    [string]$ConfigDirectory,
+    [string]$LocalModel = 'plan'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -36,5 +37,7 @@ if (-not $ConfigDirectory) { $ConfigDirectory = Join-Path $(if($env:XDG_CONFIG_H
 & $runtime.Source (Join-Path $package 'global-team.cjs') $ConfigDirectory $project
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host ('Astra Harness ' + (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim())
+& $runtime.Source (Join-Path $project '.opencode/helpers/local.cjs') install $LocalModel
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host 'Open TEAM_PROJECT in OpenCode. Reload configuration when current tasks finish.'
 exit 0

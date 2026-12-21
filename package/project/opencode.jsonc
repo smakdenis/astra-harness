@@ -94,6 +94,11 @@
         },
         {
           "action": "subagent",
+          "resource": "team-local",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
           "resource": "team-summary",
           "effect": "allow"
         },

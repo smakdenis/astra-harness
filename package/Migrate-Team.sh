@@ -94,6 +94,11 @@ files=(
   .opencode/plugins/team-quota/policy.ts
   .opencode/plugins/team-quota/index.ts
   .opencode/helpers/scene.cjs
+  .opencode/helpers/hardware.cjs
+  .opencode/helpers/benchmark.cjs
+  .opencode/helpers/local.cjs
+  .opencode/helpers/worker.cjs
+  .opencode/helpers/layout.cjs
   AI-Team-Guide.md
   Test-Advanced.txt
   Test-Vercel.txt

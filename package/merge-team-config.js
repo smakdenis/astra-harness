@@ -229,7 +229,7 @@ function migrateTeamConfig(currentText,latestText){
   var leaderPermissions=getValue(state,["agents","team-lead","permissions"]);
   var added=[];
   if(Array.isArray(leaderPermissions)){
-    ["team-bulk","team-vercel-flash","team-vercel-dev","team-vercel-pro"].forEach(function(role){
+    ["team-local","team-bulk","team-vercel-flash","team-vercel-dev","team-vercel-pro"].forEach(function(role){
       var rules=leaderPermissions.filter(function(rule){return rule&&rule.action==="subagent"&&rule.resource===role;});
       if(!rules.length){
         prependRule(state,["agents","team-lead","permissions"],{action:"subagent",resource:role,effect:"allow"});

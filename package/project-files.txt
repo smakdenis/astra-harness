@@ -4,6 +4,11 @@
 .opencode/plugins/team-memory/index.ts
 .opencode/plugins/team-memory/history.ts
 .opencode/helpers/scene.cjs
+.opencode/helpers/hardware.cjs
+.opencode/helpers/benchmark.cjs
+.opencode/helpers/local.cjs
+.opencode/helpers/worker.cjs
+.opencode/helpers/layout.cjs
 AI-Team-Guide.md
 Test-Prompt.txt
 Test-Advanced.txt
