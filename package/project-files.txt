@@ -3,6 +3,7 @@
 .opencode/plugins/vercel-token-pass/index.ts
 .opencode/plugins/team-memory/index.ts
 .opencode/plugins/team-memory/history.ts
+.opencode/plugins/team-memory/shared-history.ts
 .opencode/helpers/scene.cjs
 AI-Team-Guide.md
 Test-Prompt.txt
