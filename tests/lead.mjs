@@ -1,6 +1,7 @@
 import {stripTypeScriptTypes} from 'node:module'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import merge from '../package/merge-team-config.js'
 import {forecast,poolRoute,emptyTaskUsage} from '../package/project/.opencode/plugins/team-quota/policy.ts'
 const src=readFileSync(new URL('../package/project/.opencode/plugins/lead-context/index.ts',import.meta.url),'utf8')
 const hooks={}
@@ -22,6 +23,32 @@ assert.equal(await route('Астра макс: проверь договор'),a
 assert.equal(await route('Переведи: hello',[{}]),astra)
 assert.equal(await route('Переведи: hello',[],astra,'title'),astra)
 assert.equal(await route('Привет',[],'custom'),'custom')
+assert.equal(await route('Исправь опечатку: добрый ден'),'gpt-6-luna-fast')
+assert.equal(await route('Исправь опечатку в README.md'),astra+'#low')
+assert.equal(await route('Исправь опечатку в README.md и добавь раздел'),astra)
+assert.equal(await route('Исправь опечатку в README. Затем проведи аудит зависимостей'),astra)
+assert.equal(await route('Исправь опечатку: домм. Затем проверь источники.'),astra)
+assert.equal(await route('Исправь опечатку в файле с паролями'),astra)
+assert.equal(await route('Замени «старое» на «новое».'),astra)
+messages=[{type:'user',text:'Исправь опечатку: домм'},{type:'assistant',content:[{type:'text',text:'дом'}]},{type:'user',text:'Замени «дом» на «квартира».'}]
+const follow=async()=>{
+ const e={agent:'team-lead',model:{id:astra,providerID:'openai',variant:'high'},kind:'primary'}
+ await hooks['experimental.model.resolve'](e)
+ return e.model.id
+}
+assert.equal(await follow(),'gpt-6-luna-fast')
+messages[2].text='Сделай короче и сверь цифры с Росстатом'
+assert.equal(await follow(),astra)
+messages[2].text='Сделай короче, сохрани в README.md.'
+assert.equal(await follow(),astra)
+messages[2].text='Сделай короче, сохрани день, время и бесплатный вход.'
+assert.equal(await follow(),'gpt-6-luna-fast')
+for(let j=0;j<20;j++)messages.push(messages[1],{type:'user',text:'Сделай чуть короче.'})
+assert.equal(await follow(),'gpt-6-luna-fast')
+messages.length=3
+messages[2].text='Сделай короче.'
+messages[1].content.push({type:'tool',name:'patch'})
+assert.equal(await follow(),astra)
 for(const q of ['Подготовь решение о закупке','Составь план: бюджет на год','продолжай','Составь план: 3D модель','Астра, переведи: hello','Проверь ошибки'])assert.equal(await route(q),astra)
 const day=86400000,now=Date.now()
 const log=Array.from({length:500},(_,i)=>`✔ scenario ${i} (12.50ms)`).join('\n')+'\nexit code 0'
@@ -29,22 +56,54 @@ const original=log.replace('scenario 120','ERROR 120').replace('scenario 330','w
 const part={type:'tool-result',name:'shell',result:{type:'text',value:original}}
 const history=[{role:'user',content:[part,{...part,name:'read'},{...part,running:true},{...part,result:{type:'error',value:original}}]}]
 const event=()=>({agent:'team-lead',model:{id:astra,providerID:'openai'},tools:{read:{}},system:[],messages:history})
-for(const [q,tools] of [['Привет',[]],['Вычисли: 123 + 345',[]],['Отсортируй: Б, А',[]],['Сгруппируй: '+Array.from({length:25},(_,i)=>'наименование '+i).join(', '),['subagent']]]){
+const repeated=event()
+const read={...part,name:'read',id:'read-1'}
+repeated.messages=[{role:'user',content:[read,{...read,id:'read-2'},{...read,id:'read-3',result:{type:'text',value:original+'changed'}}]}]
+await route('Исправь опечатку в README.md')
+repeated.model.variant='low'
+repeated.tools={read:{},patch:{},shell:{},subagent:{}}
+await hooks.context(repeated)
+assert.deepEqual(Object.keys(repeated.tools),['read','patch','shell'])
+assert.equal(repeated.messages[0].content[0].result.value,original)
+assert.match(repeated.messages[0].content[1].result.value,/read-1/)
+assert.equal(repeated.messages[0].content[2].result.value,original+'changed')
+const stock=merge.parseConfig(readFileSync(new URL('../package/project/opencode.jsonc',import.meta.url),'utf8')).value.agents['team-lead'].system
+const fileEdit=event()
+fileEdit.model.variant='low'
+fileEdit.system.push({type:'text',text:'custom\n'+stock+'\nkeep'})
+await hooks.context(fileEdit)
+assert.match(fileEdit.system[0].text,/^custom\nЗапрещены рекурсия, push, deploy, покупки.*\nkeep$/)
+assert.match(fileEdit.system.at(-1).text,/^Lite: решай самостоятельно.*проверь/)
+for(const [q,expect] of [['Вычисли: 357 * 24','8568'],['Отсортируй: -2, 1, 0, -2','-2, -2, 0, 1'],['Вычисли: 100 / 0','Только ответ'],['Вычисли: 999999999999999 * 2','1999999999999998'],['Задача. Только данные условия, без файлов, сети и команд. Если нужно, разрешено не более двух текстовых поручений.','Только ответ']]){
+ const e=event()
+ e.model.id=await route(q)
+ e.system=[{type:'text',text:'custom\n'+stock+'\nkeep'}]
+ e.tools.subagent={}
+ await hooks.context(e)
+ assert.equal(e.system[0].text,'custom\n\nkeep')
+ assert.ok(e.system.at(-1).text.includes(expect))
+ assert.deepEqual(e.tools,{})
+}
+for(const q of ['Команда: только текст: сравните цены','Проведи независимое ревью проекта']){
+ const e=event()
+ e.model.id=await route(q)
+ e.tools.subagent={}
+ await hooks.context(e)
+ assert.ok(e.tools.subagent)
+}
+for(const [q,tools] of [['Привет',[]],['Вычисли: 123 + 345',[]],['Отсортируй: Б, А',[]],['Сгруппируй: '+Array.from({length:25},(_,i)=>'наименование '+i).join(', '),[]]]){
   const ev=event()
   ev.model.id=await route(q)
   ev.tools.subagent={}
   await hooks.context(ev)
   assert.deepEqual(Object.keys(ev.tools),tools)
-  if(tools.length){
-    messages.push({type:'assistant',model:ev.model},{type:'synthetic'})
-    const next={agent:'team-lead',kind:'primary',model:{id:astra,variant:'high',providerID:'openai'}}
-    await hooks['experimental.model.resolve'](next)
-    assert.equal(next.model.id,'gpt-6.1-terra')
-    await hooks.context(ev)
-    assert.deepEqual(Object.keys(ev.tools),[])
-  }
 }
 const lost=event()
+const prior=event()
+prior.model.id=await route('Переведи: Hello')
+prior.messages=[{role:'user',content:[{type:'text',text:'Translate into French'}]},{role:'user',content:[{type:'text',text:'Переведи: Hello'}]}]
+await hooks.context(prior)
+assert.equal(prior.messages.length,2)
 lost.model.id=await route('Переведи: hello')
 messages=[]
 await hooks.context(lost)

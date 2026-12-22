@@ -27,3 +27,4 @@ backups/
 .astra-project
 coverage/
 /opencode.json
+code-context.local.json

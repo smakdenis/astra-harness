@@ -285,7 +285,8 @@ export default Plugin.define({
           event.system.push({type:"text",text:"Верни дословно все таблицы из локальной проверки ниже. Не додумывай остатки, не вызывай инструменты.\n"+report(rows)+await usageReport()})
           return
         }
-        event.system.push({type:"text",text:leaderGuidance(rows,turn.usage,turn.starts)})
+        if(!event.system.some(p=>p.type==="text" && p.text.startsWith("Lite: решай самостоятельно")))
+          event.system.push({type:"text",text:leaderGuidance(rows,turn.usage,turn.starts)})
         return
       }
       const provider=event.model.providerID
@@ -320,6 +321,9 @@ export default Plugin.define({
         const id=providerOfRole(role)
         if(!id)return
         const [snapshot,turn]=await Promise.all([get(id),getTurn(event.sessionID)])
+        if(turn.usage.openai.uncached>=20000 && role!=="team-review" && role!=="team-critical" &&
+          !/^\s*(?:команда|team|full)\s*:|поручи(?:те)?\s|делегируй|привлеки|запусти команду|независимая проверка|независимое ревью|параллельно|субагент|use subagents/iu.test(turn.text))
+          throw new ToolError({message:"TEAM_QUOTA: бюджет OpenAI на ход достигнут. Не запускай новых исполнителей. Заверши проверки; независимое ревью доступно."})
         const reason=denyDelegation(role,snapshot,turn.text,turn.starts[id],turn.usage[id])
         if(reason)throw new ToolError({message:"TEAM_QUOTA: "+role+" не запущен, "+reason+". "+alternatives(role)+" Не повторяй тот же вызов."})
         turn.starts[id]++

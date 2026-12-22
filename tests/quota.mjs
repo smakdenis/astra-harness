@@ -65,6 +65,8 @@ const getJSON=async(url, options)=>{
 const plugin=new Function("Plugin","Rpc","ToolError","policy","fetch",code)({define:v=>v},{define:v=>v},class extends Error{constructor(o){super(o.message)}},p,getJSON)
 const store=new Map()
 const fixtureRows=[]
+const rootSteps=[]
+let request='Сделай работу'
 await plugin.setup({
   location:{directory:'fixture'},
   storage:{get:k=>store.get(k),set:(k,v)=>store.set(k,v),remove:k=>store.delete(k),scan:({prefix})=>({entries:[...store].filter(([k])=>k.startsWith(prefix)).map(([key,value])=>({key,value}))})},
@@ -77,7 +79,7 @@ await plugin.setup({
   tool:{hook:async(k,cb)=>toolHooks[k]=cb},
   session:{
     hook:async(k,cb)=>sessionHooks[k]=cb,
-    context:async({sessionID})=>sessionID==="root"?[{type:"user",id:userID,text:"Сделай работу"}]:fixtureRows,
+    context:async({sessionID})=>sessionID==="root"?[{type:"user",id:userID,text:request},...rootSteps]:fixtureRows,
     get:async()=>undefined
   }
 })
@@ -97,6 +99,15 @@ await delegate("team-bulk")
 await delegate("team-vercel-pro")
 await assert.rejects(()=>delegate("team-vercel-flash"),/локальный бюджет Vercel/)
 await delegate("team-dev") // Independent pool budget.
+rootSteps.push({type:'assistant',model:{providerID:'openai'},tokens:{input:19998,output:1,reasoning:1}})
+await assert.rejects(()=>delegate('team-analysis'),/бюджет OpenAI/)
+await delegate('team-review')
+await delegate('team-critical')
+request='Команда: проведи проверку'
+await delegate('team-analysis')
+await assert.rejects(()=>delegate('team-vercel-flash'),/локальный бюджет Vercel/)
+rootSteps.length=0
+request='Сделай работу'
 connection="fixture-vercel2";userID="task2";pass=fixture("12.34","4")
 await assert.rejects(()=>delegate("team-bulk"),/лимит исчерпан/)
 await delegate("team-extract")

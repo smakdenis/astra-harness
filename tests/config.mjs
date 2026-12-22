@@ -13,6 +13,9 @@ const current = '// keep my comment\n'+JSON.stringify({agents:{'team-lead':{mode
 const migrated=migrateTeamConfig(current,latest)
 assert.ok(migrated.text.includes('// keep my comment'))
 const result=parseConfig(migrated.text).value
+assert.deepEqual(result.compaction,config.compaction)
+const custom=migrateTeamConfig('{"agents":{"team-lead":{}},"compaction":{"auto":false}}',latest)
+assert.deepEqual({...parseConfig(custom.text).value.compaction},{auto:false})
 assert.equal(result.agents['my-role'].model,'local/custom')
 assert.equal(result.custom.keep,true)
 assert.equal(result.providers.custom.options.local,'local-setting')

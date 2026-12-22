@@ -25,6 +25,7 @@ $files=@(
     '.opencode/helpers/benchmark.cjs',
     '.opencode/helpers/local.cjs',
     '.opencode/helpers/worker.cjs',
+    '.opencode/helpers/code-context.cjs',
     '.opencode/helpers/layout.cjs',
     'AI-Team-Guide.md',
     'Test-Advanced.txt',

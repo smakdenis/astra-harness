@@ -5,6 +5,7 @@ export default Plugin.define({
  async setup(ctx){
   await ctx.session.hook("context",async e=>{
    if(e.agent!=="team-lead")return
+   if(e.system.some(p=>p.type==="text"&&p.text.startsWith("Lite: решай самостоятельно")))return
    const history=await ctx.session.context({sessionID:e.sessionID})
    const mode=history.findLast(m=>m.type==="user" && /^(обычный режим|режим фокуса|stop adhd mode|normal mode|i-have-adhd)[.!]?$/iu.test((m.text??'').trim()))
    if(mode?.type==="user" && /^(обычный|stop|normal)/iu.test(mode.text??'')){

@@ -210,6 +210,8 @@ function migrateTeamConfig(currentText,latestText){
   Object.keys(latest.agents).forEach(function(role){if(has(original.agents,role))originalStandard++;});
   setValue(state,["model"],latest.model);
   setValue(state,["default_agent"],latest.default_agent);
+  if(latest.compaction && getValue(state,["compaction"])===undefined)
+    setValue(state,["compaction"],latest.compaction);
   fillMissing(state,["$schema"],latest.$schema);
   fillMissing(state,["permissions"],latest.permissions);
   Object.keys(latest.agents).forEach(function(role){

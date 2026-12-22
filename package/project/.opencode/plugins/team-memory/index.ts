@@ -335,6 +335,7 @@ export default Plugin.define({
         return
       }
       if (event.agent !== "team-lead") return
+      if(event.system.some(p=>p.type==="text" && p.text.startsWith("Lite: решай самостоятельно")))return
       const messages = await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])
       const user = messages.findLast(m => m.type === "user")
       if (!user?.text) return

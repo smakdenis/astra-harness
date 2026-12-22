@@ -70,6 +70,7 @@ async function choose(task) {
   return best.id
 }
 async function run(id,{task,text}) {
+  if(task==='code')return require('./code-context.cjs').lookup(text)
   if(!['extract','summary','knowledge','layout'].includes(task)) throw Error('Invalid task')
   const layout=require('./layout.cjs')
   if(typeof text!=='string'||!text.trim()||text.length>2200) throw Error('Expected 1..2200 characters')
@@ -136,7 +137,7 @@ async function rpc(id,msg) {
   if(method==='initialize') return {protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'astra',version:'1.0.0'}}
   if(method==='ping') return {}
   if(method==='tools/list') return {tools:[{name:'worker',description:'Авторский замысел и приёмка у руководителя. Локально: extract, summary, knowledge (одобренные заметки), layout (ряд равных блоков; text — JSON с целыми width,height,count 1..10,mx,my,gap; проверка координат кодом). Только несекретные данные. Сверяй результат. При отказе не повторяй, используй проверяемый код или штатный маршрут.',
-    inputSchema:{type:'object',properties:{task:{type:'string',enum:['extract','summary','knowledge','layout']},text:{type:'string',maxLength:2200}},required:['task','text'],additionalProperties:false}}]}
+    inputSchema:{type:'object',properties:{task:{type:'string',enum:['extract','summary','knowledge','layout',...(require('node:fs').existsSync(require('node:path').join(__dirname,'code-context.local.json'))?['code']:[])]},text:{type:'string',description:'code: 1–3 exact JS/TS symbol names separated by spaces, approved snapshot only',maxLength:2200}},required:['task','text'],additionalProperties:false}}]}
   if(method!=='tools/call'||params.name!=='worker') throw Error('Unknown method')
   if(!params.arguments || Object.keys(params.arguments).some(k=>!['task','text'].includes(k)))
     throw Error('Invalid arguments')

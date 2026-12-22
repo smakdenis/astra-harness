@@ -12,6 +12,7 @@ for(const a of Object.values(team.agents))a.permissions=[...team.permissions,...
 c.agents={...c.agents,...team.agents}
 c.providers={...c.providers,vercel:{...c.providers?.vercel,...team.providers.vercel}}
 c.default_agent='team-lead'
+if(c.compaction===undefined)c.compaction=team.compaction
 const changes=[[cfg,JSON.stringify(c,null,2)+'\n']]
 function collect(from,to,transform=x=>x){
  for(const e of fs.readdirSync(from,{withFileTypes:true})){
