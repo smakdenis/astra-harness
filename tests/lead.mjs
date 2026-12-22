@@ -14,8 +14,10 @@ async function route(text,files=[],model=astra,kind='primary'){
   await hooks['experimental.model.resolve'](e)
   return e.model.id===astra && e.model.variant!=='high'?`${astra}#${e.model.variant}`:e.model.id
 }
-assert.equal(await route('Переведи: hello'),astra+'#low')
-assert.equal(await route('Вычисли: 357 * 24'),astra+'#medium')
+assert.equal(await route('Переведи: hello'),'gpt-6-luna-fast')
+assert.equal(await route('Вычисли: 357 * 24'),'gpt-6.1-terra')
+assert.equal(await route('Сверь списки: А, Б и Б, В'),'gpt-6.1-terra')
+for(const q of ['Астра: переведи: hello','Переведи: пароль','Сверь списки: договоры','Отсортируй: файлы','Переведи: см. выше'])assert.equal(await route(q),astra)
 assert.equal(await route('Астра макс: проверь договор'),astra+'#max')
 assert.equal(await route('Переведи: hello',[{}]),astra)
 assert.equal(await route('Переведи: hello',[],astra,'title'),astra)
@@ -27,6 +29,26 @@ const original=log.replace('scenario 120','ERROR 120').replace('scenario 330','w
 const part={type:'tool-result',name:'shell',result:{type:'text',value:original}}
 const history=[{role:'user',content:[part,{...part,name:'read'},{...part,running:true},{...part,result:{type:'error',value:original}}]}]
 const event=()=>({agent:'team-lead',model:{id:astra,providerID:'openai'},tools:{read:{}},system:[],messages:history})
+for(const [q,tools] of [['Привет',[]],['Вычисли: 123 + 345',[]],['Отсортируй: Б, А',[]],['Сгруппируй: '+Array.from({length:25},(_,i)=>'наименование '+i).join(', '),['subagent']]]){
+  const ev=event()
+  ev.model.id=await route(q)
+  ev.tools.subagent={}
+  await hooks.context(ev)
+  assert.deepEqual(Object.keys(ev.tools),tools)
+  if(tools.length){
+    messages.push({type:'assistant',model:ev.model},{type:'synthetic'})
+    const next={agent:'team-lead',kind:'primary',model:{id:astra,variant:'high',providerID:'openai'}}
+    await hooks['experimental.model.resolve'](next)
+    assert.equal(next.model.id,'gpt-6.1-terra')
+    await hooks.context(ev)
+    assert.deepEqual(Object.keys(ev.tools),[])
+  }
+}
+const lost=event()
+lost.model.id=await route('Переведи: hello')
+messages=[]
+await hooks.context(lost)
+assert.deepEqual(Object.keys(lost.tools),[])
 messages=[{type:'user',text:'Проверь сборку'},{type:'assistant',tokens:{input:19900,output:100}}]
 const e=event()
 await hooks.context(e)
