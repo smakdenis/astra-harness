@@ -195,89 +195,28 @@ function prependRule(state,path,rule){
   state.edits++;
 }
 
-function migrateTeamConfig(currentText,latestText){
+function migrateTeamConfig(currentText,latestText,globalMode){
   if(currentText.length>4*1024*1024||latestText.length>4*1024*1024)throw new Error("Configuration too large");
-  var original=parseConfig(currentText).value;
-  var latest=parseConfig(latestText).value;
-  if(!isObject(original)||!isObject(original.agents)||!isObject(original.agents["team-lead"]))return null;
-  if(!isObject(latest)||!isObject(latest.agents)||Object.keys(latest.agents).length!==17||
-     latest.default_agent!=="team-lead"||latest.model!=="openai/gpt-6.3-astra#high"||
-     latest.agents["team-bulk"].model!=="vercel/deepseek/deepseek-v4.1-flash-1214"||
-     latest.agents["team-scout"].model!=="openai/gpt-6.1-terra#medium")
+  var original=parseConfig(currentText).value,latest=parseConfig(latestText).value;
+  if(!isObject(original)||(!globalMode&&(!isObject(original.agents)||!isObject(original.agents["team-lead"]))))return null;
+  if(!isObject(latest)||!isObject(latest.agents)||!latest.agents["astra-auto"]||!latest.providers["astra-auto"])
     throw new Error("Unexpected migration template");
   var state={text:currentText,nl:currentText.indexOf("\r\n")>=0?"\r\n":"\n",edits:0};
-  var originalStandard=0;
-  Object.keys(latest.agents).forEach(function(role){if(has(original.agents,role))originalStandard++;});
-  setValue(state,["model"],latest.model);
-  setValue(state,["default_agent"],latest.default_agent);
-  if(latest.compaction && getValue(state,["compaction"])===undefined)
-    setValue(state,["compaction"],latest.compaction);
-  fillMissing(state,["$schema"],latest.$schema);
-  fillMissing(state,["permissions"],latest.permissions);
-  Object.keys(latest.agents).forEach(function(role){
-    var template=latest.agents[role];
-    var existing=getValue(state,["agents",role]);
-    if(existing===undefined||!isObject(existing)){
-      setValue(state,["agents",role],template);
-      return;
-    }
-    // Standard role instructions and models are upgraded; extra role fields stay intact.
-    ["mode","model","description","steps","system"].forEach(function(field){
-      if(has(template,field))setValue(state,["agents",role,field],template[field]);
-    });
-    if(has(template,"permissions"))fillMissing(state,["agents",role,"permissions"],template.permissions);
+  var originalStandard=Object.keys(latest.agents).filter(function(k){return has(original.agents,k)}).length;
+  Object.keys(latest).forEach(function(k){
+    if(globalMode && (k==="model"||k==="permissions"))return;
+    if(k==="agents"){
+      Object.keys(latest.agents).forEach(function(role){
+        var a=latest.agents[role];
+        if(globalMode)a=Object.assign({},a,{permissions:(latest.permissions||[]).concat(a.permissions||[])});
+        fillMissing(state,["agents",role],a);
+      });
+    }else if(k!=="compaction"||getValue(state,[k])===undefined)fillMissing(state,[k],latest[k]);
   });
-  // Keep the user's permission rules and their order. Insert missing new delegations.
-  var leaderPermissions=getValue(state,["agents","team-lead","permissions"]);
-  var added=[];
-  if(Array.isArray(leaderPermissions)){
-    ["team-local","team-bulk","team-vercel-flash","team-vercel-dev","team-vercel-pro"].forEach(function(role){
-      var rules=leaderPermissions.filter(function(rule){return rule&&rule.action==="subagent"&&rule.resource===role;});
-      if(!rules.length){
-        prependRule(state,["agents","team-lead","permissions"],{action:"subagent",resource:role,effect:"allow"});
-        added.push(role);
-      }
-    });
-  }
-  // Remove the retired project provider from either configuration format.
-  ["provider","providers"].forEach(function(key){
-    removeValue(state,[key,"zidos-flash"]);
-    var value=getValue(state,[key]);
-    if(isObject(value)&&!Object.keys(value).length)removeValue(state,[key]);
-  });
-  var providerPath=["providers","vercel"];
-  fillMissing(state,providerPath,latest.providers.vercel);
-  setValue(state,providerPath.concat("name"),latest.providers.vercel.name);
-  ["settings","body"].forEach(function(key){
-    var suffix=key==="settings"?["settings","gateway"]:["body","providerOptions","gateway"];
-    var current=getValue(state,providerPath.concat(suffix));
-    if(!isObject(current))setValue(state,providerPath.concat(suffix),{only:["token-pass"]});
-    else setValue(state,providerPath.concat(suffix,"only"),["token-pass"]);
-    removeValue(state,providerPath.concat(suffix,"order"));
-    removeValue(state,providerPath.concat(suffix,"models"));
-  });
-  var replacements=[];
-  Object.keys(original.agents).forEach(function(role){
-    var current=getValue(state,["agents",role,"model"]);
-    if(typeof current==="string"&&current.indexOf("zidos-flash/")===0){
-      setValue(state,["agents",role,"model"],latest.agents["team-bulk"].model);
-      replacements.push(role);
-    }
-  });
-  ["small_model","smallModel"].forEach(function(key){
-    var current=getValue(state,[key]);
-    if(typeof current==="string"&&current.indexOf("zidos-flash/")===0)setValue(state,[key],latest.agents["team-bulk"].model);
-  });
-
   var result=parseConfig(state.text).value;
-  var standard=0;
-  Object.keys(latest.agents).forEach(function(role){
-    var actual=result.agents[role], template=latest.agents[role];
-    if(!actual||actual.model!==template.model)throw new Error("Role verification failed: "+role);
-    standard++;
-  });
-  if(result.model!==latest.model||result.default_agent!==latest.default_agent)throw new Error("Leader verification failed");
-  return {text:state.text,summary:{originalStandardRoles:originalStandard,standardRoles:standard,totalRoles:Object.keys(result.agents).length,edits:state.edits,addedPermissions:added,updatedCustomRoles:replacements}};
+  var standard=Object.keys(latest.agents).filter(function(k){return has(result.agents,k)}).length;
+  if(standard!==Object.keys(latest.agents).length)throw new Error("Role verification failed");
+  return {text:state.text,summary:{originalStandardRoles:originalStandard,standardRoles:standard,totalRoles:Object.keys(result.agents).length,edits:state.edits,addedPermissions:[],updatedCustomRoles:[]}};
 }
 
 function executeMigration(args,read,write){

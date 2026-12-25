@@ -7,7 +7,8 @@ const src=readFileSync(new URL('../package/project/.opencode/plugins/lead-contex
 const hooks={}
 const plugin=new Function(stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace('export default Plugin.define','const plugin='))+'\nreturn plugin')()
 let messages=[]
-await plugin.setup({session:{hook:(name,fn)=>hooks[name]=fn,context:async()=>messages}})
+let modelRows=['gpt-6-luna-fast','gpt-6.1-terra','gpt-6.3-astra'].map(id=>({id,providerID:'openai',enabled:true,status:'active',variants:['low','medium','high','max'].map(id=>({id}))}))
+await plugin.setup({model:{list:async()=>({data:modelRows})},session:{hook:(name,fn)=>hooks[name]=fn,context:async()=>messages}})
 const astra='gpt-6.3-astra'
 async function route(text,files=[],model=astra,kind='primary'){
   messages=[{type:'user',text,files}]
@@ -50,6 +51,10 @@ messages[2].text='Сделай короче.'
 messages[1].content.push({type:'tool',name:'patch'})
 assert.equal(await follow(),astra)
 for(const q of ['Подготовь решение о закупке','Составь план: бюджет на год','продолжай','Составь план: 3D модель','Астра, переведи: hello','Проверь ошибки'])assert.equal(await route(q),astra)
+let savedRows=modelRows;modelRows=[]
+assert.equal(await route('Переведи: hello'),astra)
+modelRows=savedRows
+assert.equal(await route('Сократи: заголовок в README.md и сохрани изменения'),astra)
 const day=86400000,now=Date.now()
 const log=Array.from({length:500},(_,i)=>`✔ scenario ${i} (12.50ms)`).join('\n')+'\nexit code 0'
 const original=log.replace('scenario 120','ERROR 120').replace('scenario 330','warning 330').replace('✔ scenario 333 (12.50ms)','ok 42 - disk usage 99% (CRITICAL)')+'\nℹ tests 500\nℹ fail 0'

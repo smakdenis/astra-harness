@@ -1,6 +1,13 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "compaction": { "auto": true, "background": false, "buffer": "60%", "keep": { "tokens": 15000 } },
+  "compaction": {
+    "auto": true,
+    "background": false,
+    "buffer": "60%",
+    "keep": {
+      "tokens": 15000
+    }
+  },
   "model": "openai/gpt-6.3-astra#high",
   "default_agent": "team-lead",
   "permissions": [
@@ -415,6 +422,27 @@
           "effect": "deny"
         }
       ]
+    },
+    "astra-auto": {
+      "mode": "primary",
+      "model": "astra-auto/auto",
+      "steps": 1,
+      "description": "Astra Auto 2.0 RC — выбор подключённой модели и контролируемая проверка",
+      "system": "Astra Auto: ввод сохранён, выполнение и проверка осуществляются контроллером.",
+      "permissions": []
+    },
+    "astra-worker": {
+      "mode": "primary",
+      "description": "Внутренний исполнитель Astra Auto; не выбирать вручную",
+      "steps": 20,
+      "system": "Выполни поручение точно, проверь результат, не придумывай выполненные действия. Не делегируй.",
+      "permissions": [
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
     }
   },
   "providers": {
@@ -448,6 +476,36 @@
         },
         "moonshotai/kimi-k3.1-pro": {
           "name": "Kimi K3.1 Pro · Token Pass"
+        }
+      }
+    },
+    "astra-auto": {
+      "name": "Astra Auto (local controller)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:1/v1",
+        "apiKey": "local-placeholder"
+      },
+      "models": {
+        "auto": {
+          "name": "Astra Auto 2.0 RC",
+          "limit": {
+            "context": 1000000,
+            "output": 32000
+          },
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text",
+              "image",
+              "pdf",
+              "audio",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         }
       }
     }

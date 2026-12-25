@@ -34,15 +34,16 @@ try{
   const quota=fs.readFileSync(path.join(global,'plugins','team-quota','index.ts'),'utf8')
   assert.match(quota,/Rpc\.define\(\{\s*id:"team-quota"/)
   assert.match(quota,/Plugin\.define\(\{\s*id:"global-team-quota"/)
-  assert.equal(Object.keys(globalConfig.agents).length,17)
+  assert.equal(Object.keys(globalConfig.agents).length,19)
   assert.ok(fs.existsSync(path.join(global,'plugins','team-focus','index.ts')))
   assert.ok(fs.existsSync(path.join(global,'skills','i-have-adhd','SKILL.md')))
   const configFile=path.join(project,'opencode.jsonc')
   const original=fs.readFileSync(configFile,'utf8')
   const config=parseConfig(original).value
-  assert.equal(Object.keys(config.agents).length,17)
+  assert.equal(Object.keys(config.agents).length,19)
   config.agents['personal-role']={model:'local/custom'}
   config.agents['team-lead'].model='openai/previous-leader'
+  delete config.agents['astra-auto'];delete config.agents['astra-worker'];delete config.providers['astra-auto']
   config.personal={keep:'local-example-setting'}
   const customized=JSON.stringify(config,null,2)
   fs.writeFileSync(configFile,customized)
@@ -53,6 +54,12 @@ try{
   const history=path.join(project,'.opencode','plugins','team-memory','history.ts')
   fs.appendFileSync(history,'\n// preserve local observations\n')
   fs.writeFileSync(path.join(global,'auth.json'),'local-placeholder')
+  const globalFile=path.join(global,'opencode.json')
+  const globalCustom=JSON.parse(fs.readFileSync(globalFile,'utf8'))
+  globalCustom.default_agent='my-custom-role'
+  globalCustom.agents['team-dev'].model='local/my-code-model'
+  fs.writeFileSync(globalFile,'// preserve global comment\n'+JSON.stringify(globalCustom,null,2))
+
   const output=run()
   let backup=output.match(/BACKUP=(.+)/)?.[1]?.trim()
   if(backup&&process.platform==='win32'&&process.env.ASTRA_TEST_BASH)backup=backup.replace(/^\/([a-z])\//,(_,drive)=>drive.toUpperCase()+':/')
@@ -61,10 +68,17 @@ try{
   const updated=parseConfig(fs.readFileSync(configFile,'utf8')).value
   assert.equal(updated.agents['personal-role'].model,'local/custom')
   assert.equal(updated.personal.keep,'local-example-setting')
+  assert.equal(updated.agents['team-lead'].model,'openai/previous-leader')
+  assert.ok(updated.providers['astra-auto'])
   assert.equal(fs.readFileSync(note,'utf8'),'keep personal file')
   assert.equal(fs.readFileSync(memory,'utf8'),'keep local experience')
   assert.match(fs.readFileSync(history,'utf8'),/preserve local observations/)
   assert.equal(fs.readFileSync(path.join(global,'auth.json'),'utf8'),'local-placeholder')
+  assert.match(fs.readFileSync(globalFile,'utf8'),/preserve global comment/)
+  const afterGlobal=parseConfig(fs.readFileSync(globalFile,'utf8')).value
+  assert.equal(afterGlobal.default_agent,'my-custom-role')
+  assert.equal(afterGlobal.agents['team-dev'].model,'local/my-code-model')
+
   const before=fs.readFileSync(configFile,'utf8')
   run()
   assert.equal(fs.readFileSync(configFile,'utf8'),before)

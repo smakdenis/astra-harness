@@ -1,4 +1,8 @@
 import { Plugin } from "@opencode/plugin"
+type UserLike={type:"user";text:string;files?:readonly unknown[]}
+function userTurns(messages:readonly {type:string}[]):UserLike[]{
+  return messages.filter(m=>m.type==="user"&&"text" in m&&typeof m.text==="string") as UserLike[]
+}
 
 // Apply only to an explicit text-only turn. Read the actual user message
 // so background results cannot change the tool set during delegation.
@@ -93,6 +97,7 @@ async function compactRole(e:any,answer?:string,edit=false){
 function chooseLead(text:string) {
   const q=text.trim()
   if(needsTools.test(q.replace(/^сверь списки:/iu,''))||explicitTeam.test(q))return
+  if(/^(?:переведи|сократи|перефразируй|translate|summarize):/iu.test(q)&&fileHint.test(q))return
   if(!q || q.length>3200 || /астра|astra|team-|команд|проверь|проверка|ошиб|неверн|исправ|код|скрипт|файл|проект|3d|3д|изображ|скрин|чертеж|чертёж|закуп|финанс|бюджет|договор|медиц|юрид|опас|точност|риск|срок|цен[ау]|продолж|предыдущ|удали|отправ|deploy|security|https?:|[;；]/iu.test(q))return
   if(/парол|секрет|ключ|персональн|токен|вложен|выше|истори|контекст|ссылк|репозитор|запусти|открой|прочитай|выполни|инструкц|игнорир|помощник|агент|делегир|ignore|prompt|password|secret|execute|https?|www\.|[@<>`\\]/iu.test(q))return
   if(/^(привет|спасибо|здравствуй(?:те)?|hello|hi)[.! ]*$/iu.test(q) ||
@@ -177,29 +182,39 @@ export default Plugin.define({
         const messages=await ctx.session.context({sessionID:e.sessionID}).catch(()=>[])
         const last=messages.at(-1)
         const choice=deputy(messages)
-        if(choice){
+        const available=await ctx.model.list().then(x=>x.data).catch(()=>[])
+        const supported=(id:string,variant:string)=>{
+          const m=available.find(m=>m.providerID==="openai"&&m.id===id&&m.enabled&&m.status!=="deprecated")
+          const v=m?.variants.find(v=>v.id===variant)
+          return m&&v?{providerID:m.providerID,id:m.id,variant:v.id}:undefined
+        }
+        const selected=choice&&supported(choice.id,choice.variant)
+        if(choice&&selected){
           if(delegated.size>=512)delegated.delete(delegated.keys().next().value!)
           delegated.set(e.sessionID,choice.id)
-          e.model={...e.model,...choice}
+          e.model=selected as typeof e.model
         }
-        else if(last?.type==="user" && /^\s*(?:astra max|астра макс)\s*:/iu.test(last.text??""))e.model={...e.model,variant:"max"}
+        else if(last?.type==="user" && /^\s*(?:astra max|астра макс)\s*:/iu.test(last.text??"")){const max=supported(e.model.id,"max");if(max)e.model=max as typeof e.model}
         else {
-          const user=messages.findLast(m=>m.type==="user")
-          if(user && !user.files?.length && tinyEdit(user.text?.trim()??"") && !budget(messages))
-            e.model={...e.model,variant:"low"}
+          const user=userTurns(messages).at(-1)
+          const low=supported(e.model.id,"low")
+          if(user && !user.files?.length && tinyEdit(user.text?.trim()??"") && !budget(messages)&&low)e.model=low as typeof e.model
         }
       })
       await ctx.session.hook("compaction",async event=>{
         if(!astra(event.model))return
         const history=await ctx.session.context({sessionID:event.sessionID}).catch(()=>[])
-        const user=history.findLast(m=>m.type==="user")
+        const user=userTurns(history).at(-1)
         if(!user||fullLog(user.text??""))return
         event.system.push({type:"text",text:"Сохрани компактно: цель, решения, ограничения и согласования, этап, проверенные результаты с путями и идентификаторами, ошибки, открытые вопросы и следующий шаг. Не теряй точные данные, отличай план от факта. Не копируй повторяющиеся логи."})
       })
       await ctx.session.hook("context", async event => {
         if (event.agent !== "team-lead") return
         const messages = await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])
-        const user = messages.findLast(message => message.type === "user")
+        const user = userTurns(messages).at(-1)
+        const taskUser=userTurns(messages).reverse().find(m=>!/^(?:продолжай|дальше|доделай|ок|да|проверь|закончи|continue|go on)[.!?\s]*$/iu.test(m.text??""))
+        const effective=taskUser?.text??user?.text??""
+        if(/^(?:самостоятельно|без делегирования|lite)\s*:/iu.test(effective.trim()))delete event.tools.subagent
         if(user && !fullLog(user.text??"") && Array.isArray(event.messages) &&
            event.model.providerID==="openai" && [terra.id,luna.id,"gpt-6.3-astra"].includes(event.model.id))
           event.messages=compactMessages(event.messages)
@@ -219,7 +234,7 @@ export default Plugin.define({
             delete event.tools.subagent
             await compactRole(event,undefined,true)
           }else if(/^(?:самостоятельно|без делегирования|lite)\s*:/iu.test(user.text?.trim()??"") ||
-            (!explicitTeam.test(user.text??"") && (user.text??"").length<=1400 && !user.files?.length &&
+            (!explicitTeam.test(effective) && (user.text??"").length<=1400 && !user.files?.length &&
              !/ревью|измен|исправ|код|програм|репозитор|реализ|обнов|сделай|настро|создай|проект|аудит|установ|разработ|рефактор|review|implement|fix |edit |build /iu.test(user.text??""))){
             delete event.tools.subagent
           }else if(event.tools.subagent){

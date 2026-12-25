@@ -86,6 +86,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 files=(
+  .opencode/plugins/astra-auto/core.ts
+  .opencode/plugins/astra-auto/index.ts
   .opencode/plugins/astra-images/index.ts
   .opencode/plugins/lead-context/index.ts
   .opencode/plugins/vercel-token-pass/index.ts

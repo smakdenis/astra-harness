@@ -15,6 +15,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ ! -L "$project" ] || { echo 'Choose a normal project directory.' >&2; exit 1; }
+"$runtime" "$root/package/global-team.cjs" "$config_dir" "$project" --check
 args=(--files-only)
 [ -z "$config_dir" ] || args+=(--config-dir "$config_dir")
 if [ -e "$project/opencode.json" ] || [ -e "$project/opencode.jsonc" ]; then

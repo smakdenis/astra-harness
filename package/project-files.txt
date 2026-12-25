@@ -29,3 +29,5 @@ opencode.jsonc
 .opencode/plugins/team-focus/LICENSE
 .opencode/skills/i-have-adhd/SKILL.md
 .opencode/skills/i-have-adhd/LICENSE
+.opencode/plugins/astra-auto/core.ts
+.opencode/plugins/astra-auto/index.ts

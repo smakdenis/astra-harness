@@ -30,6 +30,9 @@ if ($existing) {
     $arguments = @('-TargetDirectory', $project, '-FilesOnly')
 }
 if ($ConfigDirectory) { $arguments += @('-ConfigDirectory', [IO.Path]::GetFullPath($ConfigDirectory)) }
+if (-not $ConfigDirectory) { $ConfigDirectory = Join-Path $(if($env:XDG_CONFIG_HOME){$env:XDG_CONFIG_HOME}else{Join-Path $HOME '.config'}) 'opencode' }
+& $runtime.Source (Join-Path $package 'global-team.cjs') $ConfigDirectory $project --check
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $engine = (Get-Process -Id $PID).Path
 & $engine -NoProfile -ExecutionPolicy Bypass -File $script @arguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

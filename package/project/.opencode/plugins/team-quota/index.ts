@@ -200,7 +200,7 @@ export default Plugin.define({
       for(let offset=0;offset<childIDs.length;offset+=8) {
         const sessions=await Promise.all(childIDs.slice(offset,offset+8).map(child=>ctx.session.get({sessionID:child as any}).catch(()=>undefined)))
         for(const c of sessions) {
-          if(c?.parentID!==sessionID || !c.model?.providerID || !isTracked(c.model.providerID))continue
+          if(!c||c.parentID!==sessionID || !c.model?.providerID || !isTracked(c.model.providerID))continue
           const provider=c.model.providerID
           usage[provider]=addUsage(usage[provider],c.tokens)
           observedStarts[provider]++
@@ -275,6 +275,17 @@ export default Plugin.define({
       },
     })
 
+    await ctx.session.hook("model.request",async event=>{
+      if(event.agent!=="astra-worker"||!isTracked(event.model.providerID))return
+      const provider=event.model.providerID
+      const snapshot=await get(provider)
+      rememberSession(event.sessionID,provider)
+      const low=snapshot.status==="reported"&&snapshot.percent!=null&&snapshot.percent<=12
+      if(snapshot.status==="disconnected"||snapshot.cooldownUntil&&snapshot.cooldownUntil>Date.now()||low||
+        provider==="vercel"&&(snapshot.passActive!==true||snapshot.status!=="reported"||!(snapshot.remaining!>0))||
+        provider==="xiaomi-token-plan-sgp"&&snapshot.status!=="reported")
+        throw Error("TEAM_QUOTA: Astra Auto reserve, subscription or availability not confirmed.")
+    })
     await ctx.session.hook("context",async event=>{
       if(!event.agent.startsWith("team-"))return
       if(event.agent==="team-lead") {
@@ -299,13 +310,13 @@ export default Plugin.define({
       const budget=workerBudget(snapshot,provider==="xiaomi-token-plan-sgp"&&!!previous&&higherMimoBudget(previous.text))
       const observed=addUsage(emptyUsage(),session?.tokens)
       const history=await ctx.session.context({sessionID:event.sessionID}).catch(()=>[])
-      const journal=history.filter(m=>m.type==="assistant").reduce((sum,m)=>addUsage(sum,m.tokens),emptyUsage())
+      const journal=history.reduce((sum,m)=>m.type==="assistant"?addUsage(sum,m.tokens):sum,emptyUsage())
       const usage={uncached:Math.max(observed.uncached,journal.uncached),total:Math.max(observed.total,journal.total)}
       if(overBudget(usage,budget)) {
         for(const name of Object.keys(event.tools))delete event.tools[name]
         event.system.push({type:"text",text:"TEAM_QUOTA: локальный бюджет этого поручения достигнут. Заверши ход компактно. Сообщи изменённые файлы, сделанные проверки, фактическое состояние и оставшиеся действия. Руководитель продолжит работу. Не обещай невыполненных проверок."})
       } else {
-        event.system.push({type:"text",text:"Локальный ориентир поручения "+names[provider]+": "+budget.uncached+" токенов без кэша или "+budget.total+" с кэшем. Читай только нужные фрагменты, избегай повторов и полного вывода сеток/логов. При недостатке исходных данных или приближении к бюджету оставь проверяемый результат и точное продолжение руководителю."})
+        event.system.push({type:"text",text:"Локальный ориентир поручения "+names[provider as ProviderID]+": "+budget.uncached+" токенов без кэша или "+budget.total+" с кэшем. Читай только нужные фрагменты, избегай повторов и полного вывода сеток/логов. При недостатке исходных данных или приближении к бюджету оставь проверяемый результат и точное продолжение руководителю."})
         if((reads.get(event.sessionID)??0)>=MAX_READ_TOTAL-240) {
           delete event.tools.read
           delete event.tools.glob

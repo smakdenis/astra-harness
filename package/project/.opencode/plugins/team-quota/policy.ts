@@ -164,24 +164,14 @@ export function isLow(s:Snapshot|undefined):boolean {
   return percent!=null && percent<=LOW
 }
 export function explicitlyRequested(text:string,role:string):boolean {
-  const lower=text.toLowerCase()
-  if(!/(?:используй|вызови|подключи|назначь|поручи|разрешаю|выбери|запусти|use|delegate|run)/iu.test(lower)) return false
-  const sentences=lower.split(/[.!?\n;]/u)
-  const positive=sentences.filter(s=>!/(?:не\s+(?:используй|вызови|подключи|назначь|поручи|выбери|запусти)|запрещаю|без\s+(?:mimo|мимо|deepseek|vercel|версел))/iu.test(s))
-  const roleMatch=new RegExp("(?:используй|вызови|подключи|назначь|поручи|выбери|запусти|use|delegate|run)\\s+(?:именно\\s+|роль\\s+|модель\\s+|исполнителя\\s+|the\\s+)*"+role+"(?![a-z-])","iu")
-  if(positive.some(s=>roleMatch.test(s))) return true
-  const id=providerOfRole(role)
-  if(id==="xiaomi-token-plan-sgp") return positive.some(s=>
-    /(?:используй|вызови|подключи|назначь|выбери|запусти)\s+(?:именно\s+)?(?:mimo|мимо)\s*(?:flash|фл[еэ]ш)/iu.test(s) && ["team-dev","team-extract"].includes(role) ||
-    /(?:используй|вызови|подключи|назначь|выбери|запусти)\s+(?:именно\s+)?(?:mimo|мимо)\s*(?:pro|про)/iu.test(s) && ["team-dev-pro","team-pro"].includes(role) ||
-    /разрешаю\s+(?:повышенный\s+расход\s+)?(?:mimo|мимо|xiaomi)/iu.test(s))
-  if(id==="vercel") return positive.some(s=>
-    /(?:используй|вызови|подключи|назначь|выбери|запусти|разрешаю)\s+(?:именно\s+)?(?:vercel|версел)/iu.test(s) ||
-    role==="team-bulk" && /(?:используй|вызови|подключи|назначь|выбери|запусти|разрешаю)\s+(?:именно\s+)?(?:deepseek|дипсик)/iu.test(s))
-  return false
+  // Free-form quotes or negations never unlock the subscription reserve.
+  if(!/^team-[a-z-]+$/.test(role))return false
+  const command=new RegExp("^(?:используй|вызови|подключи|назначь|выбери|запусти|use|delegate|run)\\s+(?:именно\\s+|роль\\s+|модель\\s+|the\\s+)*"+role+"[.!]?\\s*$","iu")
+  return command.test(text.trim())
 }
-export function higherMimoBudget(text:string):boolean {
-  return /разрешаю\s+повышенный\s+расход\s+(?:mimo|мимо|xiaomi)/iu.test(text)
+export function higherMimoBudget(_text:string):boolean {
+  // Changing financial limits requires a separate explicit configuration, not prose.
+  return false
 }
 export function alternatives(role:string):string {
   if(isMimoDeveloper(role)) return "При доступном Token Pass возьми team-vercel-dev. Иначе Astra выполнит правку сама, для контроля team-review."
