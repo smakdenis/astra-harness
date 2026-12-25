@@ -218,7 +218,7 @@ try{
         if($null -ne $runtime -and -not $NativeMerge){
             & $runtime.Source $engine $saved $latest $merged
             if($LASTEXITCODE -ne 0){throw 'Configuration merge failed'}
-        }else{Merge-TeamNative $saved $latest $merged}
+        }else{throw "Astra 2.0 requires Node or Bun for lossless JSONC migration; native merge is disabled."}
         if(Test-Path -LiteralPath $merged -PathType Leaf){$configs+=@($name)}
     }
     if($configs.Count -eq 0){throw 'The existing project has no team-lead in opencode.json or opencode.jsonc.'}

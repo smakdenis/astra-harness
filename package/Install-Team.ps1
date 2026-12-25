@@ -110,7 +110,9 @@ try {
         $teamConfig.agents.'team-lead'.model -ne $teamConfig.model -or
         $teamConfig.agents.'team-scout'.model -ne 'openai/gpt-6.1-terra#medium' -or
         $teamConfig.agents.'team-bulk'.model -ne 'vercel/deepseek/deepseek-v4.1-flash-1214' -or
-        @($teamConfig.agents.PSObject.Properties).Count -ne 17) {
+        $teamConfig.agents.'astra-auto'.model -ne 'astra-auto/auto' -or
+        $null -eq $teamConfig.agents.'astra-worker' -or
+        @($teamConfig.agents.PSObject.Properties).Count -ne 19) {
         throw 'Unexpected configuration in the package.'
     }
 
