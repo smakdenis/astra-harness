@@ -74,3 +74,26 @@ test('invalid policy rejected and default allows no external provider',()=>{
 test('no budget escalation by text or files',()=>{
  const t=task('Не разрешаю повышенный расход MiMo');a.equal(p.maxRequests,8);a(!t.tools)
 })
+
+test('task-specific preferences and verified failure change cold-start decisions',()=>{
+ const tailored=policy({...p,preferByKind:{code:['a/small#xhigh']}})
+ a.equal(select(c(),task('Исправь баг'),tailored).ranked[0].key,'a/small#xhigh')
+ const failures=Array.from({length:6},(_,i)=>({ref:'b/novel/model#xhigh',kind:'code',ok:false,version:VERSION,task:'case-'+i}))
+ a.notEqual(select(c(),task('Исправь баг'),p,failures).ranked[0].key,'b/novel/model#xhigh')
+})
+test('36 generated evaluation cases with concealed deterministic oracle',()=>{
+ const {generate,grade}=require('./quality-suite.cjs')
+ const suite=generate(14927)
+ a.equal(suite.tasks.length,36);a.equal(new Set(suite.tasks.map(t=>t.kind)).size,6)
+ for(const t of suite.tasks){const expected=suite.gold[t.id];a(!Object.hasOwn(t,'expected'));a(grade(typeof expected==='string'?expected:JSON.stringify(expected),expected));a(!grade('fabricated',expected))}
+})
+
+test('structured continuation preserves format without escalating to tool work',()=>{
+ const t=task('Верни только JSON объект с полем count','Замени только count на 34. Сохрани формат.')
+ a.equal(t.strict,'json');a(!t.tools);a.equal(t.startIndex,0)
+})
+test('explicit exact-file task keeps content including final newline',()=>{
+ const t=task('Создай файл fixture.txt с точным содержимым:\nverified fixture\n')
+ a.deepEqual(t.createExact,{name:'fixture.txt',content:'verified fixture\n'})
+ a(t.tools)
+})

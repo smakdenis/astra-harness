@@ -10,9 +10,9 @@ async function endpoint(id,answer){
     const input=JSON.parse(body||'{}')
     calls.push({id,path:req.url,model:input.model,tools:input.tools?.length??0,maxTokens:input.max_tokens??input.max_completion_tokens??null})
     const request=JSON.stringify(input.messages??[])
-    const content=typeof answer==='function'?answer(request):answer
+    const content=typeof answer==='function'?answer(request,input):answer
     const prefix={id:"test-"+id,object:"chat.completion.chunk",created:123,model:"test"}
-    const messages=[{...prefix,choices:[{index:0,delta:{role:"assistant",content},finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:1,total_tokens:21}}]
+    const messages=typeof content==="object"?[{...prefix,choices:[{index:0,delta:{role:"assistant",tool_calls:[{index:0,id:"fixture-write",type:"function",function:content}]},finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:"tool_calls"}],usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30}}]:[{...prefix,choices:[{index:0,delta:{role:"assistant",content},finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:1,total_tokens:21}}]
     res.writeHead(200,{'content-type':'text/event-stream'})
     res.end(messages.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
   })
@@ -24,7 +24,16 @@ async function main(){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-auto-host-'))
   const a=await endpoint('mock-a',q=>q.includes('Независимая проверка.')?'{"verdict":"pass","defects":[]}':q.includes('Translate: house')?'incorrect word':'5'),
         b=await endpoint('mock-b',q=>q.includes('Независимая проверка.')?'{"verdict":"fail","defects":["wrong translation"]}':q.includes('Translate: house')?'дом':'4'),
-        c=await endpoint('forbidden','999')
+        c=await endpoint('forbidden','999'),
+        w=await endpoint('mock-write',(q,input)=>{
+          if((input.messages??[]).some(m=>m.role==='tool'))return 'Файл создан.'
+          const t=input.tools?.find(t=>t.function?.name==='write')
+          if(!t)return 'No write tool'
+          const keys=t.function.parameters?.properties??{}
+          const args={content:'verified fixture\n'}
+          args[keys.filePath?'filePath':'path']=path.join(root,'project','fixture.txt')
+          return {name:'write',arguments:JSON.stringify(args)}
+        })
   try{
     const project=path.join(root,'project'),home=path.join(root,'home')
     await fs.mkdir(project,{recursive:true});await fs.mkdir(home,{recursive:true})
@@ -40,7 +49,9 @@ async function main(){
     install()
     const file=path.join(project,'opencode.jsonc')
     const shipped=JSON.parse(await fs.readFile(file,'utf8'))
-    const config={...shipped,model:'astra-auto/auto',default_agent:'astra-auto',providers:{...shipped.providers,'mock-a':provider('a',a.url),'mock-b':provider('b',b.url),'mock-c':provider('c',c.url)}}
+    const config={...shipped,model:'astra-auto/auto',default_agent:'astra-auto',providers:{...shipped.providers,'mock-a':provider('a',a.url),'mock-b':provider('b',b.url),'mock-c':provider('c',c.url),'mock-write':provider('w',w.url)}}
+    config.providers['mock-write'].models.test.capabilities.tools=true
+    config.agents['astra-auto'].permissions=[{action:'edit',resource:'*',effect:'allow'},{action:'write',resource:'*',effect:'allow'},{action:'read',resource:'*',effect:'allow'}]
     await fs.writeFile(file,JSON.stringify(config))
     const policyFile=path.join(configDir,'astra-auto-policy.json')
     const goodPolicy={providers:[],localProviders:['mock-a','mock-b'],prefer:['mock-a','mock-b'],maxRequests:4,maxOutput:1024,crossProviderReview:true}
@@ -84,6 +95,19 @@ async function main(){
     assert.match(none.filter(x=>x.type==='text').map(x=>x.part.text).join(''),/Нет разрешённой совместимой модели/)
     assert.equal(calls.length,prior)
     console.log('REAL_HOST_OK: no available approved models yields no calls.')
-  }finally{for(const x of [a,b,c])x.server.close();await fs.rm(root,{recursive:true,force:true})}
+    await fs.writeFile(policyFile,JSON.stringify({localProviders:['mock-write'],prefer:['mock-write'],maxRequests:3,maxOutput:1024}))
+    const writeStart=calls.length
+    const wrote=await run('Создай файл fixture.txt с точным содержимым:\nverified fixture\n')
+    const wout=wrote.filter(x=>x.type==='text').map(x=>x.part.text).join('')
+    assert.match(wout,/содержимое проверено|Содержимое проверено/,JSON.stringify({wout,calls:calls.slice(writeStart)}))
+    assert.equal(await fs.readFile(path.join(project,'fixture.txt'),'utf8'),'verified fixture\n',JSON.stringify({wout,calls:calls.slice(writeStart)}))
+    assert.equal(calls.slice(writeStart).length,2,JSON.stringify(calls.slice(writeStart)))
+    console.log('REAL_HOST_OK: native permitted write created exact artifact once; independent permission-checked readback.')
+    const repeatStart=calls.length
+    const repeated=await run('Создай файл fixture.txt с точным содержимым:\nverified fixture\n')
+    assert.match(repeated.filter(x=>x.type==='text').map(x=>x.part.text).join(''),/уже существует/)
+    assert.equal(calls.length,repeatStart)
+    console.log('REAL_HOST_OK: existing exact artifact protected from duplicate write.')
+  }finally{for(const x of [a,b,c,w])x.server.close();await fs.rm(root,{recursive:true,force:true})}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})
