@@ -30,6 +30,7 @@ opencode.jsonc
 .opencode/skills/i-have-adhd/SKILL.md
 .opencode/skills/i-have-adhd/LICENSE
 .opencode/plugins/astra-auto/core.ts
+.opencode/plugins/astra-auto/research.ts
 .opencode/plugins/astra-auto/creative.ts
 .opencode/plugins/astra-auto/deterministic.ts
 .opencode/plugins/astra-auto/index.ts

@@ -87,6 +87,7 @@ trap 'exit 143' TERM
 
 files=(
   .opencode/plugins/astra-auto/core.ts
+  .opencode/plugins/astra-auto/research.ts
   .opencode/plugins/astra-auto/creative.ts
   .opencode/plugins/astra-auto/deterministic.ts
   .opencode/plugins/astra-auto/index.ts

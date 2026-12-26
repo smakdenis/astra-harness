@@ -6,6 +6,7 @@ import {readFile,lstat,realpath,open} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
 import {analyse,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,inventory,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
@@ -50,6 +51,7 @@ function reviewFailure(answer:string){
   catch{}
   return "некорректный формат вердикта рецензента"
 }
+const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats)$/iu
 const previewCommand=/^(?:astra|астра)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
 const fileFrom=promptFile
@@ -86,6 +88,23 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   const completed=new Map<string,string>()
   const lastPrompts=new Map<string,{id:string;text:string;files:any[]}>()
   const prefix="astra-auto/v2/"+encodeURIComponent(ctx.location.directory)+"/"
+  const lab=prefix+"research/"+VERSION+"/"
+  const tracking=new WeakMap<Ledger,string>()
+  let queue=Promise.resolve()
+  async function samples():Promise<Sample[]>{
+    const rows=await ctx.storage.get(lab+"samples")
+    return Array.isArray(rows)?(rows as Sample[]).slice(-200):[]
+  }
+  async function record(ledger:Ledger,started:number){
+    const kind=tracking.get(ledger)
+    if(!kind)return
+    const sample=measurement(kind,ledger.accepted,ledger.attempts,Date.now()-started)
+    queue=queue.then(async()=>{
+      const rows=await samples()
+      await ctx.storage.set(lab+"samples",[...rows.slice(-199),sample])
+    }).catch(()=>{}) // A metrics failure must never replay or reject a user's work.
+    await queue
+  }
   const globalFile=join(process.env.XDG_CONFIG_HOME??join(homedir(),".config"),"opencode","astra-auto-policy.json")
   async function loadPolicy():Promise<Policy>{
     for(const f of [globalFile]){
@@ -487,7 +506,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A previous dry run is never a user task, including on "continue".
     let skipProbe=false,hadProbe=false
     history=history.filter(m=>{
-      if(m.type==="user")skipProbe=m.id!==user.id&&previewCommand.test((m.text??"").trim())
+      if(m.type==="user")skipProbe=m.id!==user.id&&(previewCommand.test((m.text??"").trim())||labCommand.test((m.text??"").trim()))
       hadProbe ||= skipProbe
       return !skipProbe
     })
@@ -496,6 +515,25 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(supplied&&supplied.id!==user.id)return errorText("В очереди уже есть новый ввод; старый ход не запущен.")
     if(supplied&&supplied.id===user.id)turns[turns.length-1]={id:user.id,text:supplied.text,files:supplied.files}
     const task=analyse(turns)
+    const command=labCommand.exec(task.last)
+    const collect=p.research!==false&&!process.env.ASTRA_BENCH_TRACE
+    if(command){
+      if(turns.at(-1)?.files?.length)return "Команда исследования не принимает вложения."
+      ledger.accepted=true
+      if(/^(?:статистика|stats)$/iu.test(command[1])){
+        await queue
+        return JSON.stringify({version:VERSION,mode:"stats",enabled:collect,requests:0,
+          summary:collect?statistics(await samples()):null},null,2)
+      }
+      const result=experiment()
+      // The journal never includes the local catalog or any real model ID.
+      let saved=false
+      if(collect){
+        try{await ctx.storage.set(lab+"latest",JSON.parse(JSON.stringify(result)));saved=true}catch{}
+      }
+      const forecast=await candidates(p).then(pool=>compatibility(pool,p)).catch(()=>null)
+      return JSON.stringify({...result,saved,forecast},null,2)
+    }
     const probe=previewCommand.exec(task.last)
     if(probe){
       if(!probe[1]?.trim()||turns.at(-1)?.files?.length)return "Пример без запуска: Astra: маршрут Придумай фасад отеля"
@@ -515,7 +553,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const pointerValue=await ctx.storage.get(pointer)
       if(typeof pointerValue==="string"&&pointerValue.startsWith(prefix+"turn/"+parent.id+"/")){
         const prior=await ctx.storage.get(pointerValue) as any
-        if(reviewOnly&&prior?.checkpoint)return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
+        if(reviewOnly&&prior?.checkpoint){
+          if(collect)tracking.set(ledger,"recovery")
+          return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
+        }
         const previous=turns.at(-2)
         const sameTask=previous&&(pointerValue.endsWith("/"+previous.id)||/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint|review|рецензия)$/iu.test(previous.text))
         if(prior?.checkpoint&&(inspectOnly||sameTask&&prior.state!=="accepted"&&prior.checkpoint.worker)){
@@ -533,6 +574,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         eligible:[...new Set(catalog.map(c=>refKey(c.ref)))].sort()},null,2)
     }
     if(task.stopped)return "Astra Auto остановлена. Новые действия не выполнялись; проверь уже сделанные изменения."
+    if(collect)tracking.set(ledger,task.kind)
     if(task.solo&&task.independent)return errorText("Взаимоисключающие условия: самостоятельное выполнение и независимая проверка.")
     const files=turns.slice(task.startIndex).flatMap(t=>t.files??[])
     // Bound the admission; original transcript and files remain intact.
@@ -797,8 +839,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const key=prefix+"turn/"+parent.id+"/"+user.id
       if(completed.has(key)){e.response=stream(completed.get(key)!);return}
       if(!inFlight.has(key)){
+        const started=Date.now()
         const ledger:Ledger={v:1,sessionID:parent.id,attempts:[],accepted:false}
         inFlight.set(key,execute(parent,history,user,key,e.request.signal,ledger)
+          .finally(()=>record(ledger,started).catch(()=>{}))
           .finally(()=>exportUsage(ctx.location.directory,ledger).catch(()=>{})))
       }
       try{

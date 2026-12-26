@@ -1,4 +1,6 @@
-# Проверки Astra Auto 2.0.0-rc.8
+# Проверки Astra Auto 2.0.0-rc.9
+
+[AutoResearch RC.9](docs/v2/Astra-RC9-AutoResearch.md) описывает локальный поиск, подготовку независимых наборов и голосование A/B. Проверьте `node tools/astra-research.cjs` и `node --test tests/research.test.cjs`. Без дополнительных флагов сеть и модели им не нужны.
 
 На Node.js 24 выполните `node tests/check-all.cjs` и затем `node tests/check-host.cjs`. Вторая команда проверяет типы и запускает OpenCode 2.6.7 с локальными HTTP и WebSocket серверами, включая тест, пропущенный первой командой без CLI. Для готовой изолированной среды задайте `ASTRA_HOST_ROOT`. В ней нужен также `js-tiktoken@1.0.21` либо отдельный `ASTRA_TEST_METER` с этой зависимостью. Обычная установка плагина обходится без токенизатора.
 

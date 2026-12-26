@@ -1,11 +1,11 @@
-import {intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
+import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.0.0-rc.8"
+export const VERSION = "2.0.0-rc.9"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export type Policy = { research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
 export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
 export function policy(value:unknown):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
@@ -20,8 +20,8 @@ export function policy(value:unknown):Policy {
     if(!["code","text","math","extract","vision","research","creative"].includes(k))throw Error("Invalid task class")
     preferByKind[k]=list(a,k)
   }
-  for(const k of ["crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
-  return {providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  for(const k of ["research","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
+  return {research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 type RawModel = {id:string;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
@@ -186,7 +186,7 @@ function declaredKeys(format:string){
   }
   if(keys.length&&keys.length<=16)return [...new Set(keys)]
 }
-export function analyse(turns:readonly UserTurn[]):Task{
+export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released):Task{
   let t:Task={startIndex:0,goal:"",last:"",solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,kind:"text",modalities:[],bytes:0}
   for(const [index,u] of turns.entries()){
     const raw=(u.text??"").trim();const files=u.files??[]
@@ -194,7 +194,13 @@ export function analyse(turns:readonly UserTurn[]):Task{
     const data=dataRequest(raw)
     const q=data?raw.slice(0,raw.search(/[\[{]/u))+(raw.match(/(?:только (?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu)?.[0]??""):raw
     const routeOnly=/^(?:используй|выбери|use|select)\s+(?:только |only )?(?:gpt[- ]?[\d.]+[- ]?)?(?:sol|terra|astra|luna|астра|сол|терра|луна)(?:\s+(?:xhigh|max|high|low|medium|макс))?[.!]?$/iu.test(q)
-    const continuation=!/^(?:новая задача|новый вопрос|new task)\s*[:.]/iu.test(q)&&(!!t.creative&&(designFollow.test(q)||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
+    const variant=rules.variants&&!!t.creative&&variantFollow.test(q)
+    // An elliptical selection can retain a design brief, never repeat a past write.
+    if(variant&&t.creative?.mixed){
+      t.creative={...t.creative,mixed:false}
+      t.tools=false
+    }
+    const continuation=!/^(?:новая задача|новый вопрос|new task)\s*[:.]/iu.test(q)&&(!!t.creative&&(designFollow.test(q)||variant||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
     if(!continuation)t={...t,creative:undefined,choice:undefined,avoid:undefined,implementation:undefined,startIndex:index,bytes:0,kind:"text",goal:raw,solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,modalities:[],expected:undefined,createExact:undefined}
     t.last=raw
     t.solo ||= soloRe.test(q);t.local ||= localRe.test(q);t.noNetwork ||= noNetRe.test(q)||t.local
@@ -226,7 +232,7 @@ export function analyse(turns:readonly UserTurn[]):Task{
     t.risk ||= sensitiveRe.test(raw)
     t.complex ||= q.length>500||/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
     const kind=classify(q)
-    const hints=data?{}:intent(q,t.creative)
+    const hints=data?{}:intent(q,t.creative,rules)
     if(hints.choice)t.choice=hints.choice
     if(hints.avoid)t.avoid=hints.avoid
     if(hints.creative){
@@ -262,7 +268,7 @@ export function analyse(turns:readonly UserTurn[]):Task{
 // A plain one-turn message already contains every user instruction. Keep the
 // host system prompt, permission checks, output checks and review decision intact.
 type Material = {role:"user"|"assistant";text:string}
-export function executionPrompt(task:Task,material:readonly Material[]):string{
+export function executionPrompt(task:Task,material:readonly Material[],profile:Readonly<Rules>=released):string{
   if(!task.creative&&material.length===1&&material[0].role==="user"&&material[0].text.trim()===task.last&&
     !task.tools&&!task.modalities.length&&!task.risk&&!task.createExact){
     return material[0].text
@@ -275,6 +281,9 @@ export function executionPrompt(task:Task,material:readonly Material[]):string{
   const action=task.tools?" Не подтверждай действия без проверки.":""
   const exact=task.createExact?" Создай один новый файл через write строго по запросу. Другие изменения запрещены.":""
   const guide=task.creative&&!task.strict&&!task.creative.mixed?" "+directionFor(task.creative):""
+  // One self-contained brief, no tool grants or previous roles to delimit.
+  if(profile.brief&&guide&&material.length===1&&material[0].role==="user"&&material[0].text.trim()===task.last&&
+     !task.risk&&!task.tools&&!task.createExact&&!task.modalities.length&&!active.length)return guide.trim()+"\n\n"+material[0].text
   return header+action+exact+guide+"\n"+JSON.stringify(material)
 }
 // No duplicate copies of the goal or candidate. Preserve turn order, user constraints

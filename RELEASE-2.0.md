@@ -1,4 +1,6 @@
-# Astra Harness 2.0.0-rc.8
+# Astra Harness 2.0.0-rc.9
+
+**RC.9 добавляет [AutoResearch](docs/v2/Astra-RC9-AutoResearch.md).** В новом чате Auto отправьте `Astra: исследование` для проверки правил и `Astra: статистика` для локального отчёта. Обе команды обходятся без генераций. Рабочие правила меняются только с обновлением. Живое сравнение требует отдельного запуска.
 
 Кандидат для проверки на OpenCode 2.6.7. [Ветка RC](https://github.com/smakdenis/astra-harness/tree/feature/astra-harness-2.0) · [Промпт для Mac](docs/v2/Astra-Mac-RC-Install-Prompt.md) · [Аудит RC.3](docs/v2/Astra-RC3-Audit.md) · [Сравнение на собственных подключениях](docs/v2/Astra-RC6-Benchmark.md)
 

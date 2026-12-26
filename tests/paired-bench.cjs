@@ -441,7 +441,7 @@ function runOrder(index,triple){
 }
 
 async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,seed=randomBytes(4).readUInt32LE(),offset=0,limit,maxRequests=8,run=false,
-  authorize=false,chatgptOnly=false,meterRoot,operations=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress}={}) {
+  authorize=false,chatgptOnly=false,meterRoot,operations=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress,onSyntheticAnswer}={}) {
   check(typeof operations==='boolean'&&!(operations&&(challenge||suite)),'Choose only one suite')
   check(typeof challenge==='boolean'&&!(challenge&&suite),'Do not override the challenge suite')
   const suiteName=suite?'custom':operations?'operations':challenge?'review-challenge':'blind-suite'
@@ -553,6 +553,8 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
         }
         const correct=suite.grade(task,answer)===true&&metrics.every(m=>m.correct!==false),accepted=metrics.every(m=>m.accepted)
         const reviewObserved=reviewRequired?hasReviewer(metrics.at(-1)):null
+        // Optional isolated human ballot. Never include the answer in usage reports.
+        if(onSyntheticAnswer&&suiteName==='custom')onSyntheticAnswer(task.id,key,answer)
         pair[key]={pass:correct&&accepted&&(!reviewRequired||reviewObserved),correct,accepted,
           reviewRequired,reviewObserved,ms:Date.now()-start,requests:total(metrics,m=>m.requests),
           uncached:total(metrics,m=>m.uncached),all:total(metrics,m=>m.all),tokens:sumTokens(metrics),

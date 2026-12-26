@@ -221,6 +221,35 @@ async function main(){
     assert(!calls.at(-1).messages.includes('\"answer\"'))
     console.log('RC8_HOST_OK valid empty array independently reproduced without a third call')
 
+    mode='creative-entry'
+    const entryStart=calls.length
+    const entry=await prompt('Придумай необычную входную группу жилого дома. Без сети, без записи.')
+    assert.match(entry.out,/Astra Auto · принято/)
+    await prompt('Astra: исследование',[],entry.id)
+    const refined=await prompt('Во втором варианте больше света',[],entry.id)
+    assert.match(refined.out,/Astra Auto · принято/)
+    assert.deepEqual(calls.slice(entryStart).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high',astra+'#max',sol+'#high'])
+    assert(calls.slice(entryStart).every(c=>!c.tools&&!c.messages.includes('journal')&&!c.messages.includes('Astra: исследование')))
+    assert(calls.at(-2).messages.includes('Без сети, без записи.'))
+    console.log('RC9_HOST_OK entrance and follow-up use Astra Max, separate Sol High, no diagnostics in prompts')
+    const priorCalls=calls.length
+    const research=await prompt('Astra: исследование')
+    const report=JSON.parse(research.out)
+    assert(report.verified&&report.saved&&report.requests===0&&!report.applied)
+    assert.equal(report.forecast.forecasts[0].stages[0].route,'fixture/'+astra+'#max')
+    const beforeStats=JSON.parse((await prompt('Astra: статистика')).out).summary
+    assert(beforeStats.turns>0&&beforeStats.requests>0&&beforeStats.reviews>0)
+    assert(!JSON.stringify(beforeStats).match(/ORANGE|scratch|gpt-|fixture|sessionID|prompt/i))
+    assert.equal((await prompt('Вычисли: 321 × 123')).out,'39483')
+    const afterStats=JSON.parse((await prompt('Astra: stats')).out).summary
+    assert.equal(afterStats.turns,beforeStats.turns+1)
+    assert.equal(afterStats.requests,beforeStats.requests)
+    assert.equal(calls.length,priorCalls)
+    await fs.writeFile(path.join(config,'astra-auto-policy.json'),JSON.stringify({...policy,research:false}))
+    assert.equal(JSON.parse((await prompt('Astra: stats')).out).summary,null)
+    assert.equal(JSON.parse((await prompt('Astra: research')).out).saved,false)
+    assert.equal(calls.length,priorCalls)
+    console.log('RC9_HOST_OK offline journal, eligible catalog, bounded statistics, zero inference')
   }finally{
     if(host&&host.exitCode===null){const done=once(host,'exit');host.kill();await done}
     endpoint.closeAllConnections();endpoint.close()

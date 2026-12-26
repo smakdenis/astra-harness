@@ -370,7 +370,9 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
   assert.equal(triple.vsSecondFixed.fixed.passed,1)
   assert.deepEqual(calls.slice(start).map(c=>c.model),['sample','sibling'])
   assert.deepEqual(calls.slice(start).map(c=>c.reasoning),['xhigh','low'])
-  const equal=await benchmark({...opts,meterRoot:process.env.ASTRA_TEST_METER,offset:2,limit:1,equalReview:true,reviewer:'fixture/sibling#low',maxRequests:2,ceiling:4})
+  const ballot=[]
+  const equal=await benchmark({...opts,onSyntheticAnswer:(...args)=>ballot.push(args),meterRoot:process.env.ASTRA_TEST_METER,offset:2,limit:1,equalReview:true,reviewer:'fixture/sibling#low',maxRequests:2,ceiling:4})
+  assert.deepEqual(ballot.sort(),[['checked','auto','4'],['checked','fixed','4']])
   assert.equal(equal.totalGenerationRequests,4)
   assert.equal(equal.summary.savingPctPerPass.all,0)
   for(const arm of ['fixed','auto']){

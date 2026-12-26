@@ -43,7 +43,14 @@ const implement=/(?:^|[\s,])(?:реализуй|сверстай|внедри|з
 const approved=/утвержд[её]н|согласованн|по (?:готовому|макету|образцу)|без (?:редизайна|изменения дизайна)|один в один|по figma|\b(?:approved|as is|pixel perfect|existing mockup)\b/iu
 const newDesign=/дизайн|концепци|придум|спроектиру|переосмысл|визуальн|\b(?:design|concept|redesign|imagine)\b/iu
 
-export function intent(raw:string,prior?:Creative):Intent {
+// The reference and challengers use the same code. Only the reviewed profile
+// is used by normal chats. A research result is never read back as policy.
+export type Rules={entry:"off"|"broad"|"scoped";variants:boolean;brief:boolean}
+export const released:Readonly<Rules>=Object.freeze({entry:"scoped",variants:true,brief:true})
+export const variantFollow=/^(?:(?:в|во|по|для|из)\s+)?(?:перв|втор|трет|четв[её]рт|пят)[а-яё]{0,4}\s+(?:вариант|концепци|образ|эскиз)[а-яё]{0,3}(?!\p{L})|^(?:in |take |use )?(?:the )?(?:first|second|third) (?:option|concept|version)\b/iu
+const entry=/(?:^|[^\p{L}])(?:входн[а-яё]{1,3}\s+(?:групп|зон|портал)|вход[ауе]?\s+(?:в|для)\s+(?:(?:жил|многоквартирн|частн|городск|общественн|офисн)[а-яё]{1,4}\s+)?(?:дом|жил[а-яё]{1,4}\s+комплекс|жк|подъезд|корпус|бизнес[- ]центр|офис|школ|музе)|подъезд[а-яё]{0,2}\s+(?:жил[а-яё]{1,4}\s+)?дом)|\b(?:entryway|entrance (?:hall|portal|lobby)|(?:residential|main|pedestrian) entrance)\b/iu
+const utility=/(?:смет[ауые]|стоимост|прайс|цен[уыа]|расч[её]т|посчитай|измерь|замер|провер[ьк]|таблиц|вход[а-яё]* в (?:аккаунт|систему|личный|приложение)|авторизаци|логин|\b(?:estimate|price|cost|login|sign.in)\b)/iu
+export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released):Intent {
   if(/^(?:переведи|перефразируй|извлеки|скопируй|translate|extract|rephrase)(?:\s|:)/iu.test(raw))return {implementation:false}
   const q=raw.replace(/[\x60]{3}[\s\S]*?(?:[\x60]{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|[\x60][^\x60\n]*[\x60]/gmu," ").trim()
   const pin=choice(q.replace(/^(?:новая задача|new task)\s*:\s*/iu,""))
@@ -61,7 +68,8 @@ export function intent(raw:string,prior?:Creative):Intent {
   const original=direction.test(x),expressive=affect.test(x)
   if(/(?:без креатива|не придумывай|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
   const nameOnly=naming.test(x)&&!/(?:концепци|дизайн|интерьер|фасад|visual|concept).{0,80}(?:названи|слоган|name|slogan)/iu.test(x)
-  const domain=nameOnly?"ideas":story.test(x)?"story":space.test(x)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
+  const arrival=rules.entry==="broad"?/вход|\bentrance\b/iu.test(x):rules.entry==="scoped"&&entry.test(x)&&!utility.test(x)
+  const domain=nameOnly?"ideas":story.test(x)?"story":(space.test(x)||arrival)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
   if(engineering.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
   if(!domain&&!(prior&&(expressive||original)))return base
   const d=domain??prior!.domain

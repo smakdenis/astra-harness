@@ -2,7 +2,7 @@ const {spawnSync}=require('node:child_process'),path=require('node:path')
 const root=path.resolve(__dirname,'..')
 const commands=[
  ['tests/privacy.mjs'],
- ['--test','tests/creative.test.cjs','tests/rc7.test.cjs','tests/hardware.test.cjs','tests/benchmark.test.cjs','tests/local.test.cjs','tests/code-context.test.cjs','tests/usage-pair.test.cjs','tests/auto.test.cjs','tests/deterministic.test.cjs','tests/input-meter.test.cjs','tests/operations.test.cjs','tests/blind-suite.test.cjs','tests/review-challenge.test.cjs','tests/paired-bench.test.cjs'],
+ ['--test','tests/research.test.cjs','tests/creative.test.cjs','tests/rc7.test.cjs','tests/hardware.test.cjs','tests/benchmark.test.cjs','tests/local.test.cjs','tests/code-context.test.cjs','tests/usage-pair.test.cjs','tests/auto.test.cjs','tests/deterministic.test.cjs','tests/input-meter.test.cjs','tests/operations.test.cjs','tests/blind-suite.test.cjs','tests/review-challenge.test.cjs','tests/paired-bench.test.cjs'],
  ...['config','quota','vision','install','lead','dots','regressions'].map(f=>['tests/'+f+'.mjs'])
 ]
 for(const args of commands){
