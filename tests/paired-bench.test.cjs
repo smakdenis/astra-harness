@@ -21,6 +21,7 @@ test('dry by default, diverse, reproducible, bounded and blind',async()=>{
   const opt={fixed,seed:421,limit:6,bin:'never-call-this'}
   const plan=await benchmark(opt)
   assert.equal(plan.dryRun,true)
+  assert.equal(plan.suite,'blind-suite')
   assert.equal(plan.requestCeiling,plan.turns*9)
   assert.equal(plan.families.length,6)
   const holdout=await benchmark({...opt,offset:8,limit:32})
@@ -36,6 +37,19 @@ test('dry by default, diverse, reproducible, bounded and blind',async()=>{
   for(const override of [{authorize:false},{fixed:'astra-auto/auto'},{limit:undefined},{maxRequests:0},{limit:0},{maxRequests:25}]){
     await assert.rejects(benchmark({...opt,run:true,authorize:true,...override}),/--limit|--max-requests|--fixed/)
   }
+})
+
+test('challenge CLI dry-run is distinct from calibration, bounded and blind',async()=>{
+  const args=[path.resolve(__dirname,'paired-bench.cjs'),'--dry-run','--challenge','--seed','421','--chatgpt-only',
+    '--fixed','openai/gpt-6.3-astra#high','--second-fixed','openai/gpt-6.1-terra#medium',
+    '--limit','6','--max-requests','3','--ceiling','40']
+  const plan=JSON.parse(require('node:child_process').execFileSync(process.execPath,args,{encoding:'utf8'}))
+  assert.equal(plan.suite,'review-challenge')
+  assert.equal(plan.requestCeiling,40)
+  assert.equal(plan.turns,8)
+  assert.notEqual(plan.suiteHash,(await benchmark({seed:421,limit:6})).suiteHash)
+  assert.doesNotMatch(JSON.stringify(plan),/prompt|expected|answer/)
+  await assert.rejects(benchmark({suite:{},challenge:true}),/override/)
 })
 
 test('fixed model and variant must agree on wire, assistant and requested route',()=>{
@@ -80,11 +94,20 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
   }
   const ok=mock()
   const post=request({service_tier:'default'})
-  await ok.wire(post)
+  assert.equal(await ok.wire(post),null)
   assert.equal(post.request.redirect,'error')
   await ok.handshake(socket)
-  await ok.wire(send)
+  const ws=reasoning=>({...send,frame:JSON.stringify({...JSON.parse(send.frame),reasoning})})
+  assert.equal(await ok.wire(send),null)
+  assert.equal(await ok.wire(ws({effort:'high'})),'high')
+  assert.equal(await ok.wire(request({reasoning:{effort:'high'},input:'private'})),'high')
+  assert.equal(await ok.wire(request({reasoning_effort:'high'})),'high')
   assert.equal(ok.records.length,0)
+  const wrongWS=mock()
+  await wrongWS.handshake(socket)
+  await assert.rejects(wrongWS.wire(ws({effort:'low'})),/rejected/)
+  await assert.rejects(wrongWS.wire(request()),/rejected/)
+  assert.deepEqual(wrongWS.records,[{denied:true}])
   for(const opts of [{link:{method:'key'}},{link:{type:'env'}},{link:{status:{status:'needs_auth'}}},
     {provider:{activation:'disabled'}},{provider:{integrationID:'other'}}]){
     const bad=mock(opts)
@@ -92,6 +115,8 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
     await assert.rejects(bad.handshake(socket),/rejected/)
   }
   for(const msg of [send,request({service_tier:'priority'}),request({fast:true}),request({model:'other'}),
+    request({reasoning:{effort:'xhigh'}}),request({reasoning_effort:'medium'}),
+    request({reasoning:{effort:'high'},reasoning_effort:'low'}),request({reasoning:{effort:[]}}),
     request({},'https://example.test/'),{...request(),model:{...model,providerID:'other'}},
     {...request(),model:{...model,id:'gpt-6.2-sol-ultrafast'}}]){
     const bad=mock()
@@ -103,6 +128,28 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
   await bad.handshake(socket)
   await assert.rejects(bad.wire({...send,frame:JSON.stringify({...JSON.parse(send.frame),service_tier:'flex'})}),/rejected/)
   assert.throws(()=>measure({...fixture([]),wire:bad.records}),/rejected/)
+})
+
+test('outgoing effort evidence counts worker and review sends, not assumed defaults',()=>{
+  const requested='openai/gpt-6.2-sol#high',review='openai/gpt-6.3-astra#low'
+  const sample=fixture([attempt('worker',requested,0),attempt('review',review,0)])
+  sample.wire[0].effort='high'
+  const m=measure(sample).metrics
+  assert.deepEqual(m.attempts.map(a=>a.wireEffort),[{verified:1,unverified:0},{verified:0,unverified:1}])
+  const single={fixed:requested,stdout:events(tokens),wire:[{request:requested,effort:'high'},{sessionID,actual:requested}],limit:1}
+  const arm=m=>({...m,turns:[m],pass:true,ms:10})
+  const pair={id:'proof',fixed:arm(measure(single).metrics),auto:arm(m)}
+  const result=summarize([pair])
+  assert.deepEqual(result.fixed.wireEffort,{verified:1,unverified:0})
+  assert.deepEqual(result.auto.wireEffort,{verified:1,unverified:1})
+  delete m.attempts[0].wireEffort
+  assert.deepEqual(summarize([pair]).auto.wireEffort,{verified:0,unverified:2})
+  m.attempts[0].wireEffort={verified:2,unverified:0}
+  assert.throws(()=>summarize([pair]),/effort counts/)
+  sample.wire[1].effort='high'
+  assert.throws(()=>measure(sample),/Wire effort mismatch/)
+  single.wire[0].effort='low'
+  assert.throws(()=>measure(single),/Wire effort mismatch/)
 })
 
 test('all retries and review count, zero subscription price stays unknown, deterministic result is free',()=>{
@@ -251,7 +298,7 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
     generate:()=>[
       {kind:'math',id:'local',turns:['calculate 2+2']},
       {kind:'reply',id:'conversation',turns:['Подтверди значение четыре, только число','Теперь повтори ответ, только число']},
-      {kind:'review',id:'checked',turns:['Сколько букв в слове луна? Только число. Независимая проверка.']}
+      {kind:'review',id:'checked',requireReview:true,turns:['Сколько букв в слове луна? Только число. Независимая проверка.']}
     ],
     grade:(_,answer)=>answer==='4'
   }
@@ -269,6 +316,10 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
   assert.deepEqual(auto.tokens,fixed.tokens)
   assert.deepEqual(fixed.routes,{'fixture/sample#xhigh':4})
   assert.equal(auto.reviewRequests,1)
+  assert.equal(report.pairs.at(-1).auto.reviewObserved,true)
+  assert.equal(report.summary.missingRequiredReview,0)
+  assert.equal(report.byExecution.localOnly.n,1)
+  assert.equal(report.byExecution.modelOnly.n,2)
   assert.equal(calls.length,fixed.requests+auto.requests)
   assert.ok(calls.every(c=>!c.tools&&c.maxTokens===1024))
   assert.equal(calls[0].reasoning,'xhigh')
@@ -296,4 +347,20 @@ test('three arms share one Auto run, rotate order, enforce total before spawning
   await assert.rejects(benchmark({...opt,ceiling:39,authorize:true,run:true,bin:'never-call-this'}),/ceiling/)
   await assert.rejects(benchmark({...opt,secondFixed:opt.fixed}),/distinct/)
   await assert.rejects(benchmark({...opt,secondFixed:'other/route'}),/chatgpt-only/)
+})
+
+test('required review is tied to the last answer, not an earlier review or a second level',()=>{
+  const {hasReviewer}=require('./paired-bench.cjs')
+  const work=attempt('worker','a/sample#low',0)
+  const read=attempt('review','a/other#high',0)
+  for(const attempts of [[],[work],[work,read,work],[work,{...read,requests:0}],
+    [work,{...read,actual:'a/sample#high'}],[work,{...read,actual:'b/ns/sample-fast#low'}]])
+    assert.equal(hasReviewer({attempts}),false)
+  assert.equal(hasReviewer({attempts:[work,read]}),true)
+  const base={ms:5,requests:1,pass:true,accepted:true,correct:true,uncached:10,all:10,cost:null}
+  const bad={...base,pass:false,reviewRequired:true,reviewObserved:false}
+  const stats=summarize([{id:'case',auto:bad,fixed:base}])
+  assert.equal(stats.auto.passed,0)
+  assert.equal(stats.missingRequiredReview,1)
+  assert.equal(stats.falseAccepted,1)
 })

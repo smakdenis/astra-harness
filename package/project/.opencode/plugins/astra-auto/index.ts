@@ -368,6 +368,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const base=executionPrompt(task,material)
       for(let attempt=0;attempt<2&&!r.cancelled;attempt++){
         let chosen=primary
+        // A retry without budget to review its result cannot meet a mandatory review.
+        if(r.requests+(task.independent?2:1)>p.maxRequests)break
         if(attempt){
           const pool=select(await candidates(p),task,p,observations).ranked
           const alternatives=pool.filter(x=>x.key!==refKey(primary.ref)&&

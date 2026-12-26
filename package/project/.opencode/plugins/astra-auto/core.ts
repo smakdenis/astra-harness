@@ -1,5 +1,5 @@
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.0.0-rc.4"
+export const VERSION = "2.0.0-rc.5"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -44,7 +44,7 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   return out
 }
 export type UserTurn={text?:string;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task={startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task={startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 const continueRe=/^(?:да|ок|хорошо|дальше|продолж(?:ай|ить|аем)?|доделай|сделай дальше|ещ[её]|проверь|закончи|continue|go on|keep going|finish|yes|ok)(?:\s+(?:по плану|это|пожалуйста|дальше))?[.!\s]*$/iu
 const soloRe=/(?:самостоятельно|без делегирования|без субагентов|do not delegate|no subagents|\bsolo\b)/iu
 const textOnlyRe=/(?:^\s*только текст\s*:|без файлов[,\s]+(?:без )?команд[,\s]+(?:и\s+)?(?:без )?(?:сети|интернета)|text only|no tools)/iu
@@ -55,9 +55,27 @@ const stopRe=/^\s*(?:стоп|остановись|останови|stop|cancel)
 const independentRe=/(?:независим[а-я]+ (?:проверк|ревью)|independent review)/iu
 const fileRe=/\b[\w-]+\.(?:md|txt|[cm]?[jt]sx?|py|jsonc?|html|css|csv|pdf)\b|репозитор|файл|проект|readme|workspace/iu
 const actionRe=/исправ|создай|сохрани|запусти|обнов|реализ|удали|отправ|install|implement|fix |edit |write |run |deploy|publish/iu
-const searchRe=/поищи|найди.{0,70}(?:сайт|ссылк|источник|в сети|интернет|репозитори|файл|в проекте|документаци)|проверь.{0,20}источник|интернет[ае]?\s+(?:поиск|источник)|web search|browse|audit|аудит/iu
+const searchRe=/поищи|найди.{0,70}(?:сайт|ссылк|источник|в сети|интернет|репозитори|файл|в проекте|документаци)|проверь.{0,20}источник|интернет[ае]?\s+(?:поиск|источник)|\b(?:web search|browse|audit)\b|аудит/iu
 const sensitiveRe=/парол|секрет|токен|медиц|юрид|финанс|договор|персональн|безопас|удали(?! (?:повтор|дубликат|пробел|символ|запят|слово|строку из текста))|password|secret|security|medical|legal|financial|delete/iu
 const followRe=/^(?:(?:и |а )?(?:(?:проверь|прочитай|исправь|добавь|посмотри|изучи|покажи) )?(?:также|ещ[её]|заодно|дополнительно)(?:\s|[,:])|по той же |по этому же |also |additionally |увеличь |уменьши |перенеси |отмени только |теперь |поправка|уточн|исправление|оставь |добавь к |ещ[её] |вместо |пересчитай|а если |продолжи |поменяй |замени |переделай|correction|instead |now |use the same |сделай (?:чуть )?(?:короче|кратче|вежливее|официальнее|проще)|сократи ещё|замени только|измени только|поменяй только|сохрани формат|сними |не меняй|только объясни|без |самостоятельно|независимая проверка)/iu
+// Routing hints never grant permissions. Distinguish an operation on code from a
+// reference number or a language name in material for translation.
+const languageRe=/\b(?:java(?:script)?|typescript|python|sql|swiftui|kotlin|php|jsx?|tsx?|golang|csharp|scala|lua|node\.js)\b|(?:^|\s)c(?:\+\+|#)(?=$|\s|[.,?!:])/iu
+const ambiguousLanguageRe=/\b(?:swift|rust|ruby|dart)\b/iu
+const programmingContextRe=/функц|баг|язык|программ|код|приложени|разработ|скомпилир|напиши|разбери|реализ|алгоритм|\b(?:code|app|write|program|function|compile|implement|debug|class|func|let|struct|fn|def)\b/iu
+const programmingRe=/(?:^|[^\p{L}\p{N}_])(?:код(?:ом|у|е|а|ы)?(?!\s+(?:заказ|заявк|товар|проект[а-я]*\s*[:№#\d]|платеж|проверки|подтвержден|доступа|объект|офис|город|стран|отправлен|бронирован|домофон|валют|ошибки|из смс))|баг(?:а|и|ов)?|скрипт[а-я]*|рефактор[а-я]*|исходник[а-я]*|code(?!\s+(?:for|of|is|number|[0-9]))|readme)(?![\p{L}\p{N}_])/iu
+const inlineCodeRe=/\b(?:const|let|var|function|def|func)\s+[\w$]+\s*[=(,:]|\bselect\s+[^;\n]{1,140}\s+from\s+\w+|\b(?:console\.log|JSON\.parse|Array\.from)\s*\(|\.(?:map|reduce|filter|forEach|sort|some|find)\s*\([^\n]{0,80}=>/iu
+const transformRe=/^(?:переведи(?:те)?(?!\s+(?:код|скрипт|функци))|перефразируй|translate(?!\s+(?:code|function|script))|rephrase)(?:\s|:)/iu
+const amountRe=/расч[её]т|рассчитай|посчитай|пересчитай|вычисли|\b(?:calculate|compute|subtotal|total cost|minimum cost|weighted average)\b|смет|бюджет|сколько|стоимост|площадь|процент|итогов|(?:общ[а-я]+|итог[а-я]*|полученн[а-я]+)\s+сумм|(?:минимум|минимальн[а-я]+|сумм[а-я]*|итог)\s+(?:затрат|расход|платеж|в рубл)|(?:дешевле|выгоднее)|\d\s*%\s*(?:скидк|наценк)|\d\s*(?:₽|рубл)[^\n]{0,60}(?:скидк|доставк|ндс|итог)/iu
+
+function classify(text:string){
+  if(transformRe.test(text)&&!fileRe.test(text))return "text"
+  if(languageRe.test(text)||programmingRe.test(text)||inlineCodeRe.test(text)||
+    ambiguousLanguageRe.test(text)&&programmingContextRe.test(text))return "code"
+  if(amountRe.test(text))return "math"
+  if(/закуп|тендер|извлеки|документ|extract/iu.test(text))return "extract"
+  return searchRe.test(text)?"research":"text"
+}
 function modality(f:{uri:string;name?:string}) {
   const s=(f.name??f.uri).toLowerCase().split(/[?#]/)[0]
   if(/^data:image\//.test(f.uri)||/\.(png|jpe?g|gif|webp|bmp|heic)$/.test(s))return "image"
@@ -147,12 +165,28 @@ export function exact(q:string):string|undefined{
   if(suffix&&suffix!=="."&&!/^\.?\s*(?:(?:в ответе\s+)?только\s+(?:одно\s+)?(?:целое\s+)?число(?:\s+в десятичной записи)?(?:,\s*без (?:единиц(?: измерения)? и )?пояснений)?|(?:integer|number) only)[.!]?$/iu.test(suffix))return
   return integerExpression(math[0])
 }
+// Recognize only explicit top-level names following a JSON field declaration.
+// Unclear, alternative or optional lists keep the ordinary format checks.
+function declaredKeys(format:string){
+  const decl=/\bJSON(?:[ -]+(?:объект|object))?\s+(?:с\s+(?:(?:двумя|тремя|четырьмя|\d+)\s+)?(?:полями|полем|ключами|ключом)|with\s+(?:the\s+)?(?:fields?|keys?))\s*:?\s*/iu.exec(format)
+  if(!decl)return
+  const body=format.slice(decl.index+decl[0].length,decl.index+decl[0].length+512)
+    .replace(/\([^()\n]{1,120}\)/gu,'').split(/[.!?;\n]/u,1)[0].trim()
+  if(/необязательн|по возможности|или\s|\b(?:optional|or|if available)\b/iu.test(body))return
+  const keys:string[]=[]
+  for(const item of body.split(/,\s*(?:(?:и|and)\s+)?|\s+(?:и|and)\s+/iu)){
+    const match=/^(?:([A-Za-z_][A-Za-z0-9_]{0,62})|["`«]([\p{L}_][\p{L}\d_-]{0,62})["`»])$/u.exec(item.trim().replace(/\s+(?:для|for)\s+.+$/iu,""))
+    if(!match)break
+    keys.push(match[1]??match[2])
+  }
+  if(keys.length&&keys.length<=16)return [...new Set(keys)]
+}
 export function analyse(turns:readonly UserTurn[]):Task{
-  let t:Task={startIndex:0,goal:"",last:"",solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,kind:"text",modalities:[],bytes:0}
+  let t:Task={startIndex:0,goal:"",last:"",solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,kind:"text",modalities:[],bytes:0}
   for(const [index,u] of turns.entries()){
     const q=(u.text??"").trim();const files=u.files??[]
     const continuation=!/^(?:новая задача|новый вопрос|new task)\s*[:.]/iu.test(q)&&(continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
-    if(!continuation)t={...t,startIndex:index,bytes:0,goal:q,solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,modalities:[],expected:undefined,createExact:undefined}
+    if(!continuation)t={...t,startIndex:index,bytes:0,kind:"text",goal:q,solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,modalities:[],expected:undefined,createExact:undefined}
     t.last=q
     t.solo ||= soloRe.test(q);t.local ||= localRe.test(q);t.noNetwork ||= noNetRe.test(q)||t.local
     t.noWrite ||= noWriteRe.test(q);t.textOnly ||= textOnlyRe.test(q)
@@ -160,20 +194,33 @@ export function analyse(turns:readonly UserTurn[]):Task{
     t.independent ||= independentRe.test(q)
     t.stopped ||= stopRe.test(q)
     if(t.stopped)t.noWrite=true
-    if(/(?:только|strict|only)\s+JSON|JSON\s+only/iu.test(q)){
-      t.strict="json"
-      if(/JSON[\s-]*(?:объект|object)|(?:объект|object)\s+JSON/iu.test(q))t.container="object"
-      else if(/JSON[\s-]*(?:массив|array)|(?:массив|array)\s+JSON/iu.test(q))t.container="array"
+    // Several instructions can mention a number or JSON. Respect the latest
+    // output directive and carry it forward until the user changes it.
+    const json=[...q.matchAll(/(?:только|strict|only)\s+JSON\b|\bJSON\s+only\b/giu)].at(-1)
+    const numeric=[...q.matchAll(/только\s+(?:(?:одно|целое|десятичное)\s+){0,2}число(?!\p{L})|\b(?:integer|number) only\b/giu)].at(-1)
+    if(json&&(!numeric||json.index>numeric.index)){
+      const format=q.slice(Math.max(0,json.index-12))
+      t.strict="json";t.integer=false
+      const required=declaredKeys(q.slice(json.index))
+      if(required){t.requiredKeys=required;t.container="object"}
+      if(/JSON[\s-]*(?:объект|object)|(?:объект|object)\s+JSON/iu.test(format))t.container="object"
+      else if(/JSON[\s-]*(?:массив|array)|(?:массив|array)\s+JSON/iu.test(format)){t.container="array";t.requiredKeys=undefined}
+    }else if(numeric){
+      t.strict="number";t.integer=/целое\s+число|integer only/iu.test(numeric[0]);t.container=undefined;t.requiredKeys=undefined
     }
-    if(/только\s+(?:(?:одно|целое|десятичное)\s+){0,2}число|(?:integer|number) only/iu.test(q)){t.strict="number";t.integer=/целое число|integer only/iu.test(q)}
     t.modalities=[...new Set([...t.modalities,...files.map(modality)])]
-    t.tools ||= (fileRe.test(q)&&actionRe.test(q))||searchRe.test(q)||
-      actionRe.test(q)&&/(?:код(?:а|е)?(?: программы| приложения| в |$)|исправь (?:этот )?код|баг|скрипт|рефактор|typescript|python|\bcode\b|\btest\b)/iu.test(q)||
-      /^(?:запусти|установи|удали(?! (?:повтор|дубликат|пробел|символ|запят|слово|строку из текста))|отправь|опубликуй|install|deploy|publish|run |delete |send )/iu.test(q)||t.modalities.includes("file")
+    const plainTransform=transformRe.test(q)&&!fileRe.test(q)
+    t.tools ||= t.modalities.includes("file")||!plainTransform&&((fileRe.test(q)&&actionRe.test(q))||searchRe.test(q)||
+      actionRe.test(q)&&/(?:код(?:а|е)?(?: программы| приложения| в |$)|баг|скрипт|рефактор|typescript|python|\btest\b)/iu.test(q)||
+      actionRe.test(q)&&/(?:исправь (?:этот )?код|\bcode\b)/iu.test(q)&&programmingRe.test(q)||
+      /^(?:запусти|установи|удали(?! (?:повтор|дубликат|пробел|символ|запят|слово|строку из текста))|отправь|опубликуй|install|deploy|publish|run |delete |send )/iu.test(q))
     t.risk ||= sensitiveRe.test(q)
     t.complex ||= q.length>500||/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
-    const combined=t.goal+" "+q
-    t.kind=t.modalities.length?"vision":/код|баг|скрипт|рефактор|typescript|python|\bcode\b|readme/iu.test(combined)?"code":/расч[её]т|рассчитай|посчитай|вычисли|calculate|смет|бюджет|сколько|стоимост|площадь|процент|итогов/iu.test(combined)?"math":/закуп|тендер|извлеки|документ|extract/iu.test(combined)?"extract":searchRe.test(combined)?"research":"text"
+    const kind=classify(q)
+    // Keep an explicit change of task type across terse follow-ups. A new task
+    // starts from a clean slate even when the previous task included code.
+    if(t.modalities.length)t.kind="vision"
+    else if(kind!=="text"||!continuation)t.kind=kind
     if(!continuation){
       t.expected=exact(q)
       const create=/^(?:создай файл|create file)\s+([A-Za-z0-9][A-Za-z0-9_-]{0,80}\.(?:txt|md|json|csv))\s+(?:с точным содержимым|with exact content):\r?\n([\s\S]{1,16384})$/iu.exec(u.text??"")
@@ -252,19 +299,37 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     (tier>=2?b.generation-a.generation:a.generation-b.generation)||a.key.localeCompare(b.key))
   return {ranked,skip,confidence:ranked[0]?.n>=10?"measured":"cold-start"}
 }
+// JSON.parse keeps the last value of a repeated key. Conflicting fields must
+// never count as a valid strict response or a positive review.
+function parseDistinct(text:string){
+  const value=JSON.parse(text)
+  const objects:Set<string>[]=[]
+  for(const token of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)){
+    const part=token[0]
+    if(part==="{")objects.push(new Set())
+    else if(part==="}")objects.pop()
+    else if(part.endsWith(":")){
+      const name=JSON.parse(part.slice(0,-1)),keys=objects.at(-1)
+      if(!keys||keys.has(name))throw Error("Duplicate JSON field")
+      keys.add(name)
+    }
+  }
+  return value
+}
 export function validate(task:Task,answer:string):{ok:boolean;verified:boolean;reason:string}{
   if(!answer.trim()||/^(?:я )?не (?:смог|выполнил|удалось)|^(?:i (?:could not|failed)|error:)/iu.test(answer.trim()))return {ok:false,verified:false,reason:"empty or explicit failure"}
   if(task.expected!==undefined)return {ok:answer.trim()===task.expected,verified:answer.trim()===task.expected,reason:"exact local result"}
   if(task.strict==="number"&&!(task.integer?/^-?\d+$/:/^-?\d+(?:[.,]\d+)?$/).test(answer.trim()))return {ok:false,verified:false,reason:"number only"}
   if(task.strict==="json")try{
-    const value=JSON.parse(answer)
+    const value=parseDistinct(answer)
     if(task.container==="object"&&(!value||typeof value!=="object"||Array.isArray(value))||
       task.container==="array"&&!Array.isArray(value))return {ok:false,verified:false,reason:"wrong JSON container"}
+    if(task.requiredKeys?.some(key=>!Object.hasOwn(value,key)))return {ok:false,verified:false,reason:"missing required JSON field"}
   }catch{return {ok:false,verified:false,reason:"invalid JSON"}}
   return {ok:true,verified:false,reason:"format only"}
 }
 export function reviewVerdict(text:string):boolean{
-  try{const x=JSON.parse(text);return x!==null&&Object.keys(x).sort().join(",")==="defects,verdict"&&x.verdict==="pass"&&Array.isArray(x.defects)&&x.defects.length===0}catch{return false}
+  try{const x=parseDistinct(text);return x!==null&&Object.keys(x).length===2&&Object.hasOwn(x,"verdict")&&Object.hasOwn(x,"defects")&&x.verdict==="pass"&&Array.isArray(x.defects)&&x.defects.length===0}catch{return false}
 }
 
 export function allowedTool(task:Task,name:string):boolean{

@@ -228,3 +228,62 @@ test('ambiguous arithmetic, non-integer intermediates, resource limits and extra
  for(const q of ['unique: [42,42]','deduplicate: ["A"] and sort','сумма: 1, 2.50','удали повторы: [1, null]'])
    a.equal(exact(q),undefined)
 })
+
+test('programming intent is separate from permissions, translation and reference identifiers',()=>{
+  for(const text of ['Определи вывод JavaScript: Math.ceil(8.42)','Что вернёт этот фрагмент JS? [3,5].at(1)',
+    'Проверь SQL SELECT count(*) FROM orders','Напиши функцию на Swift для подсчёта суммы.',
+    'What does this return? [7,11].map(v=>v+3)','Разбери на Kotlin эту функцию','Объясни const total = 3 + 9']){
+    const t=task(text)
+    a.equal(t.kind,'code',text);a(!t.tools,text);a(wantsReview(t),text)
+    a.equal(select(inventory(named,any),t,any).ranked[0].key,'any/gpt-6.2-sol#high')
+  }
+  for(const text of ['Код заказа ZX-45. Верни только JSON','Извлеки код товара AC-4 из письма.',
+    'Переведи на русский: JavaScript is used in browsers','Translate: a swift browser','Переведи: Browse the web','Исправь код заказа в этом сообщении','Кто такая Taylor Swift?','Найди опечатку в слове «кодировка»']){
+    const t=task(text)
+    a.notEqual(t.kind,'code',text);a(!t.tools,text);a(!wantsReview(t),text)
+  }
+  a(task('Browse the web for sources.').tools)
+  a.equal(task('Исправь баг в файле demo.js').kind,'code')
+  a(task('Исправь баг в файле demo.js').tools)
+})
+test('numeric planning and continuation keep the active category without unrelated history',()=>{
+  for(const text of ['Сколько стоит доставка?','Покажи минимум затрат с учётом сроков',
+    'Счёт на 12 позиций по 850 ₽. Дай общую сумму с учётом НДС.',
+    'Кто дешевле с доставкой?','Рассчитай сумму сделки.']){
+    const t=task(text);a.equal(t.kind,'math',text);a(!t.tools,text)
+  }
+  const chain=['Объясни идею. Без сети','Теперь напиши функцию на Kotlin.','Продолжай']
+  const t=task(...chain);a.equal(t.kind,'code');a.equal(t.startIndex,0);a(t.noNetwork)
+  const reset=task(...chain,'Новая задача: перепиши письмо')
+  a.equal(reset.kind,'text');a.equal(reset.startIndex,3);a(!reset.noNetwork)
+})
+test('latest explicit output constraint wins, including corrections within a single message',()=>{
+  const t=task('Увеличь только число вагонов. Верни только JSON-объект с полями a и b.')
+  a.equal(t.strict,'json');a.equal(t.container,'object')
+  a(validate(t,'{"a":1,"b":2}').ok);a(!validate(t,'2').ok)
+  a.equal(task('Только JSON-массив. Поправка, ответь только целое число.').strict,'number')
+  a.equal(task('Только число','Теперь нужен только JSON-массив','продолжай').container,'array')
+  a.equal(task('Сравни только числовые значения').strict,undefined)
+})
+test('strict JSON and reviews reject repeated fields including escaped names',()=>{
+  const t=task('Только JSON объект')
+  for(const v of ['{"a":1,"a":2}','{"k":[{"q":2,"\\u0071":2}]}','{"k":true,"k":true}'])a(!validate(t,v).ok,v)
+  a(validate(t,JSON.stringify({a:[{x:2},{x:1}],b:'"}: {',c:{a:'x'}})).ok)
+  a(!reviewVerdict('{"verdict":"fail","verdict":"pass","defects":[]}'))
+  a(!reviewVerdict('{"verdict":"pass","defects":["bad"],"defects":[]}'))
+  a(reviewVerdict('{"verdict":"pass","defects":[]}'))
+})
+test('declared JSON keys are required, own, top-level and scoped to the current task',()=>{
+  const text='Верни только JSON с полями sku (строка), price (цена в рублях) и stock.'
+  const t=task(text,'Теперь измени количество. Сохрани формат.')
+  a.deepEqual(t.requiredKeys,['sku','price','stock'])
+  for(const value of ['{}','{"sku":"A","stock":0}','{"sku":"A","nested":{"price":1},"stock":1}'])a(!validate(t,value).ok,value)
+  const valid=validate(t,'{"stock":0,"price":10,"sku":"A"}')
+  a(valid.ok&&!valid.verified)
+  a(!validate(task('Only JSON object with fields x, y and toString.'),'{"x":0,"y":1}').ok)
+  a.deepEqual(task('Только JSON с полем «номер».').requiredKeys,['номер'])
+  a.equal(task('Только JSON с полем name или id.').requiredKeys,undefined)
+  a.equal(task(text,'Теперь только JSON-массив').requiredKeys,undefined)
+  a.deepEqual(task(text,'Теперь только JSON с полем note').requiredKeys,['note'])
+  a.equal(task(text,'Новая задача: верни только JSON.').requiredKeys,undefined)
+})

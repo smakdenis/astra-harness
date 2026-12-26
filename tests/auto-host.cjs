@@ -28,7 +28,7 @@ const provider=(id,url)=>({name:id,package:"@opencode/ai/providers/openai-compat
 async function main(){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-auto-host-'))
   const a=await endpoint('mock-a',q=>q.includes('limit test')?{status:429}:q.includes('Независимая проверка.')?'{"verdict":"pass","defects":[]}':q.includes('Translate: house')?'incorrect word':'5'),
-        b=await endpoint('mock-b',(q,input)=>q.includes('variant test')?(input.reasoning_effort==='low'?{status:400,message:'Unsupported reasoning_effort'}:'23'):q.includes('limit test')?'42':q.includes('strict test')?'{"city":"Милан"}':q.includes('Независимая проверка.')?'{"verdict":"fail","defects":["wrong translation"]}':q.includes('Translate: house')?'дом':'4'),
+        b=await endpoint('mock-b',(q,input)=>q.includes('variant test')?(input.reasoning_effort==='low'?{status:400,message:'Unsupported reasoning_effort'}:'23'):q.includes('limit test')?'42':q.includes('Независимая проверка.')&&q.includes('Math.ceil(4.2)')?'{"verdict":"pass","defects":[]}':q.includes('strict test')?'{"city":"Милан"}':q.includes('Независимая проверка.')?'{"verdict":"fail","defects":["wrong translation"]}':q.includes('Translate: house')?'дом':'4'),
         c=await endpoint('forbidden','999'),
         w=await endpoint('mock-write',(q,input)=>{
           if((input.messages??[]).some(m=>m.role==='tool'))return 'Файл создан.'
@@ -95,6 +95,15 @@ async function main(){
     assert.deepEqual(calls.slice(offset).map(x=>x.id),['mock-a','mock-b','mock-b','mock-a'])
     console.log('REAL_HOST_OK: cross-provider reviewer veto, repaired answer passes.')
     const read=items=>items.filter(x=>x.type==='text').map(x=>x.part.text).join('')
+    const codeStart=calls.length
+    const code=await run('Какой результат JavaScript Math.ceil(4.2)? Верни только целое число.')
+    assert.equal(read(code),'5')
+    assert.deepEqual(calls.slice(codeStart).map(x=>x.id),['mock-a','mock-b'])
+    assert(calls.slice(codeStart).every(x=>x.tools===0))
+    const ref=await run('Код заказа 5. Верни только число.')
+    assert.equal(read(ref),'5')
+    assert.deepEqual(calls.slice(codeStart).map(x=>x.id),['mock-a','mock-b','mock-a'])
+    console.log('REAL_HOST_OK: inline JS received a distinct reviewer, an order identifier used one call, no tools.')
     const start=calls.length
     const limited=await run('limit test. Только число')
     assert.equal(read(limited),'42',JSON.stringify({text:read(limited),calls:calls.slice(start)}))
