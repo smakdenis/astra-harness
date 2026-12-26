@@ -32,7 +32,7 @@ export const designFollow=/^(?:(?:а |давай |теперь )?(?:реализ
 const creativeVerb=/(?:придум|предлож|созда[йт]|создание|разработ|спроектиру|нарису|сочини|напиши|продум|подбери|подготовь|сгенерир|сделай|переосмысл|сформиру|доработай|развей|переделай|хочу|нуж(?:ен|на|но|ны)|давай|набросай|преврати|оформи|\b(?:design|invent|brainstorm|imagine|write|create|propose|redesign|develop|make|compose|come up with)\b)/iu
 const direction=/уникальн|необычн|нестандартн|самобытн|оригинальн|радикальн|арт[ -]?дирек|переосмысл|нетривиальн|небанальн|не как у всех|с нуля.{0,30}концепц|сложн.{0,20}визуальн|\b(?:unique|original|unconventional|reinvent|reimagine|art direction|radical|iconic)\b/iu
 const affect=/оторвать (?:взгляд|глаз)|(?:останавлива|цепля|притягива|приковыва).{0,14}(?:взгляд|внимание)|(?:хотелось|хочется) (?:возвращаться|остаться|жить|задержаться)|производил.{0,16}впечатление|вау[- ]?эффект|невозможно.{0,15}забыть|запоминал(?:ся|ась|ось)|дух захватывал|захватыва.{0,8}дух|turn heads|take (?:your|their) eyes off|unforgettable/iu
-const space=/интерьер|экстерьер|фасад|лобби|вестибюл|пространств|планировк|архитектурн|архитектур[уа] (?:дома|здания|школы)|(?<!\p{L})здани|гостин(?:ую|ая|ой|иц)|(?<!\p{L})отел[яьею]|квартир|загородн.{0,10}дом|вилл[аыу]|особняк|(?:^|\s)моп(?:ы|ов|а)?(?=$|[\s.,])|\b(?:interior|exterior|façade|facade|lobby|hotel|villa|building|apartment|architecture)\b/iu
+const space=/архитектур[аы](?=,|$)|интерьер|экстерьер|фасад|лобби|вестибюл|пространств|планировк|архитектурн|архитектур[уа] (?:дома|здания|школы)|(?<!\p{L})здани|гостин(?:ую|ая|ой|иц)|(?<!\p{L})отел[яьею]|квартир|загородн.{0,10}дом|вилл[аыу]|особняк|(?:^|\s)моп(?:ы|ов|а)?(?=$|[\s.,])|\b(?:interior|exterior|façade|facade|lobby|hotel|villa|building|apartment|architecture)\b/iu
 const visual=/дизайн|редизайн|брендинг|айдентик|визуал|типограф|композиц|мудборд|арт[ -]?дирек|интерфейс|презентаци|слайд|палитр|рендер|логотип|макет|обложк|афиш|постер|иллюстрац|лендинг|сайт|первый экран|фирменн.{0,8}стил|\b(?:ui|ux|website|landing page|visual|moodboard|interface|logo|deck|presentation|poster|illustration|art direction|redesign|graphic design)\b/iu
 const story=/фантастическ|вымышленн|рассказ|сюжет|персонаж|сценари|стих(?:отвор|и|а|\s|$)|сказк|повест[ьи]|роман(?:а| |$)|фэнтези|\b(?:fantasy|fictional|novel|poem|plot|story|character|screenplay)\b/iu
 const ideas=/нейминг|названи|слоган|глубок.{0,14}переосмысл|(?<!\p{L})иде[ийюя]|вариант.{0,12}им[её]н|мозгов.{0,8}штурм|концепци|креатив|метафор|заголовк|теглайн|нестандартн.{0,20}решени|\b(?:naming|names?|slogans?|taglines?|brainstorm|ideas?|concepts?)\b/iu
@@ -46,23 +46,31 @@ const newDesign=/дизайн|концепци|придум|спроектиру
 export function intent(raw:string,prior?:Creative):Intent {
   if(/^(?:переведи|перефразируй|извлеки|скопируй|translate|extract|rephrase)(?:\s|:)/iu.test(raw))return {implementation:false}
   const q=raw.replace(/[\x60]{3}[\s\S]*?(?:[\x60]{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|[\x60][^\x60\n]*[\x60]/gmu," ").trim()
-  const pin=choice(q)
+  const pin=choice(q.replace(/^(?:новая задача|new task)\s*:\s*/iu,""))
   const negative=/(?:^|[.!?;,\n]\s*)(?:не используй|do not use|don't use)\s+([^,;!\n]+)/iu.exec(q)
   const avoid=negative?choice("Используй "+negative[1].split(/\.\s/u)[0]):undefined
   const base={choice:pin,avoid}
   const x=q.replace(/^(?:(?:новая задача|new task)\s*:\s*|(?:а )?(?:теперь|now)\s+)/iu,"")
   if(mechanical.test(x)&&!/(?:[.;]\s*| и )(?:придумай|разработай|переосмысли|design|invent)\s/iu.test(x))return {...base,implementation:false}
   const build=implement.test(x)&&!/(?:не (?:реализуй|внедряй|пиши код)|без (?:кода|реализации)|do not implement|no code)/iu.test(x)
+  // A brief can be a noun phrase. Technical delivery of a signed-off design
+  // is a handoff, even without the imperative verb "implement".
+  if(approved.test(x)&&/(?:реализаци|в[её]рстк|перенос в код|собери|сделай сайт|implementation|convert to code)/iu.test(x))
+    return {...base,implementation:true}
   if(build&&(approved.test(x)||prior&&!newDesign.test(x)))return {...base,implementation:true}
   const original=direction.test(x),expressive=affect.test(x)
   if(/(?:без креатива|не придумывай|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
-  const domain=naming.test(x)?"ideas":story.test(x)?"story":space.test(x)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
+  const nameOnly=naming.test(x)&&!/(?:концепци|дизайн|интерьер|фасад|visual|concept).{0,80}(?:названи|слоган|name|slogan)/iu.test(x)
+  const domain=nameOnly?"ideas":story.test(x)?"story":space.test(x)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
   if(engineering.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
   if(!domain&&!(prior&&(expressive||original)))return base
   const d=domain??prior!.domain
-  const creative=creativeVerb.test(x)||expressive||original&&!!prior||
-    /^(?:уникальная архитектурная|сложная визуальная|визуальная концепция|логотип для|слоган для|интерьер для)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
-    /^(?:нейминг|дизайн|редизайн|арт[ -]?дирек(?:тор|шн|ция)?|идеи для|концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
+  const nominal=/^(?:UI(?:\/UX)?|UX|презентаци[яи]|интерьер[ыа]?|фасад[ыа]?|архитектура|нейминг|слоган[ы]?|генерация идей|арт[ -]?дирекшн|визуальная концепция|дизайн|редизайн|мудборд|логотип)(?!\p{L})/iu.test(x)
+  if(nominal&&/сколько|стоимост|площадь|рассчитай|что (?:это|такое)|опечатк|исправь баг/iu.test(x)&&!creativeVerb.test(x))
+    return {...base,implementation:false}
+  const creative=nominal||creativeVerb.test(x)||expressive||original&&!!prior||
+    /^(?:уникальная архитектурная|сложная визуальная|нестандартные решения)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
+    /^(?:идеи для|концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
   if(!creative||build&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}
   const premium=expressive||original&&d!=="ideas"||/арт[ -]?дирек|глубок.{0,14}переосмысл|нестандартн.{0,20}решени|art direction/iu.test(x)
   return {...base,creative:{domain:d,effort:premium?"max":d==="ideas"?"high":"xhigh",

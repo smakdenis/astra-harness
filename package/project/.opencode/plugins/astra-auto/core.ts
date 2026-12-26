@@ -233,6 +233,7 @@ export function analyse(turns:readonly UserTurn[]):Task{
       t.creative=hints.creative
       t.implementation=false
     }else if(hints.implementation!==undefined){
+      if(hints.implementation&&t.creative&&!hints.choice&&!t.choice?.required)t.choice=undefined
       t.creative=undefined
       t.implementation=hints.implementation
     }

@@ -135,3 +135,14 @@ test("avoid constraints cover reviewers, route-only corrections retain context a
   const dry=plan(read(mixed),full,{...p,maxRequests:4})
   assert.deepEqual(dry.stages.map(x=>x.stage),["concept","implementation","review"])
 })
+test("briefs without imperatives and switching from a concept to an approved implementation",()=>{
+  for(const q of ["UI/UX","Презентация для архитектурного бюро","Архитектура, интерьеры, фасады","Придумай концепцию лобби и название для неё"])
+    assert.equal(route(q),key(astra,"xhigh"),q)
+  assert.equal(route("Техническая реализация утверждённого дизайна"),key(sol,"xhigh"))
+  assert(!read("Техническая реализация утверждённого дизайна").tools)
+  assert.equal(route("Дизайн сайта, сколько стоит?"),key(terra,"medium"))
+  assert.equal(route("Новая задача: Используй Astra Max. Придумай слоган"),key(astra,"max"))
+  const previous="Придумай дизайн сайта. Используй Astra Max"
+  assert.equal(plan(read(previous,"Теперь реализуй его")).stages[0].route,key(sol,"xhigh"))
+  assert.equal(plan(read(previous,"Теперь реализуй его. Используй Astra High")).stages[0].route,key(astra,"high"))
+})
