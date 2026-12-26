@@ -83,9 +83,33 @@ async function errorPrefix(response:Response){
     return new TextDecoder().decode(bytes.subarray(0,offset))
   }finally{if(timer)clearTimeout(timer);void reader.cancel().catch(()=>{})}
 }
-function stream(text:string){
+function stream(answer:string|Promise<string>,progress?:()=>string,abort?:()=>void){
   const base={id:"astra-auto",object:"chat.completion.chunk",created:Math.floor(Date.now()/1000),model:"auto"}
-  return new Response("data: "+JSON.stringify({...base,choices:[{index:0,delta:{role:"assistant",content:text},finish_reason:null}]})+"\n\ndata: "+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:"stop"}],usage:{prompt_tokens:0,completion_tokens:0,total_tokens:0}})+"\n\ndata: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}})
+  const encoder=new TextEncoder()
+  let timer:ReturnType<typeof setInterval>|undefined
+  let closed=false
+  const stop=()=>{closed=true;if(timer)clearInterval(timer)}
+  const frame=(delta:Record<string,string>,finish_reason:"stop"|null=null)=>"data: "+JSON.stringify({
+    ...base,choices:[{index:0,delta,finish_reason}],
+    ...(finish_reason?{usage:{prompt_tokens:0,completion_tokens:0,total_tokens:0}}:{})
+  })+"\n\n"
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller){
+      if(progress)timer=setInterval(()=>{
+        if(!closed)controller.enqueue(encoder.encode(frame({role:"assistant",reasoning_content:progress()+"\n"})))
+      },5000)
+      void Promise.resolve(answer).then(
+        text=>text,
+        ()=>errorText("Сбой контроллера. Сначала сверь сохранённый результат.")
+      ).then(text=>{
+        if(closed)return
+        stop()
+        controller.enqueue(encoder.encode(frame({role:"assistant",content:text})+frame({},"stop")+"data: [DONE]\n\n"))
+        controller.close()
+      })
+    },
+    cancel(){stop();abort?.()}
+  }),{headers:{"content-type":"text/event-stream","cache-control":"no-cache"}})
 }
 const blocked=(reason:string)=>new Response(JSON.stringify({error:{message:reason,type:"invalid_request_error"}}),{status:403,headers:{"x-astra-local":"1","content-type":"application/json"}})
 const errorText=(s:string)=>"Astra Auto — НЕ ПРИНЯТО. "+s
@@ -159,6 +183,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       (c.worker?"В этом чате отправь «Astra: проверить» для сверки сохранённого результата без повтора записи.":"Проверь доступность маршрута командой «Astra: модели»."))
   }
   async function cancel(r:Run,why:string){
+    if(r.cancelled)return
     r.cancelled=true;r.reason=why;r.issue??=why
     await Promise.allSettled([...r.children].map(sessionID=>ctx.session.interrupt({sessionID})))
   }
@@ -166,8 +191,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   await ctx.session.hook("prompt",async e=>{
     if(workers.has(e.sessionID))return
     const s=await ctx.session.get({sessionID:e.sessionID})
+    const running=active.get(e.sessionID)
+    if(running)await cancel(running,stop.test(e.prompt.text??"")?"Остановлено пользователем":"Во время выполнения поступил новый ввод; повтор записи запрещён.")
     if(s.agent!==AUTO_AGENT||s.model?.providerID!==ROUTER)return
-    if(active.has(e.sessionID))await cancel(active.get(e.sessionID)!,stop.test(e.prompt.text??"")?"Остановлено пользователем":"Во время выполнения поступил новый ввод; повтор записи запрещён.")
     lastPrompts.set(e.sessionID,{id:e.messageID,text:e.prompt.text??"",files:(e.prompt.files??[]).map(fileFrom)})
     cap()
   })
@@ -344,7 +370,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(r.cancelled)throw Error("cancelled")
       const run=async()=>{
         await ctx.session.prompt({sessionID:child.id,text:prompt,files})
-        if(!r.cancelled)await ctx.session.wait({sessionID:child.id})
+        if(r.cancelled)await ctx.session.interrupt({sessionID:child.id})
+        else await ctx.session.wait({sessionID:child.id})
       }
       const deadline=review?Math.min(120000,r.limits.timeoutMs):r.limits.timeoutMs
       let timer:ReturnType<typeof setTimeout>|undefined
@@ -864,17 +891,40 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(!user){e.response=stream(errorText("Нет коррелированного сообщения."));return}
       const key=prefix+"turn/"+parent.id+"/"+user.id
       if(completed.has(key)){e.response=stream(completed.get(key)!);return}
-      if(!inFlight.has(key)){
-        const started=Date.now()
-        const ledger:Ledger={v:1,sessionID:parent.id,attempts:[],accepted:false}
-        inFlight.set(key,execute(parent,history,user,key,e.request.signal,ledger)
-          .finally(()=>record(ledger,started).catch(()=>{}))
-          .finally(()=>exportUsage(ctx.location.directory,ledger).catch(()=>{})))
+      const pending=inFlight.get(key)
+      if(pending){e.response=stream(pending);return}
+      const started=Date.now()
+      const ledger:Ledger={v:1,sessionID:parent.id,attempts:[],accepted:false}
+      const lifetime=new AbortController()
+      const events=new AbortController()
+      const abort=()=>lifetime.abort()
+      e.request.signal.addEventListener("abort",abort,{once:true})
+      if(e.request.signal.aborted)abort()
+      // The host can interrupt its session without aborting the Request passed to a plugin.
+      // Scope the subscription to this response and only stop its own active child.
+      const monitor=async()=>{
+        for await(const event of ctx.event.subscribe({types:["session.execution.interrupted"],signal:events.signal})){
+          if(event.data.sessionID===parent.id){abort();break}
+        }
       }
-      try{
-        const answer=await inFlight.get(key)!
-        completed.set(key,answer);cap();e.response=stream(answer)
-      }finally{inFlight.delete(key)}
+      void monitor().catch(()=>{})
+      const answer=execute(parent,history,user,key,lifetime.signal,ledger).then(text=>{
+        if(!lifetime.signal.aborted){completed.set(key,text);cap()}
+        return text
+      }).finally(()=>{
+        events.abort()
+        e.request.signal.removeEventListener("abort",abort)
+        inFlight.delete(key)
+      }).finally(()=>record(ledger,started).catch(()=>{}))
+        .finally(()=>exportUsage(ctx.location.directory,ledger).catch(()=>{}))
+      inFlight.set(key,answer)
+      e.response=stream(answer,()=>{
+        const run=active.get(parent.id)
+        const elapsed=Math.round((Date.now()-started)/1000)+" с"
+        if(!run)return "Astra Auto · подбирается маршрут · "+elapsed
+        const phase=run.phase==="concept"?"концепция":run.phase==="design-review"?"оценка дизайна":run.stage==="review"?"проверка":"исполнение"
+        return "Astra Auto · "+phase+" · "+refKey(run.candidate.ref)+" · запросы "+run.requests+"/"+run.limits.requests+" · "+elapsed
+      },abort)
     }catch{e.response=stream(errorText("Сбой контроллера. Не повторяй запись без проверки."))}
   })
 }})

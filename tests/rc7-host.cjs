@@ -23,7 +23,11 @@ async function main(){
     calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
     const review=input.model==='judge'
     let answer='Выполнено.',tool
-    if(mode==='empty'){
+    if(mode==='interrupt')return
+    if(mode==='slow'){
+      await delay(7000)
+      answer='Slow fixture completed.'
+    }else if(mode==='empty'){
       answer=messages.includes('Реши исходную задачу независимо')?'{"result":[]}':'[]'
     }else if(mode.startsWith('creative')){
       if(messages.includes('Независимая проверка.')){
@@ -104,6 +108,60 @@ async function main(){
     assert.equal(calls.length,2)
     assert(calls.every(c=>c.model==='worker'&&!c.messages.includes('outside-fixture-marker')))
     console.log('RC7_HOST_OK external access denied, worker explanation retained, no fallback or replay')
+    await scenario('slow')
+    const slowID=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    const feed=await fetch(base+'/api/event?types=session.reasoning.delta',{
+      headers:{authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')},
+      signal:AbortSignal.timeout(12000)
+    })
+    assert(feed.ok)
+    const reader=feed.body.getReader(),decoder=new TextDecoder()
+    const slow=prompt('Translate: house',[],slowID)
+    let buffered='',progress=false
+    try{
+      while(!progress){
+        const {value,done}=await reader.read()
+        if(done)break
+        buffered+=decoder.decode(value,{stream:true})
+        const lines=buffered.split(/\r?\n/)
+        buffered=lines.pop()
+        for(const line of lines){
+          if(!line.startsWith('data:'))continue
+          const event=JSON.parse(line.slice(5))
+          if(event.type==='session.reasoning.delta'&&event.data.sessionID===slowID&&event.data.delta.includes('Astra Auto · исполнение'))
+            progress=true
+        }
+      }
+    }finally{await reader.cancel().catch(()=>{})}
+    assert(progress,'parent must receive progress before the final answer')
+    assert.match((await slow).out,/^Slow fixture completed\.\n\nAstra Auto · принято/)
+    console.log('RC10_HOST_OK slow model sends progress to the parent while preserving the answer')
+    await scenario('interrupt')
+    const parent=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    const beforeInterrupt=calls.length
+    await api('/api/session/'+parent+'/prompt',{text:'Translate: house'})
+    for(let i=0;i<100&&calls.length===beforeInterrupt;i++)await delay(50)
+    assert.equal(calls.length,beforeInterrupt+1)
+    const {DatabaseSync}=require('node:sqlite')
+    const db=new DatabaseSync(path.join(env.XDG_DATA_HOME,'opencode','opencode.db'),{readOnly:true})
+    try{
+      const get=db.prepare("SELECT value FROM kv WHERE key LIKE ?")
+      const key='%/turn/'+parent+'/%'
+      assert.equal(JSON.parse(get.get(key).value).state,'running')
+      assert.equal((await api('/api/session/'+parent+'/interrupt',{})).interrupted,true)
+      let turn
+      for(let i=0;i<100;i++){
+        turn=JSON.parse(get.get(key).value)
+        if(turn.state==='cancelled')break
+        await delay(50)
+      }
+      assert.equal(turn.state,'cancelled')
+      const child=await api('/api/session/'+turn.checkpoint.worker)
+      assert.equal(child.data.outcome,'interrupted')
+      assert(child.data.time.archived)
+      assert.equal(calls.length,beforeInterrupt+1)
+    }finally{db.close()}
+    console.log('RC10_HOST_OK parent interrupt stops and archives its worker without replay')
     await scenario('attachment')
     const attachment={name:'note.txt',uri:'data:text/plain;base64,'+Buffer.from('FILE-ALPHA').toString('base64')}
     const attached=await prompt('Проанализируй текст во вложении. Нужна независимая проверка.',[attachment])
