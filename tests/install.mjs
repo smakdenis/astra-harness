@@ -54,7 +54,7 @@ try{
   fs.writeFileSync(configFile,JSON.stringify(config,null,2))
   run()
   for(const d of [path.join(project,'.opencode'),global]){
-    for(const file of ['creative.ts','research.ts']){
+    for(const file of ['creative.ts','research.ts','catalog.ts']){
       const mod=path.join(d,'plugins','astra-auto',file)
       assert.equal(fs.readFileSync(mod,'utf8'),fs.readFileSync(path.join(root,'package/project/.opencode/plugins/astra-auto/'+file),'utf8'))
       fs.unlinkSync(mod) // simulate an upgrade from an older version
@@ -65,7 +65,7 @@ try{
   assert.equal(previous.model,config.model)
   const optIn=run(project,true,true)
   assert.match(optIn,/"switchedToAuto":true/)
-  for(const d of [path.join(project,'.opencode'),global])for(const file of ['creative.ts','research.ts'])assert(fs.existsSync(path.join(d,'plugins','astra-auto',file)))
+  for(const d of [path.join(project,'.opencode'),global])for(const file of ['creative.ts','research.ts','catalog.ts'])assert(fs.existsSync(path.join(d,'plugins','astra-auto',file)))
   const upgraded=parseConfig(fs.readFileSync(configFile,'utf8')).value
   assert.equal(upgraded.default_agent,'astra-auto')
   assert.equal(upgraded.model,'astra-auto/auto')

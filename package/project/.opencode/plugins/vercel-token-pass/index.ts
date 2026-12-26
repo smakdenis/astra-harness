@@ -1,17 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 
-// Models listed for Token Pass on 2026-12-20. A scoped Token Pass key remains
-// the server-side safeguard if the provider's list or client changes.
-const allowed = new Set([
-  "zai/glm-5.3-flash",
-  "zai/glm-5.3",
-  "deepseek/deepseek-v4.1-flash",
-  "deepseek/deepseek-v4.1-flash-1017",
-  "deepseek/deepseek-v4.1-flash-1214",
-  "moonshotai/kimi-k3",
-  "moonshotai/kimi-k3.1-pro",
-  "amazon/ergo-1.0",
-])
+import {passModels as allowed,passRequest} from "../astra-auto/catalog"
 function record(value: unknown): Record<string, any> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {}
 }
@@ -43,31 +32,7 @@ export default Plugin.define({
       }
       if(event.model.providerID!=="vercel")return
       try {
-        const request=event.request
-        const url=new URL(request.url)
-        if(url.origin!=="https://ai-gateway.vercel.sh" || request.method!=="POST" ||
-            !allowed.has(event.model.id)) {
-          event.response=blocked("TEAM_QUOTA: Вызов вне разрешённых моделей или адреса Token Pass.")
-          return
-        }
-        const payload=await request.clone().json()
-        if(!payload || typeof payload!=="object" || Array.isArray(payload) ||
-            typeof payload.model==="string" && !allowed.has(payload.model)) {
-          event.response=blocked("TEAM_QUOTA: Не удалось подтвердить модель Token Pass.")
-          return
-        }
-        const options=record(payload.providerOptions)
-        const gateway=record(options.gateway)
-        delete gateway.models
-        delete gateway.order
-        delete gateway.fast
-        delete payload.fast
-        if(payload.service_tier==="priority" || payload.service_tier==="fast")delete payload.service_tier
-        gateway.only=["token-pass"]
-        payload.providerOptions={...options,gateway}
-        const headers=new Headers(request.headers)
-        headers.delete("content-length")
-        event.request=new Request(request,{headers,body:JSON.stringify(payload)})
+        event.request=await passRequest(event.request,event.model.id)
       } catch {
         event.response=blocked("TEAM_QUOTA: Не удалось подтвердить маршрут Token Pass.")
       }

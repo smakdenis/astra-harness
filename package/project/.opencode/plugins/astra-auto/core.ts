@@ -1,13 +1,13 @@
 import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.0.0-rc.9"
+export const VERSION = "2.0.0-rc.10"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export type Policy = { plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
 export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
-export function policy(value:unknown):Policy {
+export function policy(value:unknown,directory?:string):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
   const v=value as Record<string,unknown>
   const list=(a:unknown,k:string)=>{if(!Array.isArray(a)||a.some(x=>typeof x!=="string"||!x||x.includes("*"))||a.length>200)throw Error("Invalid policy "+k);return [...new Set(a)] as string[]}
@@ -21,15 +21,26 @@ export function policy(value:unknown):Policy {
     preferByKind[k]=list(a,k)
   }
   for(const k of ["research","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
-  return {research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  const plans=strings("plans"),allowModels=strings("allowModels"),disabledModels=strings("disabledModels")
+  const projects=v.planProjects??{}
+  if(typeof projects!=="object"||Array.isArray(projects))throw Error("Invalid planProjects")
+  const knownPlan=(id:string)=>["vercel","xiaomi-token-plan-sgp"].includes(id)
+  if(plans.some(id=>!knownPlan(id)))throw Error("Invalid subscription plan")
+  for(const [id,dirs] of Object.entries(projects)){
+    if(!knownPlan(id))throw Error("Invalid project plan")
+    const allowed=list(dirs,"planProjects")
+    if(directory&&allowed.includes(directory)&&!plans.includes(id))plans.push(id)
+  }
+  if([...allowModels,...disabledModels].some(id=>!/^[^\s/#]+\/[^\s#]+$/u.test(id)))throw Error("Expected provider/model without variant")
+  return {...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
-type RawModel = {id:string;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
+export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
 export type Candidate = {ref:Ref;alias:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
 export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   const out:Candidate[]=[]
   for(const m of models){
-    if(m.providerID===ROUTER||m.enabled!==true||m.status==="deprecated"||m.type&&m.type!=="chat"||!m.capabilities?.output?.includes("text"))continue
+    if(m.providerID===ROUTER||m.disabled===true||p.disabledModels?.includes(m.providerID+"/"+m.id)||m.enabled!==true||m.status==="deprecated"||m.type&&m.type!=="chat"||!m.capabilities?.output?.includes("text"))continue
     const local=(p.discover||p.localProviders.includes(m.providerID))&&isLoopback(m.settings?.baseURL)
     if(!m.id||!m.providerID||m.id.includes("#")||m.providerID.includes("/")||!m.capabilities.input?.includes("text"))continue
     if(!local&&!p.providers.includes(m.providerID))continue
@@ -193,7 +204,7 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     // Data fields must never grant tools, impersonate the user or override the response format.
     const data=dataRequest(raw)
     const q=data?raw.slice(0,raw.search(/[\[{]/u))+(raw.match(/(?:только (?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu)?.[0]??""):raw
-    const routeOnly=/^(?:используй|выбери|use|select)\s+(?:только |only )?(?:gpt[- ]?[\d.]+[- ]?)?(?:sol|terra|astra|luna|астра|сол|терра|луна)(?:\s+(?:xhigh|max|high|low|medium|макс))?[.!]?$/iu.test(q)
+    const routeOnly=/^(?:используй|выбери|use|select)\s+(?:только |only )?(?:gpt[- ]?[\d.]+[- ]?)?(?:sol|terra|astra|luna|астра|сол|терра|луна|(?:deepseek|kimi|glm|mimo|ergo)(?:[ -](?:[vk]?\d+(?:\.\d+)*|pro|flash|lite|turbo|mini)){0,4})(?:\s+(?:xhigh|max|high|low|medium|макс))?[.!]?$/iu.test(q)
     const variant=rules.variants&&!!t.creative&&variantFollow.test(q)
     // An elliptical selection can retain a design brief, never repeat a past write.
     if(variant&&t.creative?.mixed){
@@ -360,7 +371,32 @@ function fit(c:Candidate,tier:number,task:Task){
   // Prefer a nearby level on the creative family to an unrelated exact level.
   const distance=creative?(size<0?3.5:(3-size)*3):size<0?0.5:Math.abs(size-target)+(size<target&&tier>1?1:0)
   const generation=family?Number(family[1])*100+Number(family[2]??0):0
-  return {fit:effort+distance, generation}
+  // Named profiles are cold-start task preferences, never capability grants.
+  // Pinned routes, user preferences and measured outcomes still outrank fit.
+  const profile=specialty(c,task,tier)
+  const release=/^deepseek-.*-flash-(\d{4})$/u.exec(c.alias)
+  const fit=profile===undefined?effort+distance:profile+effort
+  return {fit:fit-(release?Number(release[1])/1e6:0),generation}
+}
+function specialty(c:Candidate,t:Task,tier:number):number|undefined {
+  const id=c.alias.toLowerCase(),deep=/^deepseek(?:-|$)/.test(id),kimi=/^kimi(?:-|$)/.test(id)
+  const glm=/^glm(?:-|$)/.test(id),flash=/(?:^|-)(?:flash|lite|mini|turbo|quick)(?:-|$)/.test(id)
+  const ergo=/^ergo(?:-|$)/.test(id),pro=/(?:^|-)pro(?:-|$)/.test(id)
+  const mimo=/^mimo(?:-|$)/.test(id)
+  if(!deep&&!kimi&&!glm&&!ergo&&!mimo&&!flash&&!pro)return
+  if(t.creative)return (kimi&&pro?0.25:kimi||glm&&!flash?0.7:flash?3:1.5)
+  if(t.risk||t.implementation||t.kind==="code"&&tier===3)
+    return flash||ergo?2:0.35
+  if(t.kind==="vision")return kimi&&pro?-0.4:glm&&!flash?-0.2:0.3
+  if(t.kind==="research"||t.bytes>12000)
+    return kimi&&pro?-0.6:kimi?-0.35:pro?-0.1:flash||ergo?2:0.35
+  if(t.kind==="code"||t.tools)return glm&&!flash?-0.5:deep&&!flash?-0.2:flash||ergo?1.7:0.4
+  if(t.kind==="math")return deep?-0.6:glm&&!flash?-0.1:0.4
+  if(t.kind==="extract"||t.strict==="json")return glm&&flash?-0.65:deep&&flash?-0.5:flash?-0.25:0.45
+  if(tier>=2)return kimi&&pro?-0.3:flash||ergo?1.5:0.35
+  if(/^(?:переведи|translate|перефразируй|rephrase)(?:\s|:)/iu.test(t.goal))
+    return deep&&flash?-0.55:flash?-0.3:kimi?-0.15:0.3
+  return ergo?-0.5:flash?-0.3:mimo?-0.1:0.4
 }
 export function matchesRequest(t:Task,c:Candidate,ignoreEffort=false){
   return !t.choice||matchesChoice(t.choice,refKey(c.ref),c.alias,c.ref.variant,ignoreEffort)
@@ -493,10 +529,16 @@ export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[
   const first=source.independent?plan.ranked.find(w=>reviews.some(x=>canReview(w.candidate,x.candidate,source,p))):plan.ranked[0]
   return {task,first,plan,concept}
 }
+// Prefer another family to a dated revision of the same upstream model.
+export function reviewFamily(alias:string){
+  return /^(deepseek|kimi|glm|mimo|ergo)(?:-|$)/.exec(alias)?.[1]??alias
+}
 export function critics(catalog:Candidate[],source:Task,p:Policy,obs:Observation[],worker:Candidate,extra:number,left:number){
   const technical=reviewTask(source,extra),art=reviewTask(source,extra,true)
   const pool=catalog.filter(c=>canReview(worker,c,source,p))
+  const same=(c:Candidate)=>Number(reviewFamily(c.alias)===reviewFamily(worker.alias))
   const tech=select(pool,technical,p,obs).ranked
+  tech.sort((a,b)=>b.evidence-a.evidence||a.preference-b.preference||same(a.candidate)-same(b.candidate))
   const critic=source.creative?.mixed&&left>=2?select(pool.filter(c=>c.ref.providerID===worker.ref.providerID),art,p,obs).ranked[0]?.candidate:undefined
   const distinct=critic&&tech.find(x=>x.candidate.alias!==critic.alias)?.candidate
   return {technical,art,critic:distinct?critic:undefined,reviewer:left>0?distinct||tech[0]?.candidate:undefined}

@@ -1,4 +1,6 @@
-# Проверки Astra Auto 2.0.0-rc.9
+# Проверки Astra Auto 2.0.0-rc.10
+
+**RC.10 учитывает включённые модели OpenCode.** Проверьте `Astra: каталог vercel` и `Astra: модели`. [Допуск Token Pass для отдельного проекта, настройки и проверка маршрутов](docs/v2/Astra-RC10-Catalog.md).
 
 [AutoResearch RC.9](docs/v2/Astra-RC9-AutoResearch.md) описывает локальный поиск, подготовку независимых наборов и голосование A/B. Проверьте `node tools/astra-research.cjs` и `node --test tests/research.test.cjs`. Без дополнительных флагов сеть и модели им не нужны.
 

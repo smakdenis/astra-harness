@@ -33,7 +33,7 @@ function options(mode,seed,refs){
 function fingerprint(){
   const plugin='../package/project/.opencode/plugins/astra-auto/'
   const files=['astra-research.cjs','../tests/paired-bench.cjs','../tests/input-meter.cjs',
-    '../tests/review-challenge.cjs','../tests/operations.cjs',...['index','research','creative','core','deterministic'].map(f=>plugin+f+'.ts')]
+    '../tests/review-challenge.cjs','../tests/operations.cjs',...['index','catalog','research','creative','core','deterministic'].map(f=>plugin+f+'.ts')]
   return hash(files.map(f=>fs.readFileSync(path.resolve(__dirname,f),'utf8')))
 }
 async function plan(mode,seed,refs=defaults){

@@ -11,6 +11,10 @@ import {
 const api=Rpc.define({
   id:"team-quota",
   methods:{
+    availability:{
+      input:{type:"object",properties:{provider:{type:"string"}},required:["provider"],additionalProperties:false},
+      output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
+    },
     status:{
       input:{type:"object",properties:{},additionalProperties:false},
       output:{type:"object",properties:{report:{type:"string"},providers:{type:"string"}},required:["report","providers"],additionalProperties:false},
@@ -268,7 +272,20 @@ export default Plugin.define({
         return "\n\nOpenAI / ChatGPT · токены команды в этом проекте за последние 24 ч с начала учёта. Это локальные счётчики завершённых вызовов, не процент подписки.\n\n| Модель | Вход | Выход | Рассуждение | Без кэша | Кэш | За 5 ч без кэша |\n|---|---:|---:|---:|---:|---:|---:|\n"+lines.join("\n")+"\n| Всего | "+totals.join(" | ")+" |"
       }catch{return "\n\nЛокальные счётчики OpenAI недоступны."}
     }
+    function availability(provider:ProviderID,snapshot:Snapshot){
+      if(snapshot.status==="disconnected")return "disconnected"
+      if(snapshot.cooldownUntil&&snapshot.cooldownUntil>Date.now())return "cooldown"
+      if(snapshot.status==="reported"&&snapshot.percent!=null&&snapshot.percent<=12)return "reserve"
+      if(provider==="vercel"&&(snapshot.passActive!==true||snapshot.status!=="reported"||!(snapshot.remaining!>0)))return "unconfirmed"
+      if(provider==="xiaomi-token-plan-sgp"&&snapshot.status!=="reported")return "unconfirmed"
+      return "ready"
+    }
     await ctx.rpc.register(api,{
+      async availability(input){
+        const provider=object(input)?.provider
+        if(provider!=="vercel"&&provider!=="xiaomi-token-plan-sgp")return {status:"unknown"}
+        return {status:availability(provider,await get(provider))}
+      },
       async status() {
         const rows=await all()
         return {report:report(rows)+await usageReport(),providers:JSON.stringify(rows)}
@@ -280,10 +297,7 @@ export default Plugin.define({
       const provider=event.model.providerID
       const snapshot=await get(provider)
       rememberSession(event.sessionID,provider)
-      const low=snapshot.status==="reported"&&snapshot.percent!=null&&snapshot.percent<=12
-      if(snapshot.status==="disconnected"||snapshot.cooldownUntil&&snapshot.cooldownUntil>Date.now()||low||
-        provider==="vercel"&&(snapshot.passActive!==true||snapshot.status!=="reported"||!(snapshot.remaining!>0))||
-        provider==="xiaomi-token-plan-sgp"&&snapshot.status!=="reported")
+      if(availability(provider,snapshot)!=="ready")
         throw Error("TEAM_QUOTA: Astra Auto reserve, subscription or availability not confirmed.")
     })
     await ctx.session.hook("context",async event=>{

@@ -1,6 +1,6 @@
 // Local, explainable intent signals. They never add a provider or a permission.
 export type Creative = {domain:"ideas"|"story"|"space"|"visual"; effort:"high"|"xhigh"|"max"; reason:"ideation"|"design"|"direction"|"expressive"; mixed:boolean}
-export type Choice = {family?:string; generation?:string; route?:string; effort?:string; required:boolean}
+export type Choice = {alias?:string;family?:string; generation?:string; route?:string; effort?:string; required:boolean}
 export type Intent = {creative?:Creative; choice?:Choice; avoid?:Choice; implementation?:boolean}
 export const familyRe=/(?:^|-)gpt-(\d+)(?:\.(\d+))?-(terra|sol|luna|astra)(?:-|$)/i
 const names:Record<string,string>={"астра":"astra","сол":"sol","терра":"terra","луна":"luna"}
@@ -9,7 +9,7 @@ const levels:Record<string,string>={"макс":"max","хай":"high","иксха
 // Recognize an instruction at a clause boundary, never just a model name in prose.
 function choice(text:string):Choice|undefined {
   const matches=text.matchAll(/(?:^|[.!?;\n,]\s*|(?<!\s)\s+и\s+)(?:(?:пожалуйста[ ,]+)?(?:используй(?:те)?|выбери|задействуй|возьми|use|select|модель\s*:|model\s*:)\s+)?(только\s+|only\s+)?(?:(?:gpt[- ]?)?(\d+(?:\.\d+)?)?[- ]?(astra|sol|terra|luna|астра|сол|терра|луна)(?:[ #_-]+(xhigh|high|medium|low|none|max|макс|хай|иксхай))?|([a-z0-9._-]+\/[a-z0-9._/-]+(?:#[a-z0-9._-]+)?))(?=$|[\s:;,.!?])/giu)
-  let result:Choice|undefined
+  let result:Choice|undefined,last=-1
   for(const match of matches){
     const [sentence,only,generation,name,effort,rawRoute]=match
     const route=rawRoute?.replace(/\.$/,"")
@@ -18,12 +18,24 @@ function choice(text:string):Choice|undefined {
     // Ordinary filesystem paths after “use” are not model requests.
     if(route&&!/модель|model/iu.test(sentence)&&!route.includes("#"))continue
     const family=name?.toLowerCase(),level=effort?.toLowerCase()
+    last=match.index??0
     result={family:names[family]??family,generation,effort:levels[level]??level,route,required:!!only}
+  }
+  // Keep the user's model name separate from the provider. The resolved route
+  // must still exist in the enabled catalog. Full provider/model IDs work too.
+  for(const match of text.matchAll(/(?:^|[.!?;\n,]\s*|(?<!\s)\s+и\s+)(?:пожалуйста[ ,]+)?(?:используй(?:те)?|выбери|задействуй|возьми|use|select|модель\s*:|model\s*:)\s+(только\s+|only\s+)?((?:deepseek|kimi|glm|mimo|ergo)(?:[ -](?:[vk]?\d+(?:\.\d+)*|pro|flash|lite|turbo|mini)){0,4})(?:[ #_-]+(xhigh|high|medium|low|none|max))?(?=$|[\s:;,!?]|\.(?!\d))/giu)){
+    if((match.index??0)<last)continue
+    result={alias:match[2].toLowerCase().replace(/ +/g,"-"),effort:match[3]?.toLowerCase(),required:!!match[1]}
   }
   return result
 }
 export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string,ignoreEffort=false){
   if(pin.route)return pin.route===key||(!pin.route.includes("#")||ignoreEffort)&&pin.route.split("#")[0]===key.split("#")[0]
+  if(pin.alias){
+    const same=alias===pin.alias||!pin.alias.includes("-")&&alias.startsWith(pin.alias+"-")||
+      /^deepseek-\d{4}$/u.test(pin.alias)&&alias.startsWith("deepseek-")&&alias.endsWith(pin.alias.slice(-5))
+    return same&&(ignoreEffort||!pin.effort||pin.effort===variant?.toLowerCase())
+  }
   const family=familyRe.exec(alias)
   return !!family&&family[3]===pin.family&&(!pin.generation||pin.generation===[family[1],family[2]].filter(Boolean).join("."))&&
     (ignoreEffort||!pin.effort||pin.effort===variant?.toLowerCase())

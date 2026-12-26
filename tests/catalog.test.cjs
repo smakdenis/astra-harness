@@ -1,0 +1,131 @@
+const test=require('node:test'),assert=require('node:assert/strict')
+const {inspect,passModels,passRequest}=require('../package/project/.opencode/plugins/astra-auto/catalog.ts')
+const {policy,preview,analyse,select,VERSION}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+const off='deepseek/deepseek-v4.1-flash',best=off+'-1214'
+const model=(id,providerID='vercel',extra={})=>({id,providerID,enabled:id!==off,capabilities:{input:['text'],output:['text'],tools:true},
+  limit:{context:64000,output:8192},variants:['low','medium','high','xhigh','max'].map(id=>({id})),...extra})
+const v=[...passModels].map(id=>model(id)),gpt=['gpt-6.1-terra','gpt-6.2-sol','gpt-6.3-astra'].map(id=>model(id,'openai'))
+const base=policy({discover:true,plans:['vercel']})
+const source=(models,extra={})=>({models,providers:[...new Set(models.map(m=>m.providerID))].map(id=>({id})),
+  connection:async p=>({type:'credential',method:p.id==='openai'?'oauth':'key'}),quota:async()=>'ready',cooldown:new Map(),...extra})
+const read=(...texts)=>analyse(texts.map(text=>({text})))
+const plan=(pool,text,p=base)=>preview(pool,read(text),p)
+const first=(pool,text,p=base)=>plan(pool,text,p).stages[0]?.route
+test('seven enabled Vercel models, mixed catalog, creative and independent review',async()=>{
+  const {pool,rows}=await inspect(source([...gpt,...v]),base)
+  assert.equal(rows.filter(m=>m.provider==='vercel'&&m.status==='eligible').length,7)
+  assert.equal(rows.find(m=>m.model===off).status,'model-disabled')
+  const expected=[
+    ['Привет','amazon/ergo-1.0#low'],['Переведи: house',best+'#low'],
+    ['Рассчитай сумму',best+'#medium'],['Извлеки данные. Только JSON','zai/glm-5.3-flash#low'],
+    ['Исправь баг в файле','zai/glm-5.3#high'],['Полный аудит проекта','moonshotai/kimi-k3.1-pro#xhigh']
+  ]
+  for(const [text,route] of expected){
+    assert.equal(first(pool,text),'vercel/'+route)
+    assert.equal(first([...pool].reverse(),text),'vercel/'+route)
+  }
+  assert.equal(first(pool,'Придумай необычный фасад'),'openai/gpt-6.3-astra#max')
+  assert.equal(first(pool,'Создай дизайн сайта и реализуй его'),'openai/gpt-6.3-astra#max')
+  const review=plan(pool,'Переведи: house. Нужна независимая проверка.').stages
+  assert.equal(review.length,2)
+  assert(review[1].route.startsWith('vercel/')&&!review[1].route.includes('deepseek'))
+  assert.equal(first(pool,'Вычисли: 321 × 123'),'local')
+})
+test('all 256 switch combinations apply to every stage, including strict model pins',async()=>{
+  for(let mask=0;mask<256;mask++){
+    const models=v.map((m,i)=>({...m,enabled:!!(mask&1<<i)}))
+    const {pool}=await inspect(source(models),base)
+    const allowed=new Set(models.filter(m=>m.enabled).map(m=>'vercel/'+m.id))
+    assert.equal(new Set(pool.map(c=>c.ref.id)).size,allowed.size)
+    for(const text of ['Переведи: hello','Придумай необычную входную группу','Создай дизайн сайта и реализуй его','Исправь баг в файле','Проведи аудит. Используй только Kimi K3.1 Pro']){
+      const result=plan(pool,text)
+      for(const row of result.stages)assert(allowed.has(row.route.split('#')[0]),row.route)
+      if(!mask)assert(result.blocked)
+    }
+  }
+})
+test('absent/unhealthy/unauthorized plan never spends, shadows none of the permitted routes',async()=>{
+  let checked=0
+  const alt=source([...v,...gpt],{quota:async()=>{checked++;return 'ready'}})
+  const restricted=await inspect(alt,policy({discover:true}),true)
+  assert.equal(checked,0)
+  assert(restricted.rows.some(x=>x.status==='plan-not-allowed'))
+  for(const extra of [{connection:async x=>x.id==='vercel'?undefined:{type:'credential',method:'oauth'}},
+    {quota:async()=>{throw Error('offline')}},{quota:async()=>'reserve'},{quota:async()=>'unconfirmed'},
+    {providers:[{id:'vercel',activation:'disabled'},{id:'openai'}]},{cooldown:new Map([['vercel',Date.now()+60000]])}]){
+    const {pool}=await inspect({...alt,...extra},base)
+    assert.equal(first(pool,'Переведи: hello'),'openai/gpt-6.1-terra#low')
+    assert(!pool.some(c=>c.ref.providerID==='vercel'))
+  }
+  assert.equal((await inspect(source([model('outside/list')]),base)).pool.length,0)
+  assert.equal((await inspect(source(v,{connection:async()=>({type:'credential',status:{status:'needs_auth'}})}),base)).pool.length,0)
+})
+test('exact opt-in for unknown providers, environment auth, disabled overrides and model cooldown',async()=>{
+  const unknown=source([model('new/model','future'),model('new/other','future')],{connection:async()=>({type:'env'})})
+  const opts=policy({allowModels:['future/new/model']})
+  const filtered=await inspect(unknown,opts)
+  assert(filtered.pool.length>0&&filtered.pool.every(c=>c.ref.id==='new/model'))
+  assert.equal((await inspect(unknown,base)).pool.length,0)
+  assert.equal((await inspect(unknown,policy({connected:true}))).pool.length,10)
+  assert.equal((await inspect(unknown,{...opts,disabledModels:opts.allowModels})).pool.length,0)
+  const now=Date.now()
+  unknown.cooldown.set('future/new/model#low',now+30000)
+  assert.equal((await inspect(unknown,opts)).pool.length,4)
+  unknown.cooldown.set('future/new/model',now+30000)
+  assert.equal((await inspect(unknown,opts)).pool.length,0)
+  assert.throws(()=>policy({plans:['arbitrary']}))
+  assert.throws(()=>policy({allowModels:['vercel/*']}))
+  assert.throws(()=>policy({disabledModels:['missing-slash']}))
+})
+test('hard constraints, typed model names and measured failures override profile assumptions',async()=>{
+  const {pool}=await inspect(source([...gpt,...v]),base)
+  assert.equal(first(pool,'Придумай сайт. Используй Kimi K3.1 Pro High'),'vercel/moonshotai/kimi-k3.1-pro#high')
+  assert.equal(first(pool,'Используй только DeepSeek 1214'),'vercel/'+best+'#low')
+  assert.equal(first(pool,'Используй только DeepSeek V4.1 Flash'),undefined)
+  assert.equal(first(pool,'Используй только GLM 5.3 Flash'),'vercel/zai/glm-5.3-flash#low')
+  assert.equal(first(pool,'Придумай лобби. Используй только Kimi K3'),'vercel/moonshotai/kimi-k3#xhigh')
+  assert(!read('Переведи: Используй только GLM 5.3').choice)
+  assert(!read('Сравни Kimi K3 и GLM 5.3').choice)
+  assert(!read('Поясни «Используй Kimi K3»').choice)
+  assert.equal(first(pool,'Привет. Только локально'),undefined)
+  assert.equal(first(pool,'Переведи: hello',{...base,prefer:['openai']}),'openai/gpt-6.1-terra#low')
+  const observations=Array.from({length:10},(_,i)=>({task:String(i),tier:0,version:VERSION,ref:'vercel/'+best+'#low',kind:'text',ok:false}))
+  assert.notEqual(select(pool,read('Переведи: hello'),base,observations).ranked[0].key,'vercel/'+best+'#low')
+})
+test('Token Pass HTTP envelope forbids mismatched models, other hosts, redirects and alternate routing',async()=>{
+  const url='https://ai-gateway.vercel.sh/v1/messages'
+  const make=(model=best,endpoint=url)=>new Request(endpoint,{method:'POST',body:JSON.stringify({model,fast:true,models:['fallback'],service_tier:'priority',
+    providerOptions:{gateway:{only:['other'],order:['other'],models:['other'],fast:true},other:{keep:true}}})})
+  const locked=await passRequest(await passRequest(make(),best),best)
+  assert.equal(locked.redirect,'error')
+  assert.deepEqual(await locked.json(),{model:best,providerOptions:{gateway:{only:['token-pass']},other:{keep:true}}})
+  await assert.rejects(passRequest(make(off),best))
+  await assert.rejects(passRequest(make('unknown'),'unknown'))
+  await assert.rejects(passRequest(make(best,'https://example.test/v1/messages'),best))
+  await assert.rejects(passRequest(make(best,'https://ai-gateway.vercel.sh/v1/other'),best))
+})
+test('plan helper is project-scoped, dry by default, idempotent and preserves the existing policy',t=>{
+  const {enable}=require('../tools/enable-plan.cjs')
+  const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'plan-test-')))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const project=path.join(root,'project')
+  fs.mkdirSync(project)
+  const input={configDir:root,project,plan:'vercel'}
+  const file=path.join(root,'astra-auto-policy.json')
+  assert(!enable(input).applied&&!fs.existsSync(file))
+  const existing={providers:['home'],discover:true,connected:false,disabledModels:['vercel/'+off],maxRequests:3,untouched:true}
+  fs.writeFileSync(file,JSON.stringify(existing))
+  const result=enable({...input,apply:true})
+  const raw=JSON.parse(fs.readFileSync(file))
+  assert.deepEqual(JSON.parse(fs.readFileSync(result.backup)),existing)
+  assert.deepEqual(raw,{...existing,planProjects:{vercel:[project]}})
+  assert.equal(policy(raw).plans,undefined)
+  assert.equal(policy(raw,root).plans,undefined)
+  assert.deepEqual(policy(raw,project).plans,['vercel'])
+  assert(enable({...input,apply:true}).alreadyAllowed)
+  assert.throws(()=>enable({...input,apply:true,plan:'paid'}))
+  fs.unlinkSync(file)
+  assert(enable({...input,apply:true}).applied)
+  assert.equal(policy(JSON.parse(fs.readFileSync(file)),project).maxRequests,24)
+})

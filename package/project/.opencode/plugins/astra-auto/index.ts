@@ -1,11 +1,13 @@
 import { Plugin } from "@opencode/plugin"
+import { Rpc } from "@opencode/plugin/rpc"
+import {inspect,passRequest} from "./catalog"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import {createHash} from "node:crypto"
 import {constants} from "node:fs"
 import {readFile,lstat,realpath,open} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
-import {analyse,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,inventory,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {analyse,reviewFamily,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
@@ -51,6 +53,13 @@ function reviewFailure(answer:string){
   catch{}
   return "некорректный формат вердикта рецензента"
 }
+const catalogCommand=/^(?:astra|астра)\s*:\s*(модели|models|каталог|catalog)(?:\s+([\w.-]+))?$/iu
+const quotaAPI=Rpc.define({id:"team-quota",methods:{
+    availability:{
+      input:{type:"object",properties:{provider:{type:"string"}},required:["provider"],additionalProperties:false},
+      output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
+    },
+},events:{}})
 const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats)$/iu
 const previewCommand=/^(?:astra|астра)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
@@ -108,36 +117,25 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   const globalFile=join(process.env.XDG_CONFIG_HOME??join(homedir(),".config"),"opencode","astra-auto-policy.json")
   async function loadPolicy():Promise<Policy>{
     for(const f of [globalFile]){
-      try{return policy(JSON.parse(await readFile(f,"utf8")))}
+      try{return policy(JSON.parse(await readFile(f,"utf8")),await realpath(ctx.location.directory))}
       catch(e:any){if(e?.code!=="ENOENT")throw Error("Некорректная политика Astra Auto. Проверь "+f)}
     }
     return defaultPolicy
   }
   const cooldown=new Map<string,number>()
-  async function candidates(p:Policy){
-    const snapshot=await ctx.model.list({types:["chat"]})
-    const providers=(await ctx.provider.list()).data
-    const enabled=new Set(p.providers),blockedIDs=new Set<string>()
-    let subscription=false
-    await Promise.all(providers.map(async provider=>{
-      const id=provider.id
-      if(id===ROUTER)return
-      const now=Date.now()
-      if(provider.activation==="disabled"||(cooldown.get(id)??0)>now){blockedIDs.add(id);return}
-      if(!(p.discover&&id==="openai")&&!p.connected&&!enabled.has(id)&&!p.localProviders.includes(id))return
-      const link=await ctx.integration.connection.active(provider.integrationID??id).catch(()=>undefined)
-      if(link?.status?.status==="needs_auth"){blockedIDs.add(id);return}
-      if(p.connected&&link&&(link.type==="credential"||link.type==="env"))enabled.add(id)
-      if(p.discover&&id==="openai"&&(provider.integrationID??id)==="openai"&&link?.type==="credential"&&link.method==="oauth"&&!enabled.has(id)){
-        enabled.add(id);subscription=true
+  async function discover(p:Policy,full=false){
+    const [models,providers]=await Promise.all([ctx.model.list({types:["chat"]}),ctx.provider.list()])
+    const isolated=!!process.env.ASTRA_BENCH_TRACE&&process.env.ASTRA_PAIR_CHATGPT_ONLY==="1"
+    return inspect({models:isolated?models.data.filter(m=>m.providerID==="openai"):models.data,providers:providers.data,cooldown,
+      connection:async provider=>ctx.integration.connection.active((provider.integrationID??provider.id) as any),
+      quota:async provider=>{
+        const row=await ctx.rpc(quotaAPI).availability({provider},{signal:AbortSignal.timeout(7500)})
+        return row&&typeof row==="object"&&"status" in row&&typeof row.status==="string"&&
+          ["ready","unconfirmed","cooldown","disconnected","reserve"].includes(row.status)?row.status:"unavailable"
       }
-    }))
-    const models=snapshot.data.filter(m=>providers.some(x=>x.id===m.providerID)&&!blockedIDs.has(m.providerID)&&
-      !(subscription&&m.providerID==="openai"&&/-(?:fast|ultrafast|flex|healthcare|pro|persistent|cyber)(?:-|$)/i.test(m.id)))
-    return inventory(models,{...p,providers:[...enabled]})
-      .filter(c=>(cooldown.get(c.ref.providerID+"/"+c.ref.id)??0)<=Date.now()&&(cooldown.get(refKey(c.ref))??0)<=Date.now())
-      .map(c=>({...c,subscription:subscription&&c.ref.providerID==="openai"&&!c.local}))
+    },p,full)
   }
+  async function candidates(p:Policy){return (await discover(p)).pool}
   function snapshot(r:Run){
     return {stage:r.stage,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
       review:r.reviewID??null,shellCount:r.shellCount??0,workerAlias:r.workerAlias??null,ready:r.ready===true,needsActions:r.task.tools,local:r.task.local,risk:r.task.risk,mutations:r.mutations,requests:r.requests,budget:r.limits.requests,workerBudget:r.limits.worker,
@@ -294,10 +292,20 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       cooldown.set(e.model.providerID,Date.now()+1000*Math.min(3600,seconds>0?seconds:60))
     }else if(status>=400)cooldown.set(e.model.providerID+"/"+e.model.id,Date.now()+30000)
   })
-  await ctx.session.hook("model.request",e=>{
+  await ctx.session.hook("model.request",async e=>{
     const r=workers.get(e.sessionID)
     if(!r){if(e.agent===WORKER)throw Error("Astra Auto: orphaned internal worker");return}
     if(r.cancelled||refKey(e.model)!==refKey(r.candidate.ref))throw Error("Astra Auto: route cancelled or changed.")
+    // A worker may take additional model turns after tools. Recheck live switches
+    // and policy at that boundary, without granting permissions to a different route.
+    if(r.attempts.at(-1)?.requests){
+      const live=await candidates(await loadPolicy())
+      if(!live.some(c=>refKey(c.ref)===refKey(e.model)&&c.alias===r.candidate.alias&&
+         c.local===r.candidate.local&&c.subscription===r.candidate.subscription)){
+        r.issue="маршрут отключён во время выполнения"
+        throw Error(r.issue)
+      }
+    }
   })
   async function runChild(parent:any,r:Run,prompt:string,files:any[],review=false):Promise<Result>{
     r.stage=review?"review":"execution"
@@ -307,7 +315,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const record:Attempt={stage:r.phase??r.stage,role:review?"review":"worker",requested:refKey(r.candidate.ref),actual:null,requests:0,tokens:null,cost:null}
     r.attempts.push(record)
     // Fresh runtime inventory immediately before each admission.
-    const refreshed=select(await candidates(r.policy),r.task,r.policy).ranked.find(x=>x.key===record.requested)?.candidate
+    const refreshed=select(await candidates(await loadPolicy()),r.task,r.policy).ranked.find(x=>x.key===record.requested)?.candidate
     if(!refreshed||refreshed.local!==r.candidate.local||refreshed.alias!==r.candidate.alias||
       refreshed.subscription!==r.candidate.subscription){r.issue="выбранная модель недоступна";throw Error(r.issue)}
     r.candidate=refreshed
@@ -469,7 +477,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(task.bytes>240000||files.some(f=>!f.uri))return errorText("Сохранённый контекст проверки недоступен или слишком велик.")
     if(c.avoid)task.avoid=JSON.parse(c.avoid)
     const plan=select(await candidates(p),task,p).ranked
-    const reviewer=plan.find(x=>x.candidate.ref.providerID===worker.model!.providerID&&x.candidate.alias!==c.workerAlias)?.candidate
+    const other=plan.filter(x=>x.candidate.ref.providerID===worker.model!.providerID&&x.candidate.alias!==c.workerAlias)
+    const reviewer=(other.find(x=>reviewFamily(x.candidate.alias)!==reviewFamily(c.workerAlias))??other[0])?.candidate
     if(!reviewer)return errorText("Нет доступной независимой модели на исходном подключении. Результат сохранён.")
     if(signal.aborted||await ctx.storage.get(key))return errorText("Повтор этого хода проверки остановлен.")
     const limits=resources(task,{...p,maxRequests:1})
@@ -506,7 +515,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A previous dry run is never a user task, including on "continue".
     let skipProbe=false,hadProbe=false
     history=history.filter(m=>{
-      if(m.type==="user")skipProbe=m.id!==user.id&&(previewCommand.test((m.text??"").trim())||labCommand.test((m.text??"").trim()))
+      if(m.type==="user")skipProbe=m.id!==user.id&&(previewCommand.test((m.text??"").trim())||labCommand.test((m.text??"").trim())||catalogCommand.test((m.text??"").trim()))
       hadProbe ||= skipProbe
       return !skipProbe
     })
@@ -565,12 +574,26 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
       if(inspectOnly||reviewOnly)return "В этом чате нет сохранённой точки RC.7. Для старого хода используй astra-diagnose.cjs."
     }
-    if(!turns.at(-1)?.files?.length&&/^(?:astra|астра)\s*:\s*(?:модели|models)$/iu.test(task.last)){
-      const catalog=await candidates(p)
-      const examples=["Переведи: hello","Рассчитай сумму","Исправь баг в файле","Полный аудит проекта","Придумай слоган","Придумай интерьер отеля","Придумай необычный фасад"]
-      const samples=examples.map(text=>({task:text,route:select(catalog,analyse([{text}]),p).ranked[0]?.key??null}))
+    const list=catalogCommand.exec(task.last)
+    if(list){
+      if(turns.at(-1)?.files?.length)return "Команда каталога не принимает вложения."
+      const filter=list[2],details=/^(?:каталог|catalog)$/iu.test(list[1])||!!filter
+      const {pool,rows}=await discover(p,true)
+      const catalog=pool.filter(c=>!filter||c.ref.providerID===filter)
+      const visible=rows.filter(m=>!filter||m.provider===filter)
+      const groups=new Map<string,{id:string;enabled:number;eligible:number;excluded:Record<string,number>}>()
+      for(const row of visible){
+        const group=groups.get(row.provider)??{id:row.provider,enabled:0,eligible:0,excluded:{} as Record<string,number>}
+        if(row.enabled)group.enabled++
+        if(row.status==="eligible")group.eligible++
+        else group.excluded[row.status]=(group.excluded[row.status]??0)+1
+        groups.set(row.provider,group)
+      }
+      const examples=["Привет","Переведи: hello","Рассчитай сумму","Извлеки данные. Только JSON","Исправь баг в файле","Полный аудит проекта","Придумай необычный фасад"]
+      const samples=examples.map(text=>({task:text,route:preview(catalog,analyse([{text}]),p).stages[0]?.route??null}))
       ledger.accepted=true
-      return JSON.stringify({version:VERSION,mode:"catalog-only",maxRequests:p.maxRequests,examples:samples,
+      return JSON.stringify({version:VERSION,mode:"catalog-only",requests:0,maxRequests:p.maxRequests,examples:samples,
+        ...(filter?{filter}:{}),providers:[...groups.values()],...(details?{models:visible}:{}),
         eligible:[...new Set(catalog.map(c=>refKey(c.ref)))].sort()},null,2)
     }
     if(task.stopped)return "Astra Auto остановлена. Новые действия не выполнялись; проверь уже сделанные изменения."
@@ -822,7 +845,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   await ctx.session.hook("http.request",async e=>{
     const worker=workers.get(e.sessionID)
     if(worker){
-      try{admit(e,e.request.url,true);await checkpoint(worker)}
+      try{
+        if(e.model.providerID==="vercel")e.request=await passRequest(e.request,e.model.id)
+        admit(e,e.request.url,true);await checkpoint(worker)
+      }
       catch{e.response=blocked("Astra Auto: "+(worker.issue??"локальная блокировка"));return}
       if(worker.candidate.local||worker.candidate.subscription)e.request=new Request(e.request,{redirect:"error"})
       return

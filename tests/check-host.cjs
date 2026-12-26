@@ -27,6 +27,7 @@ try{
  run(process.execPath,[path.join(home,'node_modules/typescript/bin/tsc'),'--noEmit','--allowImportingTsExtensions','--target','es2023','--module','esnext','--moduleResolution','bundler','--skipLibCheck','--strict',...files],{cwd:home})
  run(process.execPath,[path.join(root,'tests/auto-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/rc7-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
+ run(process.execPath,[path.join(root,'tests/rc10-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/auto-ws.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,['--test',path.join(root,'tests/paired-bench.test.cjs')],{env:{...process.env,OPENCODE_BIN:bin,ASTRA_TEST_METER:process.env.ASTRA_TEST_METER||home}})
 }finally{fs.rmSync(work,{force:true,recursive:true});if(!external)fs.rmSync(home,{force:true,recursive:true})}

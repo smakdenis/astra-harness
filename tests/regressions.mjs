@@ -92,5 +92,5 @@ const {migrateTeamConfig,parseConfig}=Function('module','require',merge+'\nretur
 const current={agents:{'team-lead':{model:'custom/lead'},'team-dev':{model:'custom/dev'}}}
 const next=parseConfig(migrateTeamConfig(JSON.stringify(current),template).text).value
 record('R14-upgrade-overwrite',next.agents['team-dev'].model,'custom/dev')
-console.log(JSON.stringify({version:'2.0.0-rc.9',mode:'offline regression fixtures',passed:results.length,results},null,2))
+console.log(JSON.stringify({version:'2.0.0-rc.10',mode:'offline regression fixtures',passed:results.length,results},null,2))
 console.log('PASS R01–R14 regression fixtures, not a live quality measurement.')
