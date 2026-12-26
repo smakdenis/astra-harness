@@ -125,6 +125,7 @@ async function main(){
     await fs.writeFile(policyFile,JSON.stringify({providers:[],localProviders:[]}))
     const prior=calls.length
     assert.equal(read(await run('Вычисли: 321 × 123')),'39483')
+    assert.equal(read(await run('Посчитай (90 + 10) × 3 - 25. Только число.')),'275')
     assert.equal(read(await run('Отсортируй: 2, -15, 5, 2')),'-15, 2, 2, 5')
     const none=await run('Переведи: house')
     assert.match(none.filter(x=>x.type==='text').map(x=>x.part.text).join(''),/Нет разрешённой совместимой модели/)

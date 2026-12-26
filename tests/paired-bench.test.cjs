@@ -2,7 +2,7 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'),path = require('node:path'),os = require('node:os')
-const {benchmark,measure,summarize} = require('./paired-bench.cjs')
+const {benchmark,measure,summarize,chatgptGate} = require('./paired-bench.cjs')
 const fixed='mock/sol#high', sessionID='case-id'
 const zero={input:0,output:0,reasoning:0,cache:{read:0,write:0}}
 const tokens={input:13,output:5,reasoning:2,cache:{read:9,write:1}}
@@ -45,8 +45,64 @@ test('fixed model and variant must agree on wire, assistant and requested route'
   assert.equal(metrics.uncached,20)
   assert.equal(metrics.all,30)
   assert.equal(metrics.cost,null)
+  assert.deepEqual(metrics.tokens,{input:13,output:5,reasoning:2,cacheRead:9,cacheWrite:1})
+  assert.deepEqual(metrics.attempts[0].tokens,metrics.tokens)
   for(const wire of [[],[{request:fixed}],[{request:fixed},{sessionID,actual:'mock/sol#low'}],
     [{request:'mock/sol'},sample.wire[1]],[...sample.wire,{request:fixed}]])assert.throws(()=>measure({...sample,wire}))
+})
+
+test('ChatGPT-only fixed routes use a stable suite hash across baselines',async()=>{
+  const opts={chatgptOnly:true,seed:421,limit:8,maxRequests:3}
+  const a=await benchmark({...opts,fixed:'openai/gpt-6.3-astra#high'})
+  const b=await benchmark({...opts,fixed:'openai/gpt-6.1-terra#medium'})
+  assert.equal(a.suiteHash,b.suiteHash)
+  assert.equal(a.chatgptOnly,true)
+  assert.equal(a.requestCeiling,40)
+  for(const fixed of ['other/gpt-6.1-terra#medium','openai/gpt-6.2-sol-fast#low','openai/gpt-6.3-astra#persistent','openai/gpt-6.1-terra-pro']){
+    await assert.rejects(benchmark({...opts,fixed}),/chatgpt-only/)
+  }
+})
+
+test('ChatGPT-only gates both transports before sending and denies fallback after violation',async()=>{
+  const model={providerID:'openai',id:'gpt-6.2-sol',variant:'high'}
+  const ref=m=>m.providerID+'/'+m.id+'#'+m.variant
+  const core={sessionID:'unit',kind:'primary',model}
+  const request=(payload={},url='https://api.openai.com/v1/responses')=>({...core,request:new Request(url,{
+    method:'POST',body:JSON.stringify({model:model.id,...payload})
+  })})
+  const socket={...core,url:'wss://chatgpt.com/backend-api/codex/responses'}
+  const send={...core,frame:JSON.stringify({type:'response.create',model:model.id})}
+  const mock=(opts={})=>{
+    const records=[]
+    const ctx={provider:{list:async()=>({data:[{id:'openai',...opts.provider}]})},
+      integration:{connection:{active:async()=>({type:'credential',method:'oauth',...opts.link})}}}
+    return {...chatgptGate(ctx,x=>records.push(x),ref),records}
+  }
+  const ok=mock()
+  const post=request({service_tier:'default'})
+  await ok.wire(post)
+  assert.equal(post.request.redirect,'error')
+  await ok.handshake(socket)
+  await ok.wire(send)
+  assert.equal(ok.records.length,0)
+  for(const opts of [{link:{method:'key'}},{link:{type:'env'}},{link:{status:{status:'needs_auth'}}},
+    {provider:{activation:'disabled'}},{provider:{integrationID:'other'}}]){
+    const bad=mock(opts)
+    await assert.rejects(bad.wire(request()),/rejected/)
+    await assert.rejects(bad.handshake(socket),/rejected/)
+  }
+  for(const msg of [send,request({service_tier:'priority'}),request({fast:true}),request({model:'other'}),
+    request({},'https://example.test/'),{...request(),model:{...model,providerID:'other'}},
+    {...request(),model:{...model,id:'gpt-6.2-sol-ultrafast'}}]){
+    const bad=mock()
+    await assert.rejects(bad.wire(msg),/rejected/)
+    await assert.rejects(bad.wire(request()),/rejected/)
+    assert.deepEqual(bad.records,[{denied:true}])
+  }
+  const bad=mock()
+  await bad.handshake(socket)
+  await assert.rejects(bad.wire({...send,frame:JSON.stringify({...JSON.parse(send.frame),service_tier:'flex'})}),/rejected/)
+  assert.throws(()=>measure({...fixture([]),wire:bad.records}),/rejected/)
 })
 
 test('all retries and review count, zero subscription price stays unknown, deterministic result is free',()=>{
@@ -57,6 +113,18 @@ test('all retries and review count, zero subscription price stays unknown, deter
   assert.equal(measure(fixture(calls)).metrics.cost,null)
   const local=measure(fixture()).metrics
   assert.deepEqual([local.requests,local.uncached,local.all,local.cost],[0,0,0,0])
+  const arm=(ms,m)=>({ms,pass:true,turns:[m],requests:m.requests,uncached:m.uncached,all:m.all,cost:m.cost})
+  const s=summarize([{id:'case',fixed:arm(80,local),auto:arm(60,metrics)}])
+  assert.deepEqual(s.auto.routes,{'mock/small':1,[fixed]:1,'mock/other':1})
+  assert.deepEqual(s.auto.tokens,{input:39,output:15,reasoning:6,cacheRead:27,cacheWrite:3})
+  assert.deepEqual(s.autoMinusFixed.tokens,s.auto.tokens)
+  assert.equal(s.autoMinusFixed.totalMs,-20)
+  assert.equal(s.latencyReductionPct,25)
+  assert.equal(s.auto.workerRequests,2)
+  assert.equal(s.auto.reviewRequests,1)
+  assert.equal(s.fixed.reviewRequests,0)
+  assert.equal(s.auto.totalMs,60)
+  assert.throws(()=>summarize([{id:'bad',fixed:arm(20,local),auto:{...arm(10,metrics),uncached:1}}]),/category totals/)
 })
 
 test('incomplete or inconsistent telemetry must not produce a savings figure',()=>{
@@ -84,6 +152,8 @@ test('paired regressions, latencies and costs per pass include all failed tasks'
   assert.deepEqual([s.fixed.p50ms,s.fixed.p95ms,s.auto.p50ms,s.auto.p95ms],[10,30,20,40])
   assert.deepEqual([s.wins,s.losses,s.falseAccepted,s.qualityDelta],[1,1,1,0])
   assert.deepEqual(s.savingPctPerPass,{uncached:75,all:75,reportedUSD:null})
+  assert.equal(s.autoMinusFixed.tokens,null)
+  assert.equal(s.auto.routes,null)
   assert.equal(summarize([pairs[0]]).savingPctPerPass.all,null)
   assert.equal(s.pairedExactP,1)
   assert.equal(summarize(Array.from({length:6},(_,id)=>({...pairs[0],id}))).pairedExactP,2/64)
@@ -98,7 +168,7 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   fs.writeFileSync(script,`
     const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path')
     const env=process.env,args=[path.basename(process.argv[1]),...process.argv.slice(2)],fixed=env.ASTRA_PAIR_FIXED
-    const sessionID=fixed?'fixed-id':'auto-id',trace=env.ASTRA_BENCH_TRACE
+    const sessionID=fixed?'fixed-id-'+fixed:'auto-id',trace=env.ASTRA_BENCH_TRACE
     const log=o=>fs.appendFileSync(env.ASTRA_PAIR_LOG,JSON.stringify(o)+'\\n')
     assert.deepEqual(args.slice(0,4),['run','--standalone','--format','json'])
     assert.equal(args.includes('--session'),args.at(-1)==='synthetic-followup')
@@ -133,6 +203,12 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   assert.doesNotMatch(saved,/private-output|secret-oracle|synthetic-first|fixed-id|auto-id/)
   await assert.rejects(benchmark(opts),/EEXIST/)
   assert.equal(fs.readFileSync(out,'utf8'),saved)
+  const triple=await benchmark({...opts,out:path.join(dir,'triple.json'),secondFixed:'mock/ter#low',maxRequests:2,ceiling:8})
+  assert.equal(triple.totalGenerationRequests,4)
+  assert.equal(triple.requestCeiling,8)
+  assert.equal(triple.vsSecondFixed.fixed.routes['mock/ter#low'],2)
+  assert.deepEqual(triple.summary.auto,triple.vsSecondFixed.auto)
+  assert.deepEqual(triple.byKindVsSecondFixed.conversation,triple.vsSecondFixed)
   const interrupted=path.join(dir,'interrupted.json')
   await assert.rejects(benchmark({...opts,out:interrupted,bin:path.join(dir,'missing')}),/fixed turn 1/)
   const partial=JSON.parse(fs.readFileSync(interrupted,'utf8'))
@@ -189,9 +265,35 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
   assert.deepEqual(report.pairs.map(p=>p.auto.turns.map(t=>t.requests)),[[0],[1,1],[2]])
   assert.deepEqual(report.pairs.at(-1).auto.turns[0].attempts.map(t=>t.role),['worker','review'])
   assert.deepEqual([fixed.passed,auto.passed,fixed.all,auto.all,auto.reportedUSD],[3,3,84,84,null])
+  assert.deepEqual(auto.tokens,{input:80,output:4,reasoning:0,cacheRead:0,cacheWrite:0})
+  assert.deepEqual(auto.tokens,fixed.tokens)
+  assert.deepEqual(fixed.routes,{'fixture/sample#xhigh':4})
+  assert.equal(auto.reviewRequests,1)
   assert.equal(calls.length,fixed.requests+auto.requests)
   assert.ok(calls.every(c=>!c.tools&&c.maxTokens===1024))
   assert.equal(calls[0].reasoning,'xhigh')
   assert.equal(calls[1].reasoning,'low')
   assert.notEqual(calls.at(-1).model,calls.at(-2).model)
+  const start=calls.length
+  const triple=await benchmark({...opts,limit:1,secondFixed:'fixture/sibling#low',maxRequests:2,ceiling:4})
+  assert.equal(triple.totalGenerationRequests,2)
+  assert.equal(triple.summary.auto.requests,0)
+  assert.equal(triple.vsSecondFixed.fixed.passed,1)
+  assert.deepEqual(calls.slice(start).map(c=>c.model),['sample','sibling'])
+  assert.deepEqual(calls.slice(start).map(c=>c.reasoning),['xhigh','low'])
+})
+
+test('three arms share one Auto run, rotate order, enforce total before spawning',async()=>{
+  const {runOrder}=require('./paired-bench.cjs')
+  const orders=Array.from({length:6},(_,i)=>runOrder(i,true))
+  assert.equal(new Set(orders.map(o=>o.join(','))).size,6)
+  const opt={fixed:'openai/gpt-6.3-astra#high',secondFixed:'openai/gpt-6.1-terra#medium',chatgptOnly:true,limit:8,seed:421,maxRequests:2,ceiling:40}
+  const plan=await benchmark(opt)
+  assert.equal(plan.requestCeiling,40)
+  assert.equal(plan.turns,10)
+  assert.equal(plan.secondFixed,opt.secondFixed)
+  await assert.rejects(benchmark({...opt,maxRequests:3}),/ceiling/)
+  await assert.rejects(benchmark({...opt,ceiling:39,authorize:true,run:true,bin:'never-call-this'}),/ceiling/)
+  await assert.rejects(benchmark({...opt,secondFixed:opt.fixed}),/distinct/)
+  await assert.rejects(benchmark({...opt,secondFixed:'other/route'}),/chatgpt-only/)
 })
