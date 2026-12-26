@@ -1,0 +1,122 @@
+// Real OpenCode + shipped controller, isolated HOME, synthetic OpenAI Responses WS endpoint.
+// Run via check-host.cjs with OPENCODE_BIN set to the pinned host's absolute CLI path.
+const assert=require('node:assert/strict')
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),http=require('node:http')
+const {execFile}=require('node:child_process'),run=require('node:util').promisify(execFile)
+const bin=process.env.OPENCODE_BIN
+assert(bin && path.isAbsolute(bin),'Set OPENCODE_BIN to the absolute path of the OpenCode test host')
+const {WebSocketServer}=require(require.resolve('ws',{paths:[path.dirname(bin),__dirname]}))
+const source=path.resolve(__dirname,'../package/project')
+const provider='fixture-ws',model='gpt-6.2-sol'
+const variants=['low','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+
+function respond(socket,id,modelID,text){
+  let sequence=0
+  const send=(type,fields)=>socket.send(JSON.stringify({type,sequence_number:sequence++,...fields}))
+  const response={id:'resp_'+id,object:'response',model:modelID,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
+  const part={type:'output_text',annotations:[],text}
+  const item={type:'message',role:'assistant',id:'msg_'+id,status:'completed',content:[part]}
+  const index={output_index:0,item_id:item.id,content_index:0}
+  send('response.created',{response})
+  send('response.output_item.added',{output_index:0,item:{...item,content:[],status:'in_progress'}})
+  send('response.content_part.added',{...index,part:{...part,text:''}})
+  send('response.output_text.delta',{...index,delta:text})
+  send('response.output_text.done',{...index,text})
+  send('response.content_part.done',{...index,part})
+  send('response.output_item.done',{output_index:0,item})
+  const usage={input_tokens:100,output_tokens:4,total_tokens:104,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:3}}
+  send('response.completed',{response:{...response,output:[item],status:'completed',usage}})
+}
+
+async function main(){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-auto-ws-'))
+  const home=path.join(root,'home'),project=path.join(root,'project')
+  const env={PATH:process.env.PATH,HOME:home,USERPROFILE:home,XDG_CONFIG_HOME:path.join(home,'config'),
+    XDG_CACHE_HOME:path.join(home,'cache'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),
+    APPDATA:path.join(home,'appdata'),LOCALAPPDATA:path.join(home,'localappdata'),OPENCODE_DISABLE_MODELS_FETCH:'1',
+    OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
+  for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
+  const calls=[],httpCalls=[]
+  let answer='4',creative=false
+  const server=http.createServer((req,res)=>{httpCalls.push(req.url);res.writeHead(400);res.end()})
+  const wss=new WebSocketServer({server})
+  wss.on('connection',(socket,request)=>socket.on('message',buffer=>{
+    const f=JSON.parse(buffer.toString())
+    calls.push({path:request.url,type:f.type,model:f.model,effort:f.reasoning?.effort,max:f.max_output_tokens,tools:f.tools?.length??0})
+    const isReview=creative&&JSON.stringify(f.input).includes('Независимая проверка.')
+    respond(socket,calls.length,f.model,isReview?'{"verdict":"pass","defects":[]}':answer)
+  }))
+  try{
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+    const configDir=path.join(env.XDG_CONFIG_HOME,'opencode'),plugin='.opencode/plugins/astra-auto'
+    await fs.mkdir(configDir,{recursive:true})
+    await fs.cp(path.join(source,plugin),path.join(project,plugin),{recursive:true})
+    const shipped=JSON.parse(await fs.readFile(path.join(source,'opencode.jsonc'),'utf8'))
+    const definition={name:'Sol fixture',limit:{context:64000,output:8192},capabilities:{tools:false,input:['text'],output:['text']},variants}
+    const mock={name:'WS loopback',package:'@opencode/ai/providers/openai/responses',models:{[model]:definition,'gpt-6.3-astra':{...definition,name:'Astra fixture'},'gpt-6.1-terra':{...definition,name:'Terra fixture'}},
+      settings:{baseURL:'http://127.0.0.1:'+server.address().port+'/v1',transport:'websocket',apiKey:'fixture-only'}}
+    const config={model:'astra-auto/auto',default_agent:'astra-auto',
+      agents:{'astra-auto':shipped.agents['astra-auto'],'astra-worker':shipped.agents['astra-worker']},
+      providers:{'astra-auto':shipped.providers['astra-auto'],[provider]:mock}}
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(config))
+    async function check(effort,{wrong=false,automatic=false}={}){
+      answer=automatic?'дом':wrong?'5':'4'
+      const policy={localExact:false,discover:false,localProviders:[provider],prefer:[provider+'/'+model+'#'+effort],maxRequests:1,maxOutput:1024}
+      const policyFile=path.join(configDir,'astra-auto-policy.json')
+      if(automatic)await fs.rm(policyFile,{force:true})
+      else await fs.writeFile(policyFile,JSON.stringify(policy))
+      const start=calls.length
+      env.ASTRA_BENCH_TRACE=path.join(home,'usage-'+start+'.jsonl')
+      await fs.writeFile(env.ASTRA_BENCH_TRACE,'',{mode:0o600,flag:'wx'})
+      const {stdout}=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',automatic?'Translate: house':'calculate 2+2'],
+        {cwd:project,env,timeout:60000,maxBuffer:2**20})
+      const events=stdout.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}})
+      const result=events.filter(x=>x.type==='text').map(x=>x.part.text).join('')
+      const frames=calls.slice(start)
+      assert.deepEqual(httpCalls,[],'unexpected HTTP fallback')
+      assert.equal(frames.length,1,JSON.stringify({result,frames}))
+      const [frame]=frames
+      assert.equal(frame.path,'/v1/responses')
+      assert.equal(frame.type,'response.create')
+      assert.equal(frame.model,automatic?'gpt-6.1-terra':model)
+      assert.equal(frame.effort,effort)
+      assert.equal(frame.tools,0)
+      assert(Number.isInteger(frame.max)&&frame.max>0&&frame.max<=(automatic?2048:policy.maxOutput),JSON.stringify(frame))
+      const trace=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))
+      assert.equal(trace.requests,frames.length)
+      assert.equal(trace.complete,true)
+      const charged=trace.attempts.filter(x=>x.requests>0)
+      assert.equal(charged.length,1)
+      assert.equal(charged[0].actual,provider+'/'+frame.model+'#'+frame.effort)
+      assert.equal(charged[0].tokens.input,100)
+      assert.equal(charged[0].tokens.output+charged[0].tokens.reasoning,4)
+      if(automatic)assert.match(result,/^дом/,result)
+      else if(wrong)assert.match(result,/НЕ ПРИНЯТО/,result)
+      else assert.equal(result,'4')
+    }
+    await check('low')
+    await check('xhigh')
+    await check('low',{wrong:true})
+    await check('low',{automatic:true})
+    creative=true;answer='Городской маяк'
+    const start=calls.length
+    env.ASTRA_BENCH_TRACE=path.join(home,'creative.jsonl')
+    await fs.writeFile(env.ASTRA_BENCH_TRACE,'',{mode:0o600,flag:'wx'})
+    const live=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',
+      'Сделай так, чтобы от этого здания невозможно было оторвать взгляд'],{cwd:project,env,timeout:60000})
+    const frames=calls.slice(start)
+    assert.match(live.stdout,/Astra Auto · выполнено/)
+    assert.deepEqual(frames.map(f=>[f.model,f.effort,f.tools]),[['gpt-6.3-astra','max',0],[model,'high',0]])
+    assert.deepEqual(httpCalls,[])
+    const trace=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))
+    assert(trace.complete&&trace.accepted&&trace.requests===2)
+    assert.deepEqual(trace.attempts.map(x=>x.actual),frames.map(f=>provider+'/'+f.model+'#'+f.effort))
+    console.log('RC8_WS_OK implicit architecture goal actually sent Astra max, independent Sol high, no classifier call')
+    console.log('REAL_WS_OK: shipped Astra Auto, auto-discovered Terra low and preferred Sol low/xhigh confirmed on wire; incorrect 5 rejected, maxRequests=1 enforced, zero HTTP fallback.')
+  }finally{
+    for(const client of wss.clients)client.terminate()
+    wss.close();server.close()
+    await fs.rm(root,{force:true,recursive:true})
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

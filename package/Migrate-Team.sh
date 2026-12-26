@@ -86,6 +86,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 files=(
+  .opencode/plugins/astra-auto/core.ts
+  .opencode/plugins/astra-auto/catalog.ts
+  .opencode/plugins/astra-auto/research.ts
+  .opencode/plugins/astra-auto/creative.ts
+  .opencode/plugins/astra-auto/xlsx.ts
+  .opencode/plugins/astra-auto/xlsx.py
+  .opencode/plugins/astra-auto/deterministic.ts
+  .opencode/plugins/astra-auto/index.ts
   .opencode/plugins/astra-images/index.ts
   .opencode/plugins/lead-context/index.ts
   .opencode/plugins/vercel-token-pass/index.ts
@@ -222,3 +230,4 @@ for ((i=0;i<count;i++)); do
 done
 printf 'TEAM_PROJECT=%s\nDOTS_DIRECTORY=%s\nUpdated files: %s\n' "$target" "$config_root/plugins/team-dots" "$count"
 echo 'Migration completed in the original project. When work is idle, reload/restart OpenCode Desktop.'
+echo 'To use Auto in a new chat, select astra-auto (astra-auto/auto). Set ASTRA_ENABLE_AUTO=1 during installation to switch the original team-lead project preset.'

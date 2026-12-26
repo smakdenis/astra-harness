@@ -1,0 +1,412 @@
+{
+  "host": "opencode v2.6.7",
+  "tasks": 8,
+  "turns": 9,
+  "policy": {
+    "providers": [],
+    "localProviders": [
+      "replay-local"
+    ],
+    "prefer": [],
+    "maxRequests": 4,
+    "maxOutput": 4096,
+    "crossProviderReview": false
+  },
+  "before": {
+    "version": "2.0.0-rc.2",
+    "passed": 7,
+    "requests": 17,
+    "reviews": 7,
+    "results": [
+      {
+        "id": "integer",
+        "ok": true,
+        "requests": 1,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": true
+              }
+            ],
+            "output": "3288"
+          }
+        ]
+      },
+      {
+        "id": "sort",
+        "ok": true,
+        "requests": 1,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": true
+              }
+            ],
+            "output": "-7, 0, 9, 42, 42"
+          }
+        ]
+      },
+      {
+        "id": "translation",
+        "ok": true,
+        "requests": 2,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": null,
+                "hasContext": true
+              }
+            ],
+            "output": "дом\n\nAstra Auto · проверено · replay-local/gpt-6.1-terra · рецензия replay-local/gpt-6.2-sol (не независимый эталон)"
+          }
+        ]
+      },
+      {
+        "id": "review",
+        "ok": true,
+        "requests": 2,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "xhigh",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": "xhigh",
+                "hasContext": true
+              }
+            ],
+            "output": "автобус\n\nAstra Auto · проверено · replay-local/gpt-6.1-terra#xhigh · рецензия replay-local/gpt-6.2-sol#xhigh (не независимый эталон)"
+          }
+        ]
+      },
+      {
+        "id": "json",
+        "ok": true,
+        "requests": 2,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": null,
+                "hasContext": true
+              }
+            ],
+            "output": "{\"city\":\"Москва\"}"
+          }
+        ]
+      },
+      {
+        "id": "follow-up",
+        "ok": false,
+        "requests": 4,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": null,
+                "hasContext": true
+              }
+            ],
+            "output": "Ландыш, встреча в 18:30.\n\nAstra Auto · проверено · replay-local/gpt-6.1-terra · рецензия replay-local/gpt-6.2-sol (не независимый эталон)"
+          },
+          {
+            "ok": false,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": null,
+                "hasContext": false
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": null,
+                "hasContext": false
+              }
+            ],
+            "output": "Уточните название клуба.\n\nAstra Auto · проверено · replay-local/gpt-6.1-terra · рецензия replay-local/gpt-6.2-sol (не независимый эталон)"
+          }
+        ]
+      },
+      {
+        "id": "no-reviewer",
+        "ok": true,
+        "requests": 1,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.2-sol",
+                "effort": "xhigh",
+                "hasContext": true
+              }
+            ],
+            "output": "поезд\n\nAstra Auto · предварительно, НЕ ПРИНЯТО · replay-local/gpt-6.2-sol#xhigh · Независимая проверка недоступна (модель или вложения)"
+          }
+        ]
+      },
+      {
+        "id": "veto",
+        "ok": true,
+        "requests": 4,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "xhigh",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": "xhigh",
+                "hasContext": true
+              },
+              {
+                "role": "worker",
+                "model": "gpt-6.2-sol",
+                "effort": "xhigh",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.1-terra",
+                "effort": "xhigh",
+                "hasContext": true
+              }
+            ],
+            "output": "небо\n\nAstra Auto · проверено · replay-local/gpt-6.2-sol#xhigh · рецензия replay-local/gpt-6.1-terra#xhigh (не независимый эталон)"
+          }
+        ]
+      }
+    ]
+  },
+  "after": {
+    "version": "2.0.0-rc.3",
+    "passed": 8,
+    "requests": 10,
+    "reviews": 3,
+    "results": [
+      {
+        "id": "integer",
+        "ok": true,
+        "requests": 0,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [],
+            "output": "3288"
+          }
+        ]
+      },
+      {
+        "id": "sort",
+        "ok": true,
+        "requests": 0,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [],
+            "output": "-7, 0, 9, 42, 42"
+          }
+        ]
+      },
+      {
+        "id": "translation",
+        "ok": true,
+        "requests": 1,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "low",
+                "hasContext": true
+              }
+            ],
+            "output": "дом\n\nAstra Auto · принято · replay-local/gpt-6.1-terra#low · проверены формат и завершение, факты не подтверждены"
+          }
+        ]
+      },
+      {
+        "id": "review",
+        "ok": true,
+        "requests": 2,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.2-sol",
+                "effort": "high",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.1-terra",
+                "effort": "high",
+                "hasContext": true
+              }
+            ],
+            "output": "автобус\n\nAstra Auto · принято · replay-local/gpt-6.2-sol#high · рецензия replay-local/gpt-6.1-terra#high (не независимый эталон)"
+          }
+        ]
+      },
+      {
+        "id": "json",
+        "ok": true,
+        "requests": 1,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "low",
+                "hasContext": true
+              }
+            ],
+            "output": "{\"city\":\"Москва\"}"
+          }
+        ]
+      },
+      {
+        "id": "follow-up",
+        "ok": true,
+        "requests": 2,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "low",
+                "hasContext": true
+              }
+            ],
+            "output": "Ландыш, встреча в 18:30.\n\nAstra Auto · принято · replay-local/gpt-6.1-terra#low · проверены формат и завершение, факты не подтверждены"
+          },
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "medium",
+                "hasContext": true
+              }
+            ],
+            "output": "Ландыш, встреча в 20:15.\n\nAstra Auto · принято · replay-local/gpt-6.1-terra#medium · проверены формат и завершение, факты не подтверждены"
+          }
+        ]
+      },
+      {
+        "id": "no-reviewer",
+        "ok": true,
+        "requests": 0,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [],
+            "output": "Astra Auto — НЕ ПРИНЯТО. Для независимой проверки нужны две разные совместимые модели и достаточный лимит. Рецензия вложений недоступна. Задача не запущена."
+          }
+        ]
+      },
+      {
+        "id": "veto",
+        "ok": true,
+        "requests": 4,
+        "turns": [
+          {
+            "ok": true,
+            "calls": [
+              {
+                "role": "worker",
+                "model": "gpt-6.2-sol",
+                "effort": "high",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.1-terra",
+                "effort": "high",
+                "hasContext": true
+              },
+              {
+                "role": "worker",
+                "model": "gpt-6.1-terra",
+                "effort": "high",
+                "hasContext": true
+              },
+              {
+                "role": "review",
+                "model": "gpt-6.2-sol",
+                "effort": "high",
+                "hasContext": true
+              }
+            ],
+            "output": "небо\n\nAstra Auto · принято · replay-local/gpt-6.1-terra#high · рецензия replay-local/gpt-6.2-sol#high (не независимый эталон)"
+          }
+        ]
+      }
+    ]
+  },
+  "fewerRequests": 7,
+  "reductionPercent": 41.2
+}

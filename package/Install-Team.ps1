@@ -105,12 +105,14 @@ try {
     }
     $configSource = Join-Path $payload 'opencode.jsonc'
     $teamConfig = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($configSource))
-    if ($teamConfig.default_agent -ne 'team-lead' -or
-        $teamConfig.model -ne 'openai/gpt-6.3-astra#high' -or
-        $teamConfig.agents.'team-lead'.model -ne $teamConfig.model -or
+    if ($teamConfig.default_agent -ne 'astra-auto' -or
+        $teamConfig.model -ne 'astra-auto/auto' -or
+        $teamConfig.agents.'team-lead'.model -ne 'openai/gpt-6.3-astra#high' -or
         $teamConfig.agents.'team-scout'.model -ne 'openai/gpt-6.1-terra#medium' -or
         $teamConfig.agents.'team-bulk'.model -ne 'vercel/deepseek/deepseek-v4.1-flash-1214' -or
-        @($teamConfig.agents.PSObject.Properties).Count -ne 17) {
+        $teamConfig.agents.'astra-auto'.model -ne $teamConfig.model -or
+        $null -eq $teamConfig.agents.'astra-worker' -or
+        @($teamConfig.agents.PSObject.Properties).Count -ne 19) {
         throw 'Unexpected configuration in the package.'
     }
 
@@ -206,8 +208,8 @@ try {
     Write-Host "TEAM_PROJECT=$target" -ForegroundColor Green
     Write-Host "DOTS_DIRECTORY=$(Join-Path $configRoot 'plugins/team-dots')"
     Write-Host ("Files updated: " + $changes.Count)
-    Write-Host 'Open TEAM_PROJECT in OpenCode Desktop 2.6.3 or verify compatibility.'
-    Write-Host 'Restart OpenCode Desktop, then start a new Team-lead / Astra High chat.'
+    Write-Host 'Open TEAM_PROJECT in OpenCode Desktop after checking compatibility with OpenCode 2.6.7.'
+    Write-Host 'Restart OpenCode Desktop and open a new chat in TEAM_PROJECT with astra-auto (astra-auto/auto).'
     Write-Host 'Use your own existing accounts or /connect. See AI-Team-Guide.md.'
     $result = 0
 } catch {

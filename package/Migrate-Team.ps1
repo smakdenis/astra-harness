@@ -13,6 +13,14 @@ $attempted=@()
 $backup=$null
 $staging=$null
 $files=@(
+    '.opencode/plugins/astra-auto/core.ts',
+    '.opencode/plugins/astra-auto/catalog.ts',
+    '.opencode/plugins/astra-auto/research.ts',
+    '.opencode/plugins/astra-auto/creative.ts',
+    '.opencode/plugins/astra-auto/xlsx.ts',
+    '.opencode/plugins/astra-auto/xlsx.py',
+    '.opencode/plugins/astra-auto/deterministic.ts',
+    '.opencode/plugins/astra-auto/index.ts',
     '.opencode/plugins/astra-images/index.ts',
     '.opencode/plugins/lead-context/index.ts',
     '.opencode/plugins/vercel-token-pass/index.ts',
@@ -216,7 +224,7 @@ try{
         if($null -ne $runtime -and -not $NativeMerge){
             & $runtime.Source $engine $saved $latest $merged
             if($LASTEXITCODE -ne 0){throw 'Configuration merge failed'}
-        }else{Merge-TeamNative $saved $latest $merged}
+        }else{throw "Astra 2.0 requires Node or Bun for lossless JSONC migration; native merge is disabled."}
         if(Test-Path -LiteralPath $merged -PathType Leaf){$configs+=@($name)}
     }
     if($configs.Count -eq 0){throw 'The existing project has no team-lead in opencode.json or opencode.jsonc.'}
@@ -287,6 +295,7 @@ try{
     Write-Host "DOTS_DIRECTORY=$(Join-Path $configRoot 'plugins/team-dots')"
     Write-Host "Updated files: $($changes.Count). Migration completed in the original project."
     Write-Host 'When active work finishes, reload/restart OpenCode Desktop.'
+    Write-Host 'To use Auto in a new chat, select astra-auto (astra-auto/auto). Set ASTRA_ENABLE_AUTO=1 during installation to switch the original team-lead project preset.'
     $result=0
 }catch{
     Write-Host ("Migration failed: "+$_.Exception.Message) -ForegroundColor Red

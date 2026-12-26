@@ -1,0 +1,330 @@
+// Real OpenCode server and filesystem, deterministic loopback model responses.
+const assert=require('node:assert/strict')
+const http=require('node:http'),path=require('node:path'),os=require('node:os')
+const fs=require('node:fs/promises'),{spawn}=require('node:child_process'),{once}=require('node:events')
+const bin=process.env.OPENCODE_BIN
+assert(bin&&path.isAbsolute(bin),'OPENCODE_BIN must identify the local test host')
+const plugin='.opencode/plugins/astra-auto'
+const rootSource=path.resolve(__dirname,'../package/project')
+const delay=ms=>new Promise(r=>setTimeout(r,ms))
+async function listen(server){server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port}
+async function main(){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-rc7-'))
+  const project=path.join(await fs.realpath(root),'project'),home=path.join(root,'home')
+  const config=path.join(home,'config','opencode')
+  const password=require('node:crypto').randomUUID()
+  const env={OPENCODE_SERVER_PASSWORD:password,PATH:process.env.PATH,HOME:home,USERPROFILE:home,XDG_CONFIG_HOME:path.dirname(config),XDG_CACHE_HOME:path.join(home,'cache'),XDG_STATE_HOME:path.join(home,'state'),XDG_DATA_HOME:path.join(home,'data'),OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
+  for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
+  let mode='',step=0,host,base
+  const calls=[]
+  const endpoint=http.createServer(async(req,res)=>{
+    let body='';for await(const chunk of req)body+=chunk
+    const input=JSON.parse(body),messages=JSON.stringify(input.messages)
+    calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
+    const review=input.model==='judge'
+    let answer='Выполнено.',tool
+    if(mode==='interrupt')return
+    if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
+    else if(mode==='clarify')answer='Не могу подтвердить, что доделал. Пришлите файл.'
+    else if(mode==='slow'){
+      await delay(7000)
+      answer='Slow fixture completed.'
+    }else if(mode==='empty'){
+      answer=messages.includes('Реши исходную задачу независимо')?'{"result":[]}':'[]'
+    }else if(mode.startsWith('creative')){
+      if(messages.includes('Независимая проверка.')){
+        answer=mode==='creative-veto'&&messages.includes('Оцени проектное решение')?
+          '{"verdict":"fail","defects":["inconsistent typography"]}':'{"verdict":"pass","defects":[]}'
+      }else if(messages.includes('Этап концепции.'))answer='CONCEPT-ORANGE'
+      else if(mode==='creative-screen'&&step===2)tool={name:'read',arguments:JSON.stringify({path:path.join(project,'render.png')})}
+      else if(input.tools?.length&&!input.messages.some(m=>m.role==='tool')){
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+mode+'.html\n+<h1>Orange</h1>\n*** End Patch'})}
+      }else answer='RESULT-ORANGE'
+    }
+    else if(mode==='denied'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(root,'outside.txt')})}
+    else if(mode==='denied')answer='Open the project folder first.'
+    else if(mode==='attachment')answer=review?'{"verdict":"pass","defects":[]}':'FILE-ALPHA'
+    else if((mode==='multistep'||mode==='recover')&&review)answer='{"verdict":"pass","defects":[]}'
+    else if(mode==='reviewDown'&&review){res.writeHead(503,{'content-type':'application/json'});return res.end('{"error":{"message":"fixture down"}}')}
+    else if(mode==='timeout'&&step>0)return
+    else if(mode==='postwrite'&&step>0){res.writeHead(500,{'content-type':'application/json'});return res.end('{"error":{"message":"fixture error"}}')}
+    else if(mode==='budget')tool={name:'read',arguments:JSON.stringify({path:path.join(project,'scratch.txt')})}
+    else if(mode!=='attachment'&&!review){
+      const file=path.join(project,mode==='multistep'?'calc.py':'scratch.txt')
+      if(step===0)tool={name:'write',arguments:JSON.stringify({path:file,content:mode==='multistep'?'value = 1\n':'saved\n'})}
+      else if(step===1&&mode==='multistep')tool={name:'edit',arguments:JSON.stringify({path:file,oldString:'value = 1',newString:'value = 2'})}
+    }
+    step++
+    const prefix={id:'fixture-'+step,object:'chat.completion.chunk',created:123,model:input.model}
+    const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call-'+step,type:'function',function:tool}]}:{role:'assistant',content:answer}
+    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
+    res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
+  })
+  async function api(route,body){
+    const res=await fetch(base+route,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)})
+    const raw=await res.text()
+    assert(res.ok,route+' '+res.status+' '+raw.slice(0,200))
+    return raw?JSON.parse(raw):undefined
+  }
+  async function prompt(text,files=[],id){
+    if(!id)id=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    await api('/api/session/'+id+'/prompt',{text,files})
+    await api('/api/experimental/session/'+id+'/wait',{})
+    const ctx=await api('/api/session/'+id+'/context')
+    const messages=Array.isArray(ctx)?ctx:ctx.data
+    const out=messages.filter(m=>m.type==='assistant').at(-1)?.content.filter(p=>p.type==='text').map(p=>p.text).join('')
+    assert.equal(typeof out,'string','expected parent answer')
+    return {out,id}
+  }
+  const policy={localProviders:['fixture'],prefer:['fixture/worker','fixture/judge'],maxRequests:24,maxOutput:1024}
+  async function restart(){
+    if(host&&host.exitCode===null&&host.signalCode===null){const done=once(host,'exit');host.kill();await done}
+    const portHolder=http.createServer(),port=await listen(portHolder);await new Promise(r=>portHolder.close(r))
+    host=spawn(bin,['serve','--hostname','127.0.0.1','--port',String(port)],{cwd:project,env,stdio:'ignore'})
+    base='http://127.0.0.1:'+port
+    for(let i=0;i<100;i++){try{await api('/api/info');break}catch{await delay(100)}}
+  }
+  async function scenario(name,overrides={}){
+    mode=name;step=0
+    await restart()
+    await fs.writeFile(path.join(config,'astra-auto-policy.json'),JSON.stringify({...policy,...overrides}))
+  }
+  try{
+    await fs.mkdir(config,{recursive:true})
+    await fs.cp(path.join(rootSource,plugin),path.join(project,plugin),{recursive:true})
+    const modelPort=await listen(endpoint)
+    const shipped=JSON.parse(await fs.readFile(path.join(rootSource,'opencode.jsonc'),'utf8'))
+    const def={limit:{context:96000,output:8192},capabilities:{tools:true,input:['text'],output:['text']}}
+    const provider={package:'@opencode/ai/providers/openai-compatible',settings:{baseURL:'http://127.0.0.1:'+modelPort+'/v1',apiKey:'mock'},models:{worker:{name:'worker',...def},judge:{name:'judge',...def}}}
+    shipped.providers={...shipped.providers,fixture:provider}
+    shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
+    await scenario('denied')
+    const blocked=await prompt('Прочитай файл вне рабочей папки. Проведи аудит.')
+    assert.match(blocked.out,/external_directory/)
+    assert.match(blocked.out,/Open the project folder first/)
+    assert.doesNotMatch(blocked.out,/Astra Auto · выполнено/)
+    const saved=await prompt('Astra: проверить',[],blocked.id)
+    assert.match(saved.out,/external_directory/)
+    assert.equal(calls.length,2)
+    assert(calls.every(c=>c.model==='worker'&&!c.messages.includes('outside-fixture-marker')))
+    console.log('RC7_HOST_OK external access denied, worker explanation retained, no fallback or replay')
+    await scenario('slow')
+    const slowID=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    const feed=await fetch(base+'/api/event?types=session.reasoning.delta',{
+      headers:{authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')},
+      signal:AbortSignal.timeout(12000)
+    })
+    assert(feed.ok)
+    const reader=feed.body.getReader(),decoder=new TextDecoder()
+    const slow=prompt('Translate: house',[],slowID)
+    let buffered='',progress=false
+    try{
+      while(!progress){
+        const {value,done}=await reader.read()
+        if(done)break
+        buffered+=decoder.decode(value,{stream:true})
+        const lines=buffered.split(/\r?\n/)
+        buffered=lines.pop()
+        for(const line of lines){
+          if(!line.startsWith('data:'))continue
+          const event=JSON.parse(line.slice(5))
+          if(event.type==='session.reasoning.delta'&&event.data.sessionID===slowID&&event.data.delta.includes('Astra Auto · исполнение'))
+            progress=true
+        }
+      }
+    }finally{await reader.cancel().catch(()=>{})}
+    assert(progress,'parent must receive progress before the final answer')
+    assert.match((await slow).out,/^Slow fixture completed\.\n\nAstra Auto · выполнено/)
+    console.log('RC10_HOST_OK slow model sends progress to the parent while preserving the answer')
+    await scenario('interrupt')
+    const parent=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    const beforeInterrupt=calls.length
+    await api('/api/session/'+parent+'/prompt',{text:'Translate: house'})
+    for(let i=0;i<100&&calls.length===beforeInterrupt;i++)await delay(50)
+    assert.equal(calls.length,beforeInterrupt+1)
+    const {DatabaseSync}=require('node:sqlite')
+    const db=new DatabaseSync(path.join(env.XDG_DATA_HOME,'opencode','opencode.db'),{readOnly:true})
+    try{
+      const get=db.prepare("SELECT value FROM kv WHERE key LIKE ?")
+      const key='%/turn/'+parent+'/%'
+      assert.equal(JSON.parse(get.get(key).value).state,'running')
+      assert.equal((await api('/api/session/'+parent+'/interrupt',{})).interrupted,true)
+      let turn
+      for(let i=0;i<100;i++){
+        turn=JSON.parse(get.get(key).value)
+        if(turn.state==='cancelled')break
+        await delay(50)
+      }
+      assert.equal(turn.state,'cancelled')
+      const child=await api('/api/session/'+turn.checkpoint.worker)
+      assert.equal(child.data.outcome,'interrupted')
+      assert(child.data.time.archived)
+      assert.equal(calls.length,beforeInterrupt+1)
+    }finally{db.close()}
+    console.log('RC10_HOST_OK parent interrupt stops and archives its worker without replay')
+    await scenario('attachment')
+    const attachment={name:'note.txt',uri:'data:text/plain;base64,'+Buffer.from('FILE-ALPHA').toString('base64')}
+    const attached=await prompt('Проанализируй текст во вложении. Нужна независимая проверка.',[attachment])
+    assert.match(attached.out,/FILE-ALPHA/)
+    assert.match(attached.out,/Astra Auto · выполнено/)
+    for(const id of ['worker','judge'])assert(calls.some(c=>c.model===id&&c.messages.includes('FILE-ALPHA')),id+' must receive attachment bytes')
+    console.log('RC7_HOST_OK remote HTTP upload reached worker and independent judge')
+    await scenario('multistep')
+    const multi=await prompt('Исправь код в файле calc.py за несколько шагов.')
+    assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')
+    assert.match(multi.out,/Astra Auto · выполнено/)
+    assert.match(multi.out,/fixture\/worker#high ×3.*fixture\/judge#high ×1.*токены: вход 8, выход 8/)
+    assert(calls.some(c=>c.mode===mode&&c.model==='judge'&&c.tools===0&&c.messages.includes('observedFiles')&&c.messages.includes('value = 2')))
+    console.log('RC7_HOST_OK native create and edit verified from disk by a distinct model on one provider')
+    mode='history'
+    const status=await prompt('Ты доделал?',[],multi.id)
+    assert.match(status.out,/Astra Auto · частично выполнено/)
+    assert.equal(calls.at(-1).tools,0)
+    assert(calls.at(-1).messages.includes('История операций')&&calls.at(-1).messages.includes(path.join(project,'calc.py')))
+    mode='clarify'
+    const clarification=await prompt('Подведи итог')
+    assert.match(clarification.out,/Astra Auto · требуется уточнение/)
+    assert.doesNotMatch(clarification.out,/· (?:принято|выполнено)/)
+    console.log('RC10_HOST_OK archived worker paths recovered without replay, incomplete answers remain unverified')
+    for(const fault of ['postwrite','timeout']){
+      await fs.rm(path.join(project,'scratch.txt'),{force:true})
+      await scenario(fault,fault==='timeout'?{maxChildSeconds:2}:{})
+      const start=calls.length
+      const failed=await prompt('Создай файл scratch.txt с точным содержимым:\nsaved\n')
+      assert.match(failed.out,fault==='timeout'?/тайм-аут 2 с/:/провайдер HTTP 500/)
+      assert.match(failed.out,/операций: 1/)
+      assert.equal(await fs.readFile(path.join(project,'scratch.txt'),'utf8'),'saved\n')
+      const at=calls.length;assert.equal(at-start,2)
+      await restart()
+      const checked=await prompt('Astra: проверить',[],failed.id)
+      assert.match(checked.out,/Точная проверка содержимого пройдена/)
+      assert.equal(calls.length,at)
+      console.log('RC7_HOST_OK '+fault+' after native write, checkpoint readback, no repeated call or write')
+    }
+    await scenario('budget',{maxRequests:3})
+    const start=calls.length
+    const budget=await prompt('Прочитай файл scratch.txt, проведи полный анализ в несколько шагов.')
+    assert.match(budget.out,/локальный бюджет|ошибка инструмента|нет успешного финального ответа/)
+    assert(calls.length-start<=2)
+    assert.match(budget.out,/Запросы 2\/3/)
+    console.log('RC7_HOST_OK hard budget and review reservation')
+    await scenario('reviewDown')
+    const failedReview=await prompt('Исправь код в файле scratch.txt.')
+    assert.match(failedReview.out,/Этап проверки.*HTTP 503/s)
+    assert.match(failedReview.out,/Выполнено/)
+    const before=calls.length
+    const checked=await prompt('Astra: проверить',[],failedReview.id)
+    assert.match(checked.out,/Ответ исполнителя до проверки/)
+    assert.equal(calls.length,before)
+    await scenario('recover')
+    const retried=await prompt('Astra: рецензия',[],failedReview.id)
+    assert.match(retried.out,/Astra Auto · выполнено/)
+    assert.deepEqual(calls.slice(before).map(c=>c.model),['judge'])
+    assert.equal(calls.at(-1).tools,0)
+    console.log('RC7_HOST_OK recovery from persisted worker runs only a read-only judge')
+    console.log('RC7_HOST_OK review failure preserves actual draft and blocks execution replay')
+    const astra='gpt-6.3-astra',sol='gpt-6.2-sol',tech='gpt-6.1-sol',terra='gpt-6.1-terra'
+    const variants=['low','medium','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+    provider.models=Object.fromEntries([astra,sol,tech,terra].map(name=>[name,{...def,name,variants,capabilities:{...def.capabilities,input:['text','image']}}]))
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await scenario('creative',{prefer:[]})
+    const cutoff=calls.length
+    const mixed='Создай дизайн сайта и реализуй его в файле creative.html'
+    const prediction=await prompt('Astra: маршрут '+mixed)
+    const forecast=JSON.parse(prediction.out)
+    const afterPreview=await prompt('Продолжай',[],prediction.id)
+    assert.match(afterPreview.out,/без префикса/)
+    assert.equal(forecast.mode,'preview')
+    assert.equal(forecast.requests,0)
+    const missing=await prompt('Придумай слоган. Используй только GPT-9.9 Astra Max')
+    assert.match(missing.out,/недоступен/)
+    assert.equal(calls.length,cutoff)
+    const implemented=await prompt(mixed)
+    const live=calls.slice(cutoff)
+    assert.match(implemented.out,/Astra Auto · выполнено/)
+    assert.match(implemented.out,/оценка замысла/)
+    assert.equal(await fs.readFile(path.join(project,'creative.html'),'utf8'),'<h1>Orange</h1>\n')
+    const routes=live.map(c=>'fixture/'+c.model+'#'+c.effort)
+    assert.deepEqual(routes,[astra+'#max',sol+'#xhigh',sol+'#xhigh',astra+'#xhigh',tech+'#high'].map(x=>'fixture/'+x))
+    assert.deepEqual([...new Set(routes)],forecast.stages.map(x=>x.route))
+    assert.deepEqual(live.map(c=>c.tools>0),[false,true,true,false,false])
+    assert(live.slice(1).every(c=>c.messages.includes('CONCEPT-ORANGE')))
+    assert(live.slice(3).every(c=>c.messages.includes('observedFiles')&&c.messages.includes('<h1>Orange</h1>')))
+    console.log('RC8_HOST_OK preview sends zero, explicit unavailable hard pin stops, concept → patch → design → independent technical readback',routes)
+    mode='creative-veto'
+    const vetoStart=calls.length
+    const veto=await prompt(mixed.replace('creative.html','creative-veto.html'))
+    assert.match(veto.out,/Этап оценки дизайна/)
+    assert.doesNotMatch(veto.out,/Astra Auto · выполнено/)
+    assert.equal(calls.length-vetoStart,4)
+    assert.equal(await fs.readFile(path.join(project,'creative-veto.html'),'utf8'),'<h1>Orange</h1>\n')
+    const checkpoint=await prompt('Astra: проверить',[],veto.id)
+    assert.match(checkpoint.out,/RESULT-ORANGE/)
+    assert.equal(calls.length-vetoStart,4)
+    console.log('RC8_HOST_OK design veto preserves original worker/checkpoint, never replays write')
+    mode='creative-image'
+    const startImage=calls.length
+    const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsOlBMWI5UMFB0qR/M12nIhAIBAKBQCAQCL4EC04r+FutZ+qpAAAAAElFTkSuQmCC'
+    const image=await prompt('Придумай интерьер квартиры по референсу. Используй Astra Max',[{uri:'data:image/png;base64,'+png,name:'fixture.png'}])
+    assert.match(image.out,/Astra Auto · выполнено/)
+    assert.equal(calls.length-startImage,2)
+    assert.deepEqual(calls.slice(startImage).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high'])
+    assert(calls.slice(startImage).every(c=>c.messages.includes(png)&&!c.tools))
+    console.log('RC8_HOST_OK remote vision input survived both stages, direct effort verified')
+    await fs.writeFile(path.join(project,'render.png'),Buffer.from(png,'base64'))
+    mode='creative-screen';step=0
+    const snapshot=calls.length
+    const screen=await prompt(mixed.replace('creative.html','creative-screen.html')+'. Сверь с render.png')
+    assert.match(screen.out,/оценка изображения/)
+    assert.equal(calls.length-snapshot,6)
+    assert(calls.at(-2).messages.includes(png)&&!calls.at(-1).messages.includes(png))
+    assert.equal(calls.at(-2).tools,0)
+    console.log('RC8_HOST_OK inline screenshot evidence reached only design critic after worker')
+    mode='empty'
+    const beforeEmpty=calls.length
+    const empty=await prompt('Верни только JSON-массив отрицательных чисел из 1, 2, 3. Нужна независимая проверка.')
+    assert.equal(empty.out,'[]')
+    assert.equal(calls.length-beforeEmpty,2)
+    assert.notEqual(calls.at(-1).model,calls.at(-2).model)
+    assert(calls.at(-1).messages.includes('Реши исходную задачу независимо'))
+    assert(!calls.at(-1).messages.includes('\"answer\"'))
+    console.log('RC8_HOST_OK valid empty array independently reproduced without a third call')
+
+    mode='creative-entry'
+    const entryStart=calls.length
+    const entry=await prompt('Придумай необычную входную группу жилого дома. Без сети, без записи.')
+    assert.match(entry.out,/Astra Auto · выполнено/)
+    await prompt('Astra: исследование',[],entry.id)
+    const refined=await prompt('Во втором варианте больше света',[],entry.id)
+    assert.match(refined.out,/Astra Auto · выполнено/)
+    assert.deepEqual(calls.slice(entryStart).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high',astra+'#max',sol+'#high'])
+    assert(calls.slice(entryStart).every(c=>!c.tools&&!c.messages.includes('journal')&&!c.messages.includes('Astra: исследование')))
+    assert(calls.at(-2).messages.includes('Без сети, без записи.'))
+    console.log('RC9_HOST_OK entrance and follow-up use Astra Max, separate Sol High, no diagnostics in prompts')
+    const priorCalls=calls.length
+    const research=await prompt('Astra: исследование')
+    const report=JSON.parse(research.out)
+    assert(report.verified&&report.saved&&report.requests===0&&!report.applied)
+    assert.equal(report.forecast.forecasts[0].stages[0].route,'fixture/'+astra+'#max')
+    const beforeStats=JSON.parse((await prompt('Astra: статистика')).out).summary
+    assert(beforeStats.turns>0&&beforeStats.requests>0&&beforeStats.reviews>0)
+    assert(!JSON.stringify(beforeStats).match(/ORANGE|scratch|gpt-|fixture|sessionID|prompt/i))
+    assert.equal((await prompt('Вычисли: 321 × 123')).out,'39483')
+    const afterStats=JSON.parse((await prompt('Astra: stats')).out).summary
+    assert.equal(afterStats.turns,beforeStats.turns+1)
+    assert.equal(afterStats.requests,beforeStats.requests)
+    assert.equal(calls.length,priorCalls)
+    await fs.writeFile(path.join(config,'astra-auto-policy.json'),JSON.stringify({...policy,research:false}))
+    assert.equal(JSON.parse((await prompt('Astra: stats')).out).summary,null)
+    assert.equal(JSON.parse((await prompt('Astra: research')).out).saved,false)
+    assert.equal(calls.length,priorCalls)
+    console.log('RC9_HOST_OK offline journal, eligible catalog, bounded statistics, zero inference')
+  }finally{
+    if(host&&host.exitCode===null){const done=once(host,'exit');host.kill();await done}
+    endpoint.closeAllConnections();endpoint.close()
+    await fs.rm(root,{recursive:true,force:true})
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1})
