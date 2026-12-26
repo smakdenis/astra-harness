@@ -1,13 +1,14 @@
+import {spreadsheetCopy,inspectXlsx} from "./xlsx"
 import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
 import {inspect,passRequest} from "./catalog"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import {createHash} from "node:crypto"
 import {constants} from "node:fs"
-import {readFile,lstat,realpath,open} from "node:fs/promises"
+import {readFile,lstat,realpath,open,mkdtemp,link,rm} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
-import {freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
@@ -612,7 +613,14 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(sample.bytes>240000)return errorText("Запрос превышает лимит контекста.")
       const stats=await ctx.storage.scan({prefix:prefix+"metrics/",limit:100}).catch(()=>({entries:[]}))
       ledger.accepted=true
-      return JSON.stringify(preview(await candidates(p),sample,p,stats.entries.map(e=>e.value as Observation).filter(o=>o&&typeof o.ref==="string")),null,2)
+      const pool=await candidates(p)
+      if(spreadsheetCopy(sample.last)){
+        const reviewer=sample.solo?undefined:select(pool,reviewTask(sample),p).ranked[0]
+        return JSON.stringify({version:VERSION,mode:"preview",kind:"spreadsheet",requests:0,reviewRequired:true,
+          stages:reviewer?[{stage:"execution",route:"local"},{stage:"review",route:reviewer.key}]:[],
+          blocked:!reviewer},null,2)
+      }
+      return JSON.stringify(preview(pool,sample,p,stats.entries.map(e=>e.value as Observation).filter(o=>o&&typeof o.ref==="string")),null,2)
     }
     if(hadProbe&&turns.length===1&&/^(?:да|ок|дальше|продолжай|продолжить|сделай|continue|go ahead)[.!]?$/iu.test(task.last))
       return "Прогноз не запускает задачу. Для выполнения отправь само задание без префикса."
@@ -659,6 +667,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     if(task.stopped)return "Astra Auto остановлена. Новые действия не выполнялись; проверь уже сделанные изменения."
     if(collect)tracking.set(ledger,task.kind)
+    const workbook=!turns.at(-1)?.files?.length&&!task.stopped&&!task.statusOnly&&!task.strict
+      ?spreadsheetCopy(task.last):undefined
     if(task.solo&&task.independent)return errorText("Взаимоисключающие условия: самостоятельное выполнение и независимая проверка.")
     const files=turns.slice(task.startIndex).flatMap(t=>t.files??[])
     // Bound the admission; original transcript and files remain intact.
@@ -747,7 +757,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(!available.length)return errorText("Предыдущее подключение недоступно. Для защиты истории начни новую задачу с нужными данными.")
       p={...p,crossProviderFallback:false,crossProviderReview:false}
     }
-    const {plan,first,concept,task:workerTask}=stages(available,task,p,observations)
+    const workbookReview=workbook?reviewTask(task):undefined
+    const planResult=workbookReview?(()=>{
+      const plan=select(available.filter(c=>!task.choice?.required||matchesRequest(task,c)),workbookReview,p,observations)
+      return {plan,first:plan.ranked[0],concept:undefined,task:workbookReview}
+    })():stages(available,task,p,observations)
+    const {plan,first,concept,task:workerTask}=planResult
     if(!plan.ranked.length){
       const hints:Record<string,string>={required:"явно требуемый маршрут недоступен","local-only":"нужен локальный сервер",tools:"нужна поддержка инструментов",modality:"нужна поддержка вложений",window:"недостаточное окно или лимит ответа"}
       const reasons=[...new Set(Object.values(plan.skip))].map(k=>hints[k]).filter(Boolean)
@@ -780,8 +795,65 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     let outcome:string|undefined
     let last="",accepted=false,verifier="",actual="",repairNote=""
     let brief="",designedBy="",critique=""
+    let temporary:string|undefined
     const trace:{ref:string;result:string;child?:string}[]=[]
     try{
+      if(workbook&&workbookReview){
+        const envDir=join(dirname(globalFile),"astra-xlsx-venv")
+        const python=process.platform==="win32"?join(envDir,"Scripts","python.exe"):join(envDir,"bin","python")
+        let passed=false
+        try{
+          await inspectXlsx(python,[],signal)
+        }catch{
+          r.issue="для XLSX нужен локальный Python с openpyxl в "+envDir
+          return errorText(r.issue)
+        }
+        try{
+          const directory=await realpath(parent.location.directory)
+          const source=join(directory,workbook.source),target=join(directory,workbook.target)
+          await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"read",resources:[source]})
+          await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"edit",resources:[target]})
+          const input=await lstat(source)
+          if(!input.isFile()||input.isSymbolicLink()||input.size>16_000_000)throw Error()
+          try{await lstat(target);throw Error()}catch(e:any){if(e.code!=="ENOENT")throw e}
+          signal.throwIfAborted()
+          temporary=await mkdtemp(join(directory,".astra-xlsx-"))
+          const staged=join(temporary,"result.xlsx")
+          const evidence=await inspectXlsx(python,[source,workbook.sheet,staged],signal)
+          const reviewInput="Проверь согласованность компактного протокола контроллера. Допустимая область этой рецензии — арифметика счётчиков и диапазон SUM. "+
+            "Скрипт на диске без сетевых операций сохранил только первые вхождения каждого ID и повторно прочёл результат. "+
+            "Контроллер сравнил полученные строки и стили с эталоном, проверил все остальные листы и их видимость, побайтово сравнил исходник до и после. "+
+            "Сумма рассчитана локально из чисел колонки B после повторного чтения. Протокол сжато передаёт эти факты. "+
+            "Верни pass, если before >= after > 0, after равно числу строк в диапазоне SUM от B2, а флаги true. "+
+            'Только JSON {"verdict":"pass","defects":[]} или fail с конкретным несоответствием.\n'+
+            JSON.stringify({before:evidence.before,after:evidence.after,formula:evidence.formula,total:evidence.total,
+              firstRowsAndOrderVerified:evidence.firstRowsAndOrderVerified,originalUnchanged:evidence.originalUnchanged,
+              valuesAndStylesVerified:evidence.valuesAndStylesVerified,otherSheetsAndVisibilityVerified:evidence.otherSheetsAndVisibilityVerified})
+          const reviewer=await runChild(parent,r,reviewInput,[],true)
+          actual=refKey(reviewer.actual)
+          passed=reviewVerdict(reviewer.answer)
+          trace.push({ref:actual,result:passed?"review":"review-veto",child:reviewer.id})
+          if(!passed){
+            r.issue=reviewFailure(reviewer.answer)
+            return report(r)
+          }
+          for(const [path,hash] of [[source,evidence.sourceHash],[staged,evidence.resultHash]]){
+            if(createHash("sha256").update(await readFile(path)).digest("hex")!==hash)throw Error()
+          }
+          signal.throwIfAborted()
+          await link(staged,target)
+          r.mutations++
+          accepted=true
+          verifier="локальная сверка и рецензия "+actual
+          return "Создан "+workbook.target+". Удалено дублей "+(evidence.before-evidence.after)+
+            ". Строк "+evidence.after+". Итог "+evidence.total+". Формула "+evidence.formula+
+            ". Видимость листов сохранена.\n\nAstra Auto · выполнено · "+verifier+usageLine(r.attempts)
+        }catch{
+          r.issue??=passed?"не удалось опубликовать проверенную копию":
+            r.stage==="review"?"рецензия XLSX не завершилась":"книга не соответствует поддерживаемой структуре, путь занят или OpenCode отклонил разрешение"
+          return errorText(r.issue)+usageLine(r.attempts)
+        }
+      }
       const primary=r.candidate
       let failed=false
       if(concept){
@@ -960,6 +1032,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         finally{r.task=original}
       }
     }finally{
+      if(temporary)await rm(temporary,{recursive:true,force:true}).catch(()=>{})
       signal.removeEventListener("abort",abort)
       if(active.get(parent.id)===r)active.delete(parent.id)
       accepted=accepted&&!r.cancelled

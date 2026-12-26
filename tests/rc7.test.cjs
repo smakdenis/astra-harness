@@ -82,3 +82,11 @@ test('software diagnostics route to code review without granting shell access',(
   }
   assert.equal(analyse([{text:'Переведи: почему падают тесты?'}]).kind,'text')
 })
+
+test('offline XLSX copy only admits the supported operation and two distinct filenames',()=>{
+  const {spreadsheetCopy}=require('../package/project/.opencode/plugins/astra-auto/xlsx.ts')
+  const request='Очисти Excel input.xlsx на листе Лоты от дублей по ID, оставь первое вхождение и порядок, пересчитай диапазон SUM в строке Итого. Сохрани остальные листы и видимость. Только новая книга result.xlsx, исходник не менять. Без сети.'
+  assert.deepEqual(spreadsheetCopy(request),{source:'input.xlsx',target:'result.xlsx',sheet:'Лоты'})
+  for(const unsafe of [request.replace('input.xlsx','../input.xlsx'),request.replace('result.xlsx','INPUT.xlsx'),request+' Удали оригинал.'])
+    assert.equal(spreadsheetCopy(unsafe),undefined)
+})

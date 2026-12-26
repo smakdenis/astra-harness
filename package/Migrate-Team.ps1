@@ -17,6 +17,8 @@ $files=@(
     '.opencode/plugins/astra-auto/catalog.ts',
     '.opencode/plugins/astra-auto/research.ts',
     '.opencode/plugins/astra-auto/creative.ts',
+    '.opencode/plugins/astra-auto/xlsx.ts',
+    '.opencode/plugins/astra-auto/xlsx.py',
     '.opencode/plugins/astra-auto/deterministic.ts',
     '.opencode/plugins/astra-auto/index.ts',
     '.opencode/plugins/astra-images/index.ts',

@@ -1,0 +1,115 @@
+"""Offline copy and readback for plain two-column ID/price workbooks."""
+import hashlib
+import io
+import json
+import re
+import sys
+import warnings
+import zipfile
+from copy import copy
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Unsupported workbook or failed readback")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_book(data):
+    require(len(data) <= 16_000_000)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        parts = archive.infolist()
+        require(len(parts) <= 1024 and sum(p.file_size for p in parts) <= 64_000_000)
+        require(all(re.fullmatch(
+            r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(?:app|core)\.xml|"
+            r"xl/(?:workbook\.xml|styles\.xml|sharedStrings\.xml|theme/theme\d+\.xml|"
+            r"_rels/workbook\.xml\.rels|worksheets/sheet\d+\.xml))", p.filename
+        ) for p in parts))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        return load_workbook(io.BytesIO(data), keep_links=True)
+
+
+def cell_record(cell):
+    style = tuple(str(copy(getattr(cell, key))) for key in
+                  ("font", "fill", "border", "alignment", "number_format", "protection"))
+    return (cell.value, cell.data_type, style)
+
+
+def snapshot(sheet):
+    require(sheet.max_row * sheet.max_column <= 200_000)
+    return (
+        sheet.sheet_state,
+        sorted((c.coordinate, cell_record(c)) for c in sheet._cells.values()
+               if c.value is not None or c.has_style),
+        str(sheet.merged_cells),
+        repr(sheet.auto_filter),
+        tuple(repr(rule) for rule in sheet.conditional_formatting),
+        str(sheet.data_validations),
+        tuple((key, dict(value), str(value._style)) for key,value in sheet.row_dimensions.items()),
+        tuple((key, dict(value), str(value._style)) for key,value in sheet.column_dimensions.items()),
+        sheet.freeze_panes,
+    )
+
+
+def main(source, sheet_name, staged):
+    source = Path(source)
+    raw = source.read_bytes()
+    book = read_book(raw)
+    require(not book.defined_names and not book._external_links)
+    require(sum(s.max_row*s.max_column for s in book) <= 200_000)
+    sheet = book[sheet_name]
+    require(not sheet.merged_cells.ranges and not sheet.tables and not sheet.auto_filter.ref
+            and not sheet.conditional_formatting and not sheet.data_validations.dataValidation
+            and not sheet.row_dimensions and not sheet.defined_names)
+    require(sheet.max_column == 2 and sheet.max_row >= 3 and sheet["A1"].value == "ID")
+    end = sheet.max_row
+    require(sheet.cell(end, 1).value == "Итого"
+            and sheet.cell(end, 2).value == f"=SUM(B2:B{end - 1})")
+    snapshots = {s.title: snapshot(s) for s in book if s.title != sheet_name}
+    # References can change their meaning when rows move. Support literal
+    # secondary sheets only until reference-aware rewriting is available.
+    require(all(c.data_type != "f" for s in book if s != sheet for c in s._cells.values()))
+    kept = [1]
+    seen = set()
+    for row in range(2, end):
+        identifier, price = sheet[row]
+        require(type(identifier.value) in (str,int) and identifier.value != ""
+                and identifier.data_type != "f" and type(price.value) in (int,float))
+        if identifier.value not in seen:
+            kept.append(row)
+            seen.add(identifier.value)
+    kept.append(end)
+    expected = [[cell_record(c) for c in sheet[row]] for row in kept]
+    formula = f"=SUM(B2:B{len(kept)-1})"
+    expected[-1][1] = (formula, "f", expected[-1][1][2])
+    for row in reversed(sorted(set(range(2,end))-set(kept))):
+        sheet.delete_rows(row)
+    sheet.cell(len(kept),2,formula)
+    with Path(staged).open("xb") as output:
+        book.save(output)
+    result = Path(staged).read_bytes()
+    verified = read_book(result)
+    after = verified[sheet_name]
+    require(verified.sheetnames == book.sheetnames and after.sheet_state == sheet.sheet_state)
+    require([[cell_record(c) for c in row] for row in after.iter_rows()] == expected)
+    require(all(snapshot(verified[name]) == value for name,value in snapshots.items()))
+    require(source.read_bytes() == raw)
+    print(json.dumps({"sourceHash":digest(raw), "resultHash":digest(result),
+                      "before":end-2, "after":len(kept)-2, "formula":formula,
+                      "total":sum(row[1][0] for row in expected[1:-1]),
+                      "originalUnchanged":True, "firstRowsAndOrderVerified":True,
+                      "valuesAndStylesVerified":True, "otherSheetsAndVisibilityVerified":True}))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        print("true")
+    else:
+        main(*sys.argv[1:])
