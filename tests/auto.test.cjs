@@ -64,8 +64,8 @@ test('no inherited score for differently named model or variant; deduplicate tas
  const o=Array.from({length:10},()=>({ref:'a/old',kind:'code',ok:true,version:VERSION,task:'same'}))
  const r=select(c(),task('Исправь баг'),p,o)
  a(r.ranked.every(x=>x.n===0))
- const o2=o.map(x=>({...x,ref:'a/small'}))
- a.equal(select(c(),task('Исправь баг'),p,o2).ranked.find(x=>x.key==='a/small').n,1)
+ const o2=o.map(x=>({...x,ref:'a/small#low'}))
+ a.equal(select(c(),task('Исправь баг'),p,o2).ranked.find(x=>x.key==='a/small#low').n,1)
 })
 test('invalid policy rejected and default allows no external provider',()=>{
  a.throws(()=>policy({providers:['*']}));a.throws(()=>policy({maxRequests:1000}))
@@ -96,4 +96,92 @@ test('explicit exact-file task keeps content including final newline',()=>{
  const t=task('Создай файл fixture.txt с точным содержимым:\nverified fixture\n')
  a.deepEqual(t.createExact,{name:'fixture.txt',content:'verified fixture\n'})
  a(t.tools)
+})
+
+const {complexity,wantsReview,defaultPolicy}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+const flavors=['low','medium','high','xhigh','max'].map(id=>({id}))
+const named=['gpt-6.1-sol','gpt-6.2-sol','gpt-6.1-terra'].map(id=>m('any',id,{variants:flavors}))
+const any=policy({providers:['any']})
+test('all provider subsets including none, unknown providers, singletons and disabled variants',()=>{
+ const ids=['mimo','deepseek','kimi','openai','not-yet-known','custom']
+ const settings=policy({providers:ids,prefer:['missing/gone#max','missing']})
+ for(let mask=0;mask<64;mask++){
+   const catalog=ids.map((x,i)=>m(x,'new-'+i,{enabled:Boolean(mask&(1<<i)),variants:[{id:'max',enabled:false},{id:'medium'}]}))
+   const found=inventory(catalog,settings)
+   for(const q of ['Переведи: привет','Проведи полный аудит проекта','Извлеки данные','Сравни подходы','Разбери код']){
+     const plan=select(found,task(q),settings)
+     const active=catalog.filter(x=>x.enabled)
+     a.equal(plan.ranked.length,active.length)
+     if(!mask)continue
+     const {key,candidate}=plan.ranked[0]
+     a(active.some(x=>x.providerID===candidate.ref.providerID))
+     a.equal(candidate.ref.variant,'medium')
+     a.equal(select([...found].reverse(),task(q),settings).ranked[0].key,key)
+   }
+ }
+})
+test('cold start varies model and reasoning, never manufactures missing Sol/Terra',()=>{
+ const cases=[
+   ['Переведи: hello','gpt-6.1-terra#low'],
+   ['Рассчитай сумму трёх позиций','gpt-6.1-terra#medium'],
+   ['Исправь баг в файле','gpt-6.2-sol#high'],
+   ['Проведи полный аудит проекта','gpt-6.2-sol#xhigh']
+ ]
+ for(const [q,ref] of cases)a.equal(select(inventory(named,any),task(q),any).ranked[0].key,'any/'+ref)
+ const single=inventory(named.slice(0,1),any)
+ a.equal(select(single,task(cases[3][0]),any).ranked[0].key,'any/gpt-6.1-sol#xhigh')
+ a.equal(select(single,task(cases[0][0]),any).ranked[0].key,'any/gpt-6.1-sol#low')
+ const custom=inventory([m('any','a',{variants:[]})],any)
+ a.equal(select(custom,task('Аудит'),any).ranked[0].key,'any/a')
+ a.equal(inventory([m('any','bad',{variants:[{id:'persistent',settings:{reasoningEffort:'disabled'}}]})],any).length,0)
+})
+test('credential discovery is opt-in for metered APIs and explicit policy stays closed',()=>{
+ a.equal(defaultPolicy.connected,false);a.equal(policy({}).discover,false)
+ a.throws(()=>policy({connected:1}))
+ const loop=m('private','new',{settings:{baseURL:'http://[::1]:8080/v1'}})
+ a.equal(inventory([loop,...named],defaultPolicy).length,2)
+ a.equal(inventory([loop],policy({})).length,0)
+})
+test('same upstream with different speeds, gateways and levels is one reviewer identity',()=>{
+ const xs=inventory([m('any','f',{modelID:'lab/model-42-fast'}),m('any','s',{modelID:'model-42'})],any)
+ a.equal(new Set(xs.map(x=>x.alias)).size,1)
+})
+test('ordered evidence is scoped, comparable catalog prices break routine ties',()=>{
+ const prices=[10,1].map((n,i)=>m('any',['a','b'][i],{cost:[{input:n,output:2*n}]}))
+ const xs=inventory(prices,any)
+ a.equal(select(xs,task('Hello'),any).ranked[0].key,'any/b#low')
+ const obs=Array.from({length:15},(_,i)=>({version:VERSION,ref:'any/a#low',kind:'text',tier:0,ok:true,task:String(i)}))
+ a.equal(select(xs,task('Hello'),any,obs).ranked[0].key,'any/a#low')
+ a(select(xs,task('Дай полный анализ'),any,obs).ranked.every(x=>x.n===0))
+})
+test('review, transcript boundaries, tool restrictions and integer-only output',()=>{
+ a(!wantsReview(task('Переведи: hello')))
+ a(wantsReview(task('Нужна независимая проверка')))
+ a(!wantsReview(task('Самостоятельно: полный анализ')))
+ const t=task('Без облака, только JSON, не меняй файлы','Теперь пересчитай','Увеличь объём. Сохрани формат.','Отмени только последнюю правку')
+ a(t.local&&t.noWrite&&t.strict==='json'&&t.startIndex===0)
+ a.equal(task(t.goal,'Новая задача: уточни предыдущий перевод').startIndex,1)
+ const number=task('Найди площадь комнаты 3 на 4. Только целое число')
+ a(!number.tools);a(!validate(number,'12.4').ok);a(validate(number,'12').ok)
+ a(complexity(task('Проведи полный аудит проекта'))>complexity(number))
+})
+test('additive follow-ups and mixed constraints preserve locality and no-write',()=>{
+ const {allowedTool}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+ for(const f of ['Проверь также файл main.py и исправь замечания','Прочитай также NOTES.md','И ещё: исправь баг в файле']){
+   const t=task('Только локально. Не меняй файлы. Проведи аудит проекта',f)
+   a(t.local&&t.noWrite&&t.noNetwork&&t.startIndex===0)
+   a(!allowedTool(t,'write'));a(!allowedTool(t,'shell'))
+ }
+ for(const s of ['не меняй файлы и не меняй цвет','не меняй размер и не трогай файл','не меняй геометрию, без записи']){
+   const t=task('Проведи аудит проекта, '+s)
+   a(t.noWrite);a(!allowedTool(t,'edit'));a(!allowedTool(t,'shell'))
+ }
+ a(!task('Исправь файл. Не меняй цвет').noWrite)
+})
+test('literal output shape and variant errors distinguish unsupported effort from quota',()=>{
+ const {unsupportedVariant}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+ a(!validate(task('Только JSON объект'),'null').ok)
+ a(!validate(task('Только JSON-массив'),'{}').ok)
+ a(unsupportedVariant('{"message":"reasoning.effort is not supported"}'))
+ a(!unsupportedVariant('rate_limit_exceeded'))
 })

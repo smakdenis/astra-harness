@@ -195,33 +195,52 @@ function prependRule(state,path,rule){
   state.edits++;
 }
 
-function migrateTeamConfig(currentText,latestText,globalMode){
+function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
   if(currentText.length>4*1024*1024||latestText.length>4*1024*1024)throw new Error("Configuration too large");
   var original=parseConfig(currentText).value,latest=parseConfig(latestText).value;
   if(!isObject(original)||(!globalMode&&(!isObject(original.agents)||!isObject(original.agents["team-lead"]))))return null;
-  if(!isObject(latest)||!isObject(latest.agents)||!latest.agents["astra-auto"]||!latest.providers["astra-auto"])
+  if(!isObject(latest)||!isObject(latest.agents)||!isObject(latest.providers)||!latest.providers["astra-auto"]||
+     latest.default_agent!=="astra-auto"||latest.model!=="astra-auto/auto"||
+     !isObject(latest.agents["astra-auto"])||latest.agents["astra-auto"].model!==latest.model)
     throw new Error("Unexpected migration template");
   var state={text:currentText,nl:currentText.indexOf("\r\n")>=0?"\r\n":"\n",edits:0};
   var originalStandard=Object.keys(latest.agents).filter(function(k){return has(original.agents,k)}).length;
+  // Leave personal and inherited choices alone, including absent global keys.
   Object.keys(latest).forEach(function(k){
-    if(globalMode && (k==="model"||k==="permissions"))return;
+    if(k==="model"||k==="default_agent"||(globalMode&&k==="permissions"))return;
     if(k==="agents"){
       Object.keys(latest.agents).forEach(function(role){
         var a=latest.agents[role];
         if(globalMode)a=Object.assign({},a,{permissions:(latest.permissions||[]).concat(a.permissions||[])});
+        // Preserve inheritance. Adding a missing lead model could make a custom
+        // project look like the previous preset on the next upgrade.
+        if(!globalMode && role==="team-lead" && !has(original.agents[role],"model")){
+          a=Object.assign({},a);
+          delete a.model;
+        }
         fillMissing(state,["agents",role],a);
       });
     }else if(k!=="compaction"||getValue(state,[k])===undefined)fillMissing(state,[k],latest[k]);
   });
+  // Change defaults together, only by explicit opt-in on a stock project.
+  var previousModel="openai/gpt-6.3-astra#high";
+  var auto=getValue(state,["agents","astra-auto"]);
+  var switchDefaults=enableAuto===true && !globalMode && original.default_agent==="team-lead" &&
+    original.model===previousModel && original.agents["team-lead"].model===previousModel &&
+    isObject(auto) && auto.model===latest.model && auto.mode==="primary" && !auto.disable;
+  if(switchDefaults){
+    setValue(state,["model"],latest.model);
+    setValue(state,["default_agent"],latest.default_agent);
+  }
   var result=parseConfig(state.text).value;
   var standard=Object.keys(latest.agents).filter(function(k){return has(result.agents,k)}).length;
   if(standard!==Object.keys(latest.agents).length)throw new Error("Role verification failed");
-  return {text:state.text,summary:{originalStandardRoles:originalStandard,standardRoles:standard,totalRoles:Object.keys(result.agents).length,edits:state.edits,addedPermissions:[],updatedCustomRoles:[]}};
+  return {text:state.text,summary:{originalStandardRoles:originalStandard,standardRoles:standard,totalRoles:Object.keys(result.agents).length,edits:state.edits,switchedToAuto:switchDefaults,addedPermissions:[],updatedCustomRoles:[]}};
 }
 
-function executeMigration(args,read,write){
+function executeMigration(args,read,write,enableAuto){
   if(args.length!==3)throw new Error("Usage: merge-team-config.js CURRENT LATEST STAGED_OUTPUT");
-  var migrated=migrateTeamConfig(read(args[0]),read(args[1]));
+  var migrated=migrateTeamConfig(read(args[0]),read(args[1]),false,enableAuto);
   if(!migrated)return "NO_TEAM";
   write(args[2],migrated.text);
   return JSON.stringify(migrated.summary);
@@ -238,7 +257,8 @@ function run(argv){
   function write(file,text){
     if(!$(text).writeToFileAtomicallyEncodingError(file,true,$.NSUTF8StringEncoding,null))throw new Error("Cannot write staging configuration");
   }
-  return executeMigration(argv,read,write);
+  var enableAuto=ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey("ASTRA_ENABLE_AUTO"))==="1";
+  return executeMigration(argv,read,write,enableAuto);
 }
 
 if(typeof module!=="undefined"&&module.exports){
@@ -246,7 +266,7 @@ if(typeof module!=="undefined"&&module.exports){
   if(require.main===module){
     try{
       var fs=require("fs");
-      console.log(executeMigration(process.argv.slice(2),function(f){return fs.readFileSync(f,"utf8");},function(f,t){fs.writeFileSync(f,t,"utf8");}));
+      console.log(executeMigration(process.argv.slice(2),function(f){return fs.readFileSync(f,"utf8");},function(f,t){fs.writeFileSync(f,t,"utf8");},process.env.ASTRA_ENABLE_AUTO==="1"));
     }catch(error){console.error("Migration config error: "+error.message);process.exitCode=1;}
   }
 }

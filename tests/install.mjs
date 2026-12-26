@@ -9,13 +9,15 @@ const {parseConfig}=require('../package/merge-team-config.js')
 const root=path.resolve(import.meta.dirname,'..')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'astra-install-test-'))
 const project=path.join(temp,'Team With Spaces'),global=path.join(temp,'Global Config')
-function run(target=project,ok=true){
+function run(target=project,ok=true,enableAuto=false){
   const windows=process.platform==='win32'&&!process.env.ASTRA_TEST_BASH
   const bashPath=p=>process.platform==='win32'?p.replaceAll('\\','/').replace(/^([A-Za-z]):/,(_,drive)=>'/'+drive.toLowerCase()):p
   const args=windows
     ? ['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(root,'install.ps1'),'-ProjectDirectory',target,'-ConfigDirectory',global]
     : [bashPath(path.join(root,'install.sh')),'--project',bashPath(target),'--config-dir',bashPath(global)]
   const env={...process.env}
+  delete env.ASTRA_ENABLE_AUTO
+  if(enableAuto)env.ASTRA_ENABLE_AUTO='1'
   const key=Object.keys(env).find(k=>k.toLowerCase()==='path')||'PATH'
   env[key]=path.dirname(process.execPath)+path.delimiter+(env[key]||'')
   // Node does not perform PowerShell 7's PSModulePath cleanup for a 5.1 child.
@@ -27,9 +29,12 @@ function run(target=project,ok=true){
   return p.stdout
 }
 try{
-  assert.match(run(),/TEAM_PROJECT=/)
+  const fresh=run()
+  assert.match(fresh,/TEAM_PROJECT=/)
+  assert.match(fresh,/astra-auto\/auto/)
   const globalConfig=parseConfig(fs.readFileSync(path.join(global,'opencode.json'),'utf8')).value
-  assert.equal(globalConfig.default_agent,'team-lead')
+  assert.equal(globalConfig.default_agent,undefined)
+  assert.equal(globalConfig.model,undefined)
   assert.equal(globalConfig.compaction.background,false)
   const quota=fs.readFileSync(path.join(global,'plugins','team-quota','index.ts'),'utf8')
   assert.match(quota,/Rpc\.define\(\{\s*id:"team-quota"/)
@@ -41,6 +46,21 @@ try{
   const original=fs.readFileSync(configFile,'utf8')
   const config=parseConfig(original).value
   assert.equal(Object.keys(config.agents).length,19)
+  assert.equal(config.default_agent,'astra-auto')
+  assert.equal(config.model,'astra-auto/auto')
+  assert.equal(config.agents['team-lead'].model,'openai/gpt-6.3-astra#high')
+  config.default_agent='team-lead'
+  config.model=config.agents['team-lead'].model
+  fs.writeFileSync(configFile,JSON.stringify(config,null,2))
+  run()
+  const previous=parseConfig(fs.readFileSync(configFile,'utf8')).value
+  assert.equal(previous.default_agent,'team-lead')
+  assert.equal(previous.model,config.model)
+  const optIn=run(project,true,true)
+  assert.match(optIn,/"switchedToAuto":true/)
+  const upgraded=parseConfig(fs.readFileSync(configFile,'utf8')).value
+  assert.equal(upgraded.default_agent,'astra-auto')
+  assert.equal(upgraded.model,'astra-auto/auto')
   config.agents['personal-role']={model:'local/custom'}
   config.agents['team-lead'].model='openai/previous-leader'
   delete config.agents['astra-auto'];delete config.agents['astra-worker'];delete config.providers['astra-auto']
@@ -57,15 +77,19 @@ try{
   const globalFile=path.join(global,'opencode.json')
   const globalCustom=JSON.parse(fs.readFileSync(globalFile,'utf8'))
   globalCustom.default_agent='my-custom-role'
+  globalCustom.model='custom/model'
   globalCustom.agents['team-dev'].model='local/my-code-model'
   fs.writeFileSync(globalFile,'// preserve global comment\n'+JSON.stringify(globalCustom,null,2))
 
-  const output=run()
+  const output=run(project,true,true)
+  assert.match(output,/"switchedToAuto":false/)
   let backup=output.match(/BACKUP=(.+)/)?.[1]?.trim()
   if(backup&&process.platform==='win32'&&process.env.ASTRA_TEST_BASH)backup=backup.replace(/^\/([a-z])\//,(_,drive)=>drive.toUpperCase()+':/')
   assert.ok(backup,'Replacement should create a backup')
   assert.equal(fs.readFileSync(path.join(backup,'project','opencode.jsonc'),'utf8'),customized)
   const updated=parseConfig(fs.readFileSync(configFile,'utf8')).value
+  assert.equal(updated.default_agent,'team-lead')
+  assert.equal(updated.model,config.model)
   assert.equal(updated.agents['personal-role'].model,'local/custom')
   assert.equal(updated.personal.keep,'local-example-setting')
   assert.equal(updated.agents['team-lead'].model,'openai/previous-leader')
@@ -77,6 +101,7 @@ try{
   assert.match(fs.readFileSync(globalFile,'utf8'),/preserve global comment/)
   const afterGlobal=parseConfig(fs.readFileSync(globalFile,'utf8')).value
   assert.equal(afterGlobal.default_agent,'my-custom-role')
+  assert.equal(afterGlobal.model,'custom/model')
   assert.equal(afterGlobal.agents['team-dev'].model,'local/my-code-model')
 
   const before=fs.readFileSync(configFile,'utf8')

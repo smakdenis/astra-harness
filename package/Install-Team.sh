@@ -227,6 +227,6 @@ for ((i=0; i<count; i++)); do
 done
 
 printf 'TEAM_PROJECT=%s\nDOTS_DIRECTORY=%s\nFiles updated: %s\n' "$target" "$config_root/plugins/team-dots" "$count"
-echo 'Open TEAM_PROJECT in OpenCode Desktop 2.6.3 or verify compatibility.'
-echo 'Restart OpenCode Desktop, then start a new Team-lead / Astra High chat.'
+echo 'Open TEAM_PROJECT in OpenCode Desktop after checking compatibility with OpenCode 2.6.7.'
+echo 'Restart OpenCode Desktop and open a new chat in TEAM_PROJECT with astra-auto (astra-auto/auto).'
 echo 'Use your own existing accounts or /connect. See AI-Team-Guide.md.'

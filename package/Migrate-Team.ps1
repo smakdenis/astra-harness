@@ -289,6 +289,7 @@ try{
     Write-Host "DOTS_DIRECTORY=$(Join-Path $configRoot 'plugins/team-dots')"
     Write-Host "Updated files: $($changes.Count). Migration completed in the original project."
     Write-Host 'When active work finishes, reload/restart OpenCode Desktop.'
+    Write-Host 'To use Auto in a new chat, select astra-auto (astra-auto/auto). Set ASTRA_ENABLE_AUTO=1 during installation to switch the original team-lead project preset.'
     $result=0
 }catch{
     Write-Host ("Migration failed: "+$_.Exception.Message) -ForegroundColor Red

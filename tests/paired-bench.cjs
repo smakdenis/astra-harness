@@ -1,0 +1,313 @@
+'use strict'
+// Synthetic tasks only. No user chats, grader, answers or provider credentials in the
+// disposable project. A dry run performs no filesystem writes or model calls.
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { parseArgs } = require('node:util')
+const { createHash, randomBytes } = require('node:crypto')
+const source = path.resolve(__dirname, '../package/project')
+const autoModel = 'astra-auto/auto'
+const validRef = s => typeof s === 'string' && /^[a-zA-Z0-9._-]+\/[^\s#]+(?:#[^\s#]+)?$/u.test(s) && !s.startsWith('astra-auto/')
+const nat = n => Number.isSafeInteger(n) && n >= 0
+const check = (v, msg) => { if (!v) throw Error(msg) }
+const total = (a, fn) => a.reduce((n, r) => n + fn(r), 0)
+
+// Standalone process per turn. Independently count wire-level inference requests
+// and check the fixed assistant's actual model. Prevent hidden title/tool calls.
+async function monitor(ctx) {
+  const fixed = process.env.ASTRA_PAIR_FIXED
+  const log = row => appendFileSync(process.env.ASTRA_PAIR_LOG, JSON.stringify(row) + '\n')
+  const ref = m => m.providerID + '/' + m.id + (m.variant && m.variant !== 'default' ? '#' + m.variant : '')
+  let requests = 0
+  await ctx.session.hook('title', e => { e.result = 'Synthetic test' })
+  await ctx.session.hook('context', e => {
+    for (const k of Object.keys(e.tools)) delete e.tools[k]
+    if (fixed) e.options.maxTokens = Number(process.env.ASTRA_PAIR_OUTPUT)
+  })
+  await ctx.tool.hook('execute.before', () => { throw Error('Paired test forbids tools') })
+  await ctx.session.hook('retry', e => { e.decision = { retry:false } })
+  let allowedURL = () => false, checkedSocket = false
+  if (fixed) {
+    // Apply the same provider opt-ins as Auto. A model flag does not authorize
+    // an unlisted API account. A discovered OpenAI subscription must be OAuth.
+    await ctx.session.hook('model.request',async e=>{
+      if(e.kind!=='primary'||ref(e.model)!==fixed)throw Error('Unexpected baseline model')
+      const file=process.env.ASTRA_PAIR_POLICY
+      const p=file?policy(JSON.parse(readFileSync(file,'utf8'))):defaultPolicy
+      const id=e.model.providerID
+      const provider=(await ctx.provider.list()).data.find(p=>p.id===id)
+      if(!provider||provider.activation==='disabled')throw Error('Inactive baseline')
+      const integration=provider.integrationID??id
+      const link=await ctx.integration.connection.active(integration).catch(()=>undefined)
+      if(link?.status?.status==='needs_auth')throw Error('Baseline needs auth')
+      const explicit=p.providers.includes(id)||p.connected&&['credential','env'].includes(link?.type)
+      const subscription=!explicit&&p.discover&&id==='openai'&&integration===id&&link?.type==='credential'&&link.method==='oauth'&&
+        !/-(fast|ultrafast|flex|healthcare|pro|persistent|cyber)(-|$)/i.test(e.model.id)
+      const models=(await ctx.model.list({types:['chat']})).data
+      const candidate=inventory(models,{...p,providers:explicit||subscription?[id]:[]}).find(c=>ref(c.ref)===fixed)
+      if(!candidate)throw Error('Unauthorized baseline')
+      allowedURL=candidate.local ? isLoopback : !subscription ? null : s=>{
+        const u=new URL(s)
+        return ['https://chatgpt.com','https://api.openai.com'].includes(u.origin)&&!u.username&&!u.password
+      }
+    })
+    await ctx.session.hook('experimental.ws.handshake',e=>{
+      checkedSocket=!allowedURL||allowedURL(e.url.replace(/^ws(s?):/,'http$1:'))
+      if(!checkedSocket)throw Error('Unexpected socket')
+    })
+  }
+  const wire = e => {
+    if (e.kind !== 'primary') throw Error('Unexpected auxiliary request')
+    if (!fixed && e.model.providerID === 'astra-auto') return
+    if (fixed && ref(e.model) !== fixed) throw Error('Unexpected baseline model')
+    if (fixed && allowedURL) {
+      if(e.request?!allowedURL(e.request.url):!checkedSocket)throw Error('Unexpected baseline endpoint')
+      if(e.request)e.request=new Request(e.request,{redirect:'error'})
+    }
+    if (++requests > Number(process.env.ASTRA_PAIR_LIMIT)) throw Error('Request limit reached')
+    log({ request:ref(e.model) })
+  }
+  await ctx.session.hook('http.request', wire)
+  await ctx.session.hook('experimental.ws.send', wire)
+  if (fixed) await ctx.session.hook('experimental.idle', async e => {
+    const rows = await ctx.session.context({ sessionID:e.sessionID })
+    const answers = rows.slice(rows.findLastIndex(r => r.type === 'user') + 1).filter(r => r.type === 'assistant')
+    const last = answers.at(-1)
+    if (!e.background.length && answers.length === 1 && !last.error && last.finish === 'stop') {
+      log({ sessionID:e.sessionID, actual:ref(last.model) })
+    }
+  })
+}
+
+function setup(project) {
+  const packageConfig = JSON.parse(fs.readFileSync(path.join(source, 'opencode.jsonc'), 'utf8'))
+  const permissions = [{action:'*',resource:'*',effect:'deny'}]
+  const agents = {}
+  for (const name of ['astra-auto','astra-worker']) agents[name] = {...packageConfig.agents[name], permissions}
+  agents['astra-benchmark'] = {...agents['astra-worker'], mode:'primary'}
+  const providers = {'astra-auto':packageConfig.providers['astra-auto']}
+  fs.writeFileSync(path.join(project,'opencode.jsonc'), JSON.stringify({agents,providers,permissions}))
+  const dir = path.join(project,'.opencode','plugins')
+  for (const name of ['astra-auto','vercel-token-pass','team-quota']) {
+    fs.cpSync(path.join(source,'.opencode','plugins',name), path.join(dir,name), {recursive:true})
+  }
+  fs.mkdirSync(path.join(dir,'paired-gate'))
+  fs.writeFileSync(path.join(dir,'paired-gate','index.ts'),
+    'import { Plugin } from "@opencode/plugin"\nimport { appendFileSync,readFileSync } from "node:fs"\n' +
+    'import { policy,defaultPolicy,inventory,isLoopback } from "../astra-auto/core"\n' +
+    monitor.toString() + '\nexport default Plugin.define({id:"paired-gate",setup:monitor})\n')
+}
+
+function invoke(bin, args, cwd, env) {
+  return new Promise((resolve,reject) => {
+    const proc = spawn(bin,args,{cwd,env,stdio:['ignore','pipe','ignore'],timeout:180000,killSignal:'SIGKILL'})
+    let data = ''
+    proc.stdout.setEncoding('utf8')
+    proc.stdout.on('data', chunk => {
+      data += chunk
+      if (data.length > 4_000_000) proc.kill('SIGKILL')
+    })
+    proc.on('error', () => reject(Error('Could not launch OpenCode')))
+    proc.on('close', code => code === 0 ? resolve(data) : reject(Error('OpenCode failed or timed out')))
+  })
+}
+
+function jsonLines(s) {
+  try { return s.split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x)) }
+  catch { throw Error('Invalid JSONL telemetry') }
+}
+
+function measure({stdout, wire, trace, fixed, prior, limit}) {
+  const events = jsonLines(stdout)
+  const sessionID = events[0]?.sessionID
+  const steps = events.filter(e=>e.type === 'step_finish')
+  check(sessionID && (!prior || prior===sessionID) && events.every(e => e.sessionID===sessionID &&
+    e.type!=='error' && !e.type?.startsWith('tool')), 'Missing, mixed, failed or tool-bearing session')
+  check(steps.length===1 && steps[0].part?.reason==='stop', 'Nonterminal or duplicate root output')
+  const text = events.filter(e=>e.type==='text').map(e=>e.part.text).join('')
+  const calls = wire.filter(x=>x.request).map(x=>x.request)
+  check(calls.length<=limit, 'Call limit exceeded')
+  const step = steps[0].part
+  if (fixed) {
+    check(calls.length===1 && calls[0]===fixed && wire.length===2 &&
+      wire[1].sessionID===sessionID && wire[1].actual===fixed,'Fixed request and assistant model must match')
+    trace = [{v:1,sessionID,requests:1,accepted:true,complete:true,attempts:[
+      {role:'worker',requested:fixed,actual:fixed,requests:1,tokens:step.tokens,cost:step.cost}
+    ]}]
+  } else {
+    check(wire.length===calls.length,'Unexpected request record')
+    check(step.cost===0 && tokenCounts(step.tokens).all===0, 'Unaccounted virtual root usage')
+  }
+  const row = trace[0]
+  check(trace.length===1 && row?.v===1 && row.sessionID===sessionID && row.complete===true &&
+    typeof row.accepted==='boolean' && row.requests===calls.length && Array.isArray(row.attempts), 'Missing or incomplete accounting')
+  let cursor=0, uncached=0, all=0, cost=0
+  const attempts = row.attempts.map(a=>{
+    check(['worker','review'].includes(a.role) && nat(a.requests) && validRef(a.requested) &&
+      a.requests<=limit && (!a.requests || a.actual===a.requested), 'Unknown route or missing actual model')
+    for(let i=0;i<a.requests;i++) check(calls[cursor++]===a.requested, 'Wire count or model mismatch')
+    const counts = a.tokens==null && !a.requests ? {uncached:0,all:0} : tokenCounts(a.tokens)
+    check(a.requests ? counts.all>0 : !counts.all && !a.cost, 'Inconsistent request usage')
+    uncached+=counts.uncached
+    all+=counts.all
+    // OpenCode can report 0 for models without price metadata or subscriptions.
+    const reportedUSD=!a.requests ? 0 : Number.isFinite(a.cost)&&a.cost>0 ? a.cost : null
+    cost=cost===null||reportedUSD===null ? null : cost+reportedUSD
+    return {role:a.role,requested:a.requested,actual:a.actual,requests:a.requests,...counts,reportedUSD}
+  })
+  check(!row.accepted || !attempts.length || attempts.some(a=>a.role==='worker'&&a.requests), 'No successful worker request')
+  check(cursor===calls.length && nat(all) && (cost===null||Number.isFinite(cost)), 'Mismatched or unsafe totals')
+  return {sessionID,text,metrics:{accepted:row.accepted,requests:cursor,attempts,uncached,all,cost}}
+}
+
+function tokenCounts(t) {
+  check([t?.input,t?.output,t?.reasoning,t?.cache?.read,t?.cache?.write].every(nat), 'Incomplete token usage')
+  const uncached=t.input+t.output+t.reasoning
+  const all=uncached+t.cache.read+t.cache.write
+  check(nat(all),'Unsafe token totals')
+  return {uncached,all}
+}
+
+// Exact two-sided paired sign test (McNemar, conditional on discordant pairs).
+// Descriptive only: a hand-built suite is not a random sample of all user requests.
+function discordanceP(wins,losses){
+  const n=wins+losses
+  if(!n)return 1
+  let term=2**(-n),p=term
+  for(let i=1;i<=Math.min(wins,losses);i++){
+    term*= (n-i+1)/i
+    p+=term
+  }
+  return Math.min(1,2*p)
+}
+
+function summarize(pairs) {
+  const n = pairs.length
+  check(n>0 && new Set(pairs.map(p=>p.id)).size===n,'Missing or duplicate pairs')
+  const count = fn => pairs.filter(fn).length
+  function arm(key) {
+    const rows=pairs.map(p=>p[key])
+    const passed=count(p=>p[key].pass)
+    const latency=rows.map(r=>r.ms).sort((a,b)=>a-b)
+    const perPass = value => passed && value!==null ? value/passed : null
+    const sum = k => rows.some(r=>r[k]===null)?null:total(rows,r=>r[k])
+    const uncached=sum('uncached'),all=sum('all'),cost=sum('cost')
+    check(nat(all) && nat(uncached), 'Unsafe arm totals')
+    const firstPass=rows.every(r=>Array.isArray(r.turns))?rows.filter(r=>r.pass&&r.turns.every(t=>t.attempts.filter(a=>a.role==='worker').length<=1)).length:null
+    return {passed,firstPass,rate:passed/n,correct:count(p=>p[key].correct),accepted:count(p=>p[key].accepted),
+      requests:sum('requests'),uncached,all,reportedUSD:cost,
+      perPass:{uncached:perPass(uncached),all:perPass(all),reportedUSD:perPass(cost)},
+      p50ms:latency[Math.ceil(.50*n)-1],p95ms:latency[Math.ceil(.95*n)-1]}
+  }
+  const fixed=arm('fixed'),auto=arm('auto')
+  const wins=count(p=>p.auto.pass&&!p.fixed.pass), losses=count(p=>!p.auto.pass&&p.fixed.pass)
+  const savingPct = k => fixed.perPass[k]>0 && auto.perPass[k]!==null ? 100*(1-auto.perPass[k]/fixed.perPass[k]) : null
+  return {n,fixed,auto,wins,losses,ties:n-wins-losses,pairedExactP:discordanceP(wins,losses),qualityDelta: (wins-losses)/n,
+    falseAccepted:count(p=>p.auto.accepted&&!p.auto.correct),falseRejected:count(p=>!p.auto.accepted&&p.auto.correct),
+    savingPctPerPass:{uncached:savingPct('uncached'),all:savingPct('all'),reportedUSD:savingPct('reportedUSD')}}
+}
+
+async function benchmark({fixed,seed=randomBytes(4).readUInt32LE(),offset=0,limit,maxRequests=8,run=false,
+  authorize=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite=require('./blind-suite.cjs'),progress}={}) {
+  check(nat(seed)&&seed<=0xffffffff,'Use a 32-bit unsigned seed')
+  check(nat(maxRequests)&&maxRequests>=1&&maxRequests<=24,'--max-requests 1–24 per Auto turn')
+  // The independent suite already balances each block. Preserve its order.
+  const tasks=suite.generate(seed)
+  check(nat(offset)&&offset<tasks.length,'Invalid --offset')
+  if (!run && limit===undefined) limit=tasks.length-offset
+  check(nat(limit)&&limit>0&&limit<=tasks.length-offset,'Choose an explicit --limit between 1 and '+(tasks.length-offset))
+  const chosen=tasks.slice(offset,offset+limit)
+  check(new Set(chosen.map(t=>t.id)).size===limit && chosen.every(t=>t.turns?.length&&t.turns.every(s=>typeof s==='string'&&s.trim()&&!s.startsWith('-'))),'Invalid task suite')
+  const turns=total(chosen,t=>t.turns.length)
+  const plan={seed,offset,limit,turns,fixed,auto:autoModel,maxRequests,requestCeiling:turns*(1+maxRequests),
+    families:[...new Set(chosen.map(t=>t.kind))],suiteHash:createHash('sha256').update(JSON.stringify(chosen)).digest('hex')}
+  if(!run)return {dryRun:true,...plan}
+  check(run===true && authorize===true && validRef(fixed),'Specify --fixed provider/model#variant and --authorize-subscription-calls')
+  const output=out ? fs.openSync(out,'wx',0o600) : null
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'astra-pair-'))
+  const project=path.join(root,'project')
+  const pairs=[],sessions=new Set()
+  const report={...plan,complete:false,pairs}
+  const write=()=>{if(output!==null){const buf=Buffer.from(JSON.stringify(report,null,2)+'\n');fs.writeSync(output,buf,0,buf.length,0);fs.ftruncateSync(output,buf.length)}}
+  try {
+    write()
+    fs.mkdirSync(project)
+    setup(project)
+    const policyFile=path.join(env.XDG_CONFIG_HOME||path.join(env.HOME||os.homedir(),'.config'),'opencode','astra-auto-policy.json')
+    const snapshot=()=>fs.existsSync(policyFile)?fs.readFileSync(policyFile,'utf8'):null
+    const original=snapshot()
+    let policy
+    try { policy=JSON.parse(original??'{}') } catch { throw Error('Invalid Astra policy') }
+    const maxOutput=policy.maxOutput??4096
+    check(nat(maxOutput)&&maxOutput>=256&&maxOutput<=16384,'Invalid maxOutput')
+    for(const [index,task] of chosen.entries()){
+      const pair={id:task.id,kind:task.kind}
+      for(const key of ((index+offset)%2?['auto','fixed']:['fixed','auto'])){
+        const isFixed=key==='fixed', cap=isFixed?1:maxRequests
+        const start=Date.now(), metrics=[]
+        let sessionID, answer
+        for(const prompt of task.turns){
+          report.pending={...pair,arm:key,turn:metrics.length+1,finishedTurns:metrics}
+          const trace=path.join(root,randomBytes(12).toString('hex')+'.jsonl')
+          const wire=trace+'.wire'
+          for(const file of [trace,wire])fs.writeFileSync(file,'',{flag:'wx',mode:0o600})
+          const args=['run','--standalone','--format','json','--archived','--title','Synthetic test','--agent',isFixed?'astra-benchmark':'astra-auto',
+            '--model',isFixed?fixed:autoModel,...(sessionID?['--session',sessionID]:[]),prompt]
+          check(snapshot()===original,'Policy changed during the benchmark')
+          const stdout=await invoke(bin,args,project,{...env,ASTRA_PAIR_LOG:wire,ASTRA_PAIR_FIXED:isFixed?fixed:'',
+            ASTRA_PAIR_POLICY:original?path.resolve(policyFile):'',
+            ASTRA_PAIR_LIMIT:String(cap),ASTRA_PAIR_OUTPUT:String(maxOutput),ASTRA_BENCH_TRACE:isFixed?'':trace})
+          const measured=measure({stdout,prior:sessionID,limit:cap,fixed:isFixed?fixed:null,
+            wire:jsonLines(fs.readFileSync(wire,'utf8')),trace:jsonLines(fs.readFileSync(trace,'utf8'))})
+          if(!sessionID){
+            check(!sessions.has(measured.sessionID),'Unexpected session reuse')
+            sessions.add(measured.sessionID)
+          }
+          sessionID=measured.sessionID
+          answer=measured.text
+          metrics.push(measured.metrics)
+        }
+        const correct=suite.grade(task,answer)===true,accepted=metrics.every(m=>m.accepted)
+        pair[key]={pass:correct&&accepted,correct,accepted,ms:Date.now()-start,requests:total(metrics,m=>m.requests),
+          uncached:total(metrics,m=>m.uncached),all:total(metrics,m=>m.all),
+          cost:metrics.some(m=>m.cost===null)?null:total(metrics,m=>m.cost),turns:metrics}
+      }
+      pairs.push(pair)
+      delete report.pending
+      write()
+      progress?.(pairs.length,limit)
+    }
+    report.summary=summarize(pairs)
+    report.byKind=Object.fromEntries(plan.families.map(kind=>[kind,summarize(pairs.filter(t=>t.kind===kind))]))
+    report.complete=true
+    write()
+    return report
+  } catch(e) {
+    if(report.pending){
+      write()
+      const {id,arm,turn}=report.pending
+      throw Error([id,arm,'turn',turn,e.message].join(' '))
+    }
+    throw e
+  } finally {
+    if(output!==null)fs.closeSync(output)
+    fs.rmSync(root,{recursive:true,force:true})
+  }
+}
+
+async function cli() {
+  const {values:v}=parseArgs({options:{
+    fixed:{type:'string'},seed:{type:'string'},offset:{type:'string'},limit:{type:'string'},out:{type:'string'},run:{type:'boolean'},
+    'dry-run':{type:'boolean'},'authorize-subscription-calls':{type:'boolean'},'max-requests':{type:'string'}
+  }})
+  check(!v.run||(!v['dry-run']&&v.out),'Use --run with a new --out path, never with --dry-run')
+  const num=s=>s===undefined?undefined:Number(s)
+  const r=await benchmark({fixed:v.fixed,seed:num(v.seed),offset:num(v.offset),limit:num(v.limit),maxRequests:num(v['max-requests']),
+    run:v.run,authorize:v['authorize-subscription-calls'],out:v.out,progress:(n,total)=>console.error(n+'/'+total)})
+  console.log(JSON.stringify(r.dryRun?r:{seed:r.seed,complete:r.complete,summary:r.summary,byKind:r.byKind},null,2))
+}
+
+module.exports={benchmark,measure,summarize}
+if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1})

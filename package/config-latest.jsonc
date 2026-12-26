@@ -8,8 +8,8 @@
       "tokens": 15000
     }
   },
-  "model": "openai/gpt-6.3-astra#high",
-  "default_agent": "team-lead",
+  "model": "astra-auto/auto",
+  "default_agent": "astra-auto",
   "permissions": [
     {
       "action": "external_directory",

@@ -276,7 +276,7 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("model.request",async event=>{
-      if(event.agent!=="astra-worker"||!isTracked(event.model.providerID))return
+      if(!["astra-worker","astra-benchmark"].includes(event.agent)||!isTracked(event.model.providerID))return
       const provider=event.model.providerID
       const snapshot=await get(provider)
       rememberSession(event.sessionID,provider)
