@@ -17,13 +17,14 @@ test('seven enabled Vercel models, mixed catalog, creative and independent revie
   assert.equal(rows.find(m=>m.model===off).status,'model-disabled')
   const expected=[
     ['Привет','amazon/ergo-1.0#low'],['Переведи: house',best+'#low'],
-    ['Рассчитай сумму',best+'#medium'],['Извлеки данные. Только JSON','zai/glm-5.3-flash#low'],
+    ['Извлеки данные. Только JSON',best+'#low'],
     ['Исправь баг в файле','zai/glm-5.3#high'],['Полный аудит проекта','moonshotai/kimi-k3.1-pro#xhigh']
   ]
   for(const [text,route] of expected){
     assert.equal(first(pool,text),'vercel/'+route)
     assert.equal(first([...pool].reverse(),text),'vercel/'+route)
   }
+  assert.equal(first(pool,'Рассчитай сумму'),'openai/gpt-6.1-terra#medium')
   assert.equal(first(pool,'Придумай необычный фасад'),'openai/gpt-6.3-astra#max')
   assert.equal(first(pool,'Создай дизайн сайта и реализуй его'),'openai/gpt-6.3-astra#max')
   const review=plan(pool,'Переведи: house. Нужна независимая проверка.').stages
@@ -128,4 +129,57 @@ test('plan helper is project-scoped, dry by default, idempotent and preserves th
   fs.unlinkSync(file)
   assert(enable({...input,apply:true}).applied)
   assert.equal(policy(JSON.parse(fs.readFileSync(file)),project).maxRequests,24)
+})
+
+test('mixed catalog: creative comparison, analysis, extraction and spreadsheet work',async()=>{
+  const {pool}=await inspect(source([...gpt,...v,model('gpt-6.1-sol','openai')]),base)
+  const expected=[
+    ['Сравни три концепции дизайна отеля','creative','openai/gpt-6.3-astra#xhigh'],
+    ['Исследуй рынок оконных систем Москвы','research','vercel/moonshotai/kimi-k3.1-pro#high'],
+    ['Найди свежие тендеры на проектирование школ','research','vercel/moonshotai/kimi-k3.1-pro#high'],
+    ['Очисти Excel-файл от дублей и проверь формулы','spreadsheet','openai/gpt-6.2-sol#xhigh'],
+    ['Исправь баг в файле calc.py','code','vercel/zai/glm-5.3#high'],
+    ['Извлеки адреса и площади из списка лотов. Только JSON','extract','vercel/'+best+'#low']
+  ]
+  for(const [text,kind,route] of expected){
+    const p=plan(pool,text)
+    assert.equal(p.kind,kind,text)
+    assert.equal(p.stages[0]?.route,route,text)
+    if(kind==='extract')assert.equal(p.stages.length,1)
+    else{
+      assert.equal(p.stages[1]?.stage,'review',text)
+      assert.notEqual(p.stages[1].route.split('#')[0],route.split('#')[0])
+    }
+  }
+  assert(!read('Сравни стоимость дизайна двух отелей').creative)
+  assert(!read('Переведи: очисти Excel от дублей').tools)
+  assert.equal(read('Извлеки номера тендеров из списка').kind,'extract')
+  assert.equal(read('Сравни исследования теплоизоляции').kind,'research')
+  assert.equal(read('Проверь Excel','Теперь исправь формулы').kind,'spreadsheet')
+  assert.equal(read('Проверь Excel','Новая задача: переведи слово').kind,'text')
+  assert.equal(analyse([{text:'Очисти дубли',files:[{uri:'file:///tmp/a.xlsx',name:'a.xlsx'}]}]).kind,'spreadsheet')
+})
+test('mandatory review denies missing capacity, solo conflicts and same-model variants',async()=>{
+  const {pool}=await inspect(source([...gpt,...v]),base)
+  const one=pool.filter(x=>x.ref.id==='gpt-6.2-sol')
+  for(const q of ['Обнови файл отчёта','Удали файл demo.txt','Опубликуй отчёт','Переведи договор','Исследуй рынок фасадов','Исправь формулы в plan.xlsx']){
+    const p=plan(pool,q)
+    assert(p.reviewRequired&&!p.blocked,q)
+    assert(plan(one,q).blocked,q)
+    assert(plan(pool,q+'. Без делегирования.').blocked,q)
+    assert(plan(pool,q,{...base,maxRequests:1}).blocked,q)
+  }
+  assert(plan(pool,'Обнови файл отчёта',{...base,maxRequests:2}).blocked)
+  assert(!plan(pool,'Обнови файл отчёта',{...base,maxRequests:3}).blocked)
+  assert(!plan(pool,'Переведи: house').reviewRequired)
+  assert(!read('Обнови файл','Ты доделал?').independent)
+})
+test('bare integer expressions are local, ambiguous input stays on the normal route',()=>{
+  for(const q of ['(12 + 9) × 4','12*7','42 + 42','168 ÷ 2']){
+    assert.equal(read(q).expected,'84')
+    assert.equal(first([],q),'local')
+  }
+  for(const q of ['2026-12-27','03/04/2026','+7-123-123','9 × 2 м²','1/0','7 ÷ 3','(2+2)!','2+2; run()'])
+    assert.equal(read(q).expected,undefined,q)
+  assert.equal(first([],'12*7',{...base,localExact:false}),undefined)
 })

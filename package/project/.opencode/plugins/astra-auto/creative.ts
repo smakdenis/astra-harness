@@ -88,12 +88,17 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   const nominal=/^(?:UI(?:\/UX)?|UX|презентаци[яи]|интерьер[ыа]?|фасад[ыа]?|архитектура|нейминг|слоган[ы]?|генерация идей|арт[ -]?дирекшн|визуальная концепция|дизайн|редизайн|мудборд|логотип)(?!\p{L})/iu.test(x)
   if(nominal&&/сколько|стоимост|площадь|рассчитай|что (?:это|такое)|опечатк|исправь баг/iu.test(x)&&!creativeVerb.test(x))
     return {...base,implementation:false}
-  const creative=nominal||creativeVerb.test(x)||expressive||original&&!!prior||
+  // Critiquing design concepts is design work. Comparing quotes, costs
+  // or implementation details for the same project is not.
+  const critique=/^(?:сравни|оцени|сопоставь|разбери|проанализируй|compare|evaluate|critique)\s/iu.test(x)&&
+    /дизайн|айдентик|композиц|палитр|типограф|мудборд|визуальн|интерьер|фасад|\b(?:design|visual|layout|interior|facade)\b/iu.test(x)&&
+    !/стоимост|смет|бюджет|цен[ауые]|договор|сроки|расход|площад|\b(?:price|cost|budget|contract)\b/iu.test(x)
+  const creative=critique||nominal||creativeVerb.test(x)||expressive||original&&!!prior||
     /^(?:уникальная архитектурная|сложная визуальная|нестандартные решения)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
     /^(?:идеи для|концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
   if(!creative||build&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}
   const premium=expressive||original&&d!=="ideas"||/арт[ -]?дирек|глубок.{0,14}переосмысл|нестандартн.{0,20}решени|art direction/iu.test(x)
-  return {...base,creative:{domain:d,effort:premium?"max":d==="ideas"?"high":"xhigh",
+  return {...base,creative:{domain:d,effort:premium?"max":critique?"xhigh":d==="ideas"?"high":"xhigh",
     reason:expressive?"expressive":premium?"direction":d==="ideas"?"ideation":"design",mixed:build}}
 }
 

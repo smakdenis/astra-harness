@@ -253,6 +253,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         await checkpoint(r)
       }
     }else if(!/^(?:read|glob|grep|list|question)$/i.test(e.tool)){
+      // A provider can disappear between planning and a model's tool call.
+      if(r.task.independent){
+        const live=await candidates(await loadPolicy())
+        if(r.cancelled||!critics(live,r.task,r.policy,[],r.candidate,0,r.limits.requests-r.requests).reviewer)
+          throw new ToolError({message:"Astra Auto: mandatory reviewer unavailable before mutation"})
+      }
       if(e.tool==="shell")r.shellCount=(r.shellCount??0)+1
       r.mutations++
       await checkpoint(r)
@@ -353,7 +359,15 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const record:Attempt={stage:r.phase??r.stage,role:review?"review":"worker",requested:refKey(r.candidate.ref),actual:null,requests:0,tokens:null,cost:null}
     r.attempts.push(record)
     // Fresh runtime inventory immediately before each admission.
-    const refreshed=select(await candidates(await loadPolicy()),r.task,r.policy).ranked.find(x=>x.key===record.requested)?.candidate
+    const live=await candidates(await loadPolicy())
+    if(!review&&r.phase!=="concept"&&r.task.independent){
+      const left=r.limits.requests-r.requests-(r.task.tools?2:1)
+      if(!critics(live,r.task,r.policy,[],r.candidate,0,left).reviewer){
+        r.issue="для обязательной проверки не хватает запросов или отдельной модели"
+        throw Error(r.issue)
+      }
+    }
+    const refreshed=select(live,r.task,r.policy).ranked.find(x=>x.key===record.requested)?.candidate
     if(!refreshed||refreshed.local!==r.candidate.local||refreshed.alias!==r.candidate.alias||
       refreshed.subscription!==r.candidate.subscription){r.issue="выбранная модель недоступна";throw Error(r.issue)}
     r.candidate=refreshed
@@ -739,8 +753,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const reasons=[...new Set(Object.values(plan.skip))].map(k=>hints[k]).filter(Boolean)
       return errorText("Нет разрешённой совместимой модели. "+(reasons.length?reasons.join(", ")+". ":"")+"Проверь подключения, лимиты и astra-auto-policy.json. Список для проверки — «Astra: модели».")
     }
-    if(!first||task.independent&&p.maxRequests<2)
-      return errorText("Для независимой проверки нужны две разные совместимые модели и достаточный лимит. Задача не запущена.")
+    if(!first)
+      return errorText("Для независимой проверки нужны две разные совместимые модели и достаточный лимит запросов. Задача не запущена.")
     // A durable immutable claim: failure after admission is never automatically replayed on restart.
     const old=await ctx.storage.get(key)
     if(old)return errorText("Этот ход уже был запущен. Для повторной попытки явно отправь новый запрос; проверь частичные изменения.")
@@ -915,7 +929,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         r.candidate=reviewer
         const original=r.task;r.task=technical
         try{
-          const rubric=task.creative?(critic?"Проверь технические требования, согласованность с файлами и возможные регрессии. ":
+          const rubric=task.kind==="spreadsheet"?"Проверь сохранность исходных данных, листов и формул, обоснованность удаления дублей и фактическую проверку результата. ":
+            task.kind==="research"?"Проверь источники, актуальность, даты и соответствие выводов данным. Не подтверждай неподтверждённые результаты поиска. ":
+            task.creative?(critic?"Проверь технические требования, согласованность с файлами и возможные регрессии. ":
             "Оцени соответствие брифу, конкретность и оригинальность решения. Учитывай технические ограничения. Не отклоняй за субъективный вкус. "):""
           const prompt=blind?independentPrompt(material):rubric+reviewPrompt(material,reviewInput)
           const review=await runChild(parent,r,prompt,files,true)

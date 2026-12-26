@@ -17,7 +17,7 @@ export function policy(value:unknown,directory?:string):Policy {
   if(typeof byKind!=="object"||byKind===null||Array.isArray(byKind))throw Error("Invalid preferByKind")
   const preferByKind:Record<string,string[]>={}
   for(const [k,a] of Object.entries(byKind)){
-    if(!["code","text","math","extract","vision","research","creative"].includes(k))throw Error("Invalid task class")
+    if(!["code","text","math","extract","vision","research","creative","spreadsheet"].includes(k))throw Error("Invalid task class")
     preferByKind[k]=list(a,k)
   }
   for(const k of ["research","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
@@ -81,8 +81,13 @@ const inlineCodeRe=/\b(?:const|let|var|function|def|func)\s+[\w$]+\s*[=(,:]|\bse
 const transformRe=/^(?:переведи(?:те)?(?!\s+(?:код|скрипт|функци))|перефразируй|translate(?!\s+(?:code|function|script))|rephrase)(?:\s|:)/iu
 const amountRe=/расч[её]т|рассчитай|посчитай|пересчитай|вычисли|\b(?:calculate|compute|subtotal|total cost|minimum cost|weighted average)\b|смет|бюджет|(?<!\p{L})сколько(?!\p{L})|стоимост|площадь|процент|итогов|(?:общ[а-я]+|итог[а-я]*|полученн[а-я]+)\s+сумм|(?:минимум|минимальн[а-я]+|сумм[а-я]*|итог)\s+(?:затрат|расход|платеж|в рубл)|(?:дешевле|выгоднее)|\d\s*%\s*(?:скидк|наценк)|\d\s*(?:₽|рубл)[^\n]{0,60}(?:скидк|доставк|ндс|итог)/iu
 
+const sheetRe=/\b(?:excel|xlsx?|xlsm|spreadsheet|workbook|google sheets)\b|эксел|электронн.{0,8}таблиц|(?:лист|формул|дубл).{0,40}таблиц|таблиц.{0,40}(?:лист|формул|дубл)/iu
+const sheetEdit=/^(?:(?:пожалуйста|теперь|please)[, ]+)?(?:очисти|удали|убери|обнови|измени|исправь|создай|добавь|перенеси|скрой|объедини|пересчитай|замени|clean|deduplicate|update|edit|create|fix|remove|merge)\s/iu
+const analysisRe=/исследуй|исследовани[еяй]|анализ рынка|обзор рынка|изучи рынок|(?:найди|поищи|подбери|собери|отбери|проанализируй).{0,80}(?:тендер|закупк|торги|аукцион|конкурент|поставщик)|\b(?:research|market analysis|market overview|(?:find|search for|compare) .{0,60}(?:tenders|suppliers|studies))\b/iu
 function classify(text:string){
   if(transformRe.test(text)&&!fileRe.test(text))return "text"
+  if(sheetRe.test(text))return "spreadsheet"
+  if(analysisRe.test(text)&&!/^(?:извлеки|extract)/iu.test(text))return "research"
   if(/(?:падени[ея]|сбо[йя]|ошибк[аи]|провал) (?:юнит[- ]|интеграционных |авто)?тестов|(?:падают|падали|упали|не проходят) (?:авто)?тесты|тесты (?:падают|упали|не проходят)|архитектур[ауые] (?:модуля|импорта|приложения|микросервисов)|\b(?:failing tests?|test failures?|tests? (?:fail|failed|are failing)|import architecture)\b/iu.test(text))return "code"
   if(languageRe.test(text)||programmingRe.test(text)||inlineCodeRe.test(text)||
     ambiguousLanguageRe.test(text)&&programmingContextRe.test(text))return "code"
@@ -174,7 +179,12 @@ export function exact(q:string):string|undefined{
   // Split once to avoid nested whitespace backtracking on malformed input.
   // Never strip a possible factorial sign from an arithmetic expression.
   const calc=/^(?:посчитай|вычисли|рассчитай|calculate|compute)\s*:?/iu.exec(request)
-  if(!calc)return
+  if(!calc){
+    // Bare integer arithmetic only. Avoid dates, phone numbers and IDs.
+    if(!/^[\d()+*×/÷− \t-]+$/u.test(request)||/^\+|^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}$/u.test(request))return
+    if(!/[+*×÷]|\s[-−/]\s/u.test(request))return
+    return integerExpression(request)
+  }
   const rest=request.slice(calc[0].length).trim()
   const math=/^[\d()+*×/÷−\s-]+/u.exec(rest)
   if(!math)return
@@ -304,7 +314,9 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       /^(?:запусти|установи|удали(?! (?:повтор|дубликат|пробел|символ|запят|слово|строку из текста))|отправь|опубликуй|install|deploy|publish|run |delete |send )/iu.test(q))
     t.risk ||= sensitiveRe.test(raw)
     t.complex ||= q.length>500||/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
-    const kind=classify(q)
+    const sheet=files.some(f=>/\.xls[xm]?$/iu.test(f.name??""))||continuation&&t.kind==="spreadsheet"
+    const kind=sheet?"spreadsheet":classify(q)
+    if(!data&&kind==="spreadsheet"&&sheetEdit.test(q)&&!transformRe.test(q))t.tools=true
     const hints=data?{}:intent(q,t.creative,rules)
     if(hints.choice)t.choice=hints.choice
     if(hints.avoid)t.avoid=hints.avoid
@@ -321,7 +333,8 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     if((hints.creative?.mixed||hints.implementation)&&/(?:^|[\s,])(?:реализуй|сверстай|внедри|implement|build)(?!\p{L})/iu.test(q))t.tools=true
     // Keep an explicit change of task type across terse follow-ups. A new task
     // starts from a clean slate even when the previous task included code.
-    if(t.modalities.length)t.kind="vision"
+    if(kind==="spreadsheet"){t.kind=kind;t.creative=undefined}
+    else if(t.modalities.length)t.kind="vision"
     else if(t.creative?.mixed||t.implementation)t.kind="code"
     else if(t.creative)t.kind="creative"
     else if(kind!=="text"||!continuation||t.kind==="creative")t.kind=kind
@@ -339,7 +352,13 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       expected:undefined,createExact:undefined,strict:undefined,creative:undefined,implementation:false})
   }
   if(t.expected!==undefined&&!t.modalities.length)t.textOnly=true
+  if(t.kind==="text"&&t.tools&&fileRe.test(t.goal)&&actionRe.test(t.goal))t.complex=true
   if(t.textOnly){t.tools=false;t.noNetwork=true;t.noWrite=true}
+  // A new exact file is independently read back byte-for-byte. Status reports
+  // and deterministic local answers do not execute the historical task.
+  if(!t.statusOnly&&!t.createExact&&t.expected===undefined&&
+     (t.risk||t.tools&&!t.noWrite||t.kind==="spreadsheet"||t.kind==="research"||t.implementation))
+    t.independent=true
   return t
 }
 // A plain one-turn message already contains every user instruction. Keep the
@@ -395,9 +414,9 @@ export function compactSystem<T extends {text:string;metadata?:unknown}>(part:T)
   return {...part,text:kept.map(x=>x.text).join("\n\n"),metadata:{...meta,experimental:{...meta.experimental,instructions:kept}}}
 }
 export function complexity(t:Task){
-  if(t.implementation||t.creative?.mixed||t.risk||t.complex&&t.tools||t.bytes>40000)return 3
-  if(t.complex||t.tools||t.modalities.length||t.kind==="code"||t.bytes>5000)return 2
-  if(t.kind==="math"&&t.expected===undefined||t.last!==t.goal||t.bytes>600||t.kind==="research")return 1
+  if(t.kind==="spreadsheet"||t.implementation||t.creative?.mixed||t.risk||t.complex&&t.tools||t.bytes>40000)return 3
+  if(t.kind==="research"||t.complex||t.tools||t.modalities.length||t.kind==="code"||t.bytes>5000)return 2
+  if(t.kind==="math"&&t.expected===undefined||t.last!==t.goal||t.bytes>600)return 1
   return 0
 }
 export function wantsReview(t:Task){return !t.solo&&(t.independent||!t.statusOnly&&(!!t.creative||complexity(t)>=2))}
@@ -453,14 +472,15 @@ function specialty(c:Candidate,t:Task,tier:number):number|undefined {
   const mimo=/^mimo(?:-|$)/.test(id)
   if(!deep&&!kimi&&!glm&&!ergo&&!mimo&&!flash&&!pro)return
   if(t.creative)return (kimi&&pro?0.25:kimi||glm&&!flash?0.7:flash?3:1.5)
-  if(t.risk||t.implementation||t.kind==="code"&&tier===3)
+  if(t.risk||t.implementation||t.kind==="spreadsheet"||tier===3&&(t.kind==="code"||t.kind==="text"&&t.tools))
     return flash||ergo?2:0.35
   if(t.kind==="vision")return kimi&&pro?-0.4:glm&&!flash?-0.2:0.3
-  if(t.kind==="research"||t.bytes>12000)
+  if(t.kind==="research"||t.bytes>12000&&t.kind!=="extract")
     return kimi&&pro?-0.6:kimi?-0.35:pro?-0.1:flash||ergo?2:0.35
   if(t.kind==="code"||t.tools)return glm&&!flash?-0.5:deep&&!flash?-0.2:flash||ergo?1.7:0.4
-  if(t.kind==="math")return deep?-0.6:glm&&!flash?-0.1:0.4
-  if(t.kind==="extract"||t.strict==="json")return glm&&flash?-0.65:deep&&flash?-0.5:flash?-0.25:0.45
+  if(t.kind==="math")return deep?0.1:glm&&!flash?0.2:0.4
+  if(t.kind==="extract")return deep&&flash?-0.65:glm&&flash?-0.5:flash?-0.25:0.45
+  if(t.strict==="json")return glm&&flash?-0.65:deep&&flash?-0.5:flash?-0.25:0.45
   if(tier>=2)return kimi&&pro?-0.3:flash||ergo?1.5:0.35
   if(/^(?:переведи|translate|перефразируй|rephrase)(?:\s|:)/iu.test(t.goal))
     return deep&&flash?-0.55:flash?-0.3:kimi?-0.15:0.3
@@ -567,7 +587,7 @@ export function reviewTask(t:Task,extraBytes=0,art=false):Task{
 }
 export function canReview(worker:Candidate,other:Candidate,t:Task,p:Policy){
   return worker.alias!==other.alias&&(worker.ref.providerID===other.ref.providerID||
-    p.crossProviderReview&&!t.risk&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
+    p.crossProviderReview&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
 }
 export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){
   const original=catalog
@@ -594,7 +614,10 @@ export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[
   const plan=select(catalog,task,p,obs)
   const reviews=source.independent
     ?select(original,reviewTask(source),p,obs).ranked:[]
-  const first=source.independent?plan.ranked.find(w=>reviews.some(x=>canReview(w.candidate,x.candidate,source,p))):plan.ranked[0]
+  const minimum=(concept?1:0)+(source.tools?2:1)+1
+  const first=!source.independent?plan.ranked[0]:
+    source.solo||resources(source,p).requests<minimum?undefined:
+    plan.ranked.find(w=>reviews.some(x=>canReview(w.candidate,x.candidate,source,p)))
   return {task,first,plan,concept}
 }
 // Prefer another family to a dated revision of the same upstream model.
@@ -623,7 +646,7 @@ export function preview(catalog:Candidate[],source:Task,p:Policy,obs:Observation
     {stage:concept?"implementation":"execution",route:first!.key},
     ...(critic?[{stage:"design-review",route:refKey(critic.ref)}]:[]),
     ...(reviewer?[{stage:"review",route:refKey(reviewer.ref)}]:[])]
-  return {version:VERSION,mode:"preview",requests:0,kind:source.kind,tier:complexity(source),creative:source.creative??null,
+  return {version:VERSION,mode:"preview",requests:0,reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:source.creative??null,
     requested:source.choice??null,substitution:!!source.choice&&!!first&&!matchesRequest(source,first.candidate),
     budget,stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
 }

@@ -172,7 +172,7 @@ async function main(){
     for(const id of ['worker','judge'])assert(calls.some(c=>c.model===id&&c.messages.includes('FILE-ALPHA')),id+' must receive attachment bytes')
     console.log('RC7_HOST_OK remote HTTP upload reached worker and independent judge')
     await scenario('multistep')
-    const multi=await prompt('Исправь код в файле calc.py за несколько шагов. Нужна независимая проверка.')
+    const multi=await prompt('Исправь код в файле calc.py за несколько шагов.')
     assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')
     assert.match(multi.out,/Astra Auto · выполнено/)
     assert.match(multi.out,/fixture\/worker#high ×3.*fixture\/judge#high ×1.*токены: вход 8, выход 8/)
@@ -211,7 +211,7 @@ async function main(){
     assert.match(budget.out,/Запросы 2\/3/)
     console.log('RC7_HOST_OK hard budget and review reservation')
     await scenario('reviewDown')
-    const failedReview=await prompt('Исправь код в файле scratch.txt. Нужна независимая проверка.')
+    const failedReview=await prompt('Исправь код в файле scratch.txt.')
     assert.match(failedReview.out,/Этап проверки.*HTTP 503/s)
     assert.match(failedReview.out,/Выполнено/)
     const before=calls.length

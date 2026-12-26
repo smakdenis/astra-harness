@@ -51,7 +51,8 @@ test('offline forecasts honor empty, partial and unbranded catalogs',()=>{
   const pool=inventory([{providerID:'fixture',id:'custom',enabled:true,capabilities:{input:['text'],output:['text'],tools:true},limit:{context:65536,output:8192}}],p)
   const v=compatibility(pool,p)
   assert.equal(v.eligible,1)
-  assert(v.forecasts.every(f=>f.stages.length===1&&f.stages[0].route==='fixture/custom'))
+  assert.deepEqual(v.forecasts.map(f=>f.blocked),[false,true,false])
+  assert.deepEqual(v.forecasts.map(f=>f.stages.map(s=>s.route)),[['fixture/custom'],[],['fixture/custom']])
 })
 test('only allowlisted counters and model fingerprints, cache totals match benchmark, missing usage stays unknown',()=>{
   const a={requested:'private/name#high',actual:'private/name#high',role:'worker',requests:1,

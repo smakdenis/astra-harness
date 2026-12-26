@@ -145,6 +145,10 @@ async function main(){
     console.log('REAL_HOST_OK: no available approved models yields no calls.')
     await fs.writeFile(policyFile,JSON.stringify({localProviders:['mock-write'],prefer:['mock-write'],maxRequests:3,maxOutput:1024}))
     const writeStart=calls.length
+    const unsafe=await run('Очисти Excel-файл от дублей и проверь формулы')
+    assert.match(read(unsafe),/независимой проверки/)
+    assert.equal(calls.length,writeStart,'No model call or mutation without a second model')
+    console.log('REAL_HOST_OK: mandatory spreadsheet review unavailable, zero worker calls')
     const wrote=await run('Создай файл fixture.txt с точным содержимым:\nverified fixture\n')
     const wout=wrote.filter(x=>x.type==='text').map(x=>x.part.text).join('')
     assert.match(wout,/содержимое проверено|Содержимое проверено/,JSON.stringify({wout,calls:calls.slice(writeStart)}))
