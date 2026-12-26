@@ -8,7 +8,7 @@ assert(bin && path.isAbsolute(bin),'Set OPENCODE_BIN to the absolute path of the
 const {WebSocketServer}=require(require.resolve('ws',{paths:[path.dirname(bin),__dirname]}))
 const source=path.resolve(__dirname,'../package/project')
 const provider='fixture-ws',model='gpt-6.2-sol'
-const variants=['low','xhigh'].map(id=>({id,settings:{reasoningEffort:id}}))
+const variants=['low','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
 
 function respond(socket,id,modelID,text){
   let sequence=0
@@ -37,13 +37,14 @@ async function main(){
     OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   const calls=[],httpCalls=[]
-  let answer='4'
+  let answer='4',creative=false
   const server=http.createServer((req,res)=>{httpCalls.push(req.url);res.writeHead(400);res.end()})
   const wss=new WebSocketServer({server})
   wss.on('connection',(socket,request)=>socket.on('message',buffer=>{
     const f=JSON.parse(buffer.toString())
     calls.push({path:request.url,type:f.type,model:f.model,effort:f.reasoning?.effort,max:f.max_output_tokens,tools:f.tools?.length??0})
-    respond(socket,calls.length,f.model,answer)
+    const isReview=creative&&JSON.stringify(f.input).includes('Независимая проверка.')
+    respond(socket,calls.length,f.model,isReview?'{"verdict":"pass","defects":[]}':answer)
   }))
   try{
     await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
@@ -52,7 +53,7 @@ async function main(){
     await fs.cp(path.join(source,plugin),path.join(project,plugin),{recursive:true})
     const shipped=JSON.parse(await fs.readFile(path.join(source,'opencode.jsonc'),'utf8'))
     const definition={name:'Sol fixture',limit:{context:64000,output:8192},capabilities:{tools:false,input:['text'],output:['text']},variants}
-    const mock={name:'WS loopback',package:'@opencode/ai/providers/openai/responses',models:{[model]:definition,'gpt-6.1-terra':{...definition,name:'Terra fixture'}},
+    const mock={name:'WS loopback',package:'@opencode/ai/providers/openai/responses',models:{[model]:definition,'gpt-6.3-astra':{...definition,name:'Astra fixture'},'gpt-6.1-terra':{...definition,name:'Terra fixture'}},
       settings:{baseURL:'http://127.0.0.1:'+server.address().port+'/v1',transport:'websocket',apiKey:'fixture-only'}}
     const config={model:'astra-auto/auto',default_agent:'astra-auto',
       agents:{'astra-auto':shipped.agents['astra-auto'],'astra-worker':shipped.agents['astra-worker']},
@@ -97,6 +98,20 @@ async function main(){
     await check('xhigh')
     await check('low',{wrong:true})
     await check('low',{automatic:true})
+    creative=true;answer='Городской маяк'
+    const start=calls.length
+    env.ASTRA_BENCH_TRACE=path.join(home,'creative.jsonl')
+    await fs.writeFile(env.ASTRA_BENCH_TRACE,'',{mode:0o600,flag:'wx'})
+    const live=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',
+      'Сделай так, чтобы от этого здания невозможно было оторвать взгляд'],{cwd:project,env,timeout:60000})
+    const frames=calls.slice(start)
+    assert.match(live.stdout,/Astra Auto · принято/)
+    assert.deepEqual(frames.map(f=>[f.model,f.effort,f.tools]),[['gpt-6.3-astra','max',0],[model,'high',0]])
+    assert.deepEqual(httpCalls,[])
+    const trace=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))
+    assert(trace.complete&&trace.accepted&&trace.requests===2)
+    assert.deepEqual(trace.attempts.map(x=>x.actual),frames.map(f=>provider+'/'+f.model+'#'+f.effort))
+    console.log('RC8_WS_OK implicit architecture goal actually sent Astra max, independent Sol high, no classifier call')
     console.log('REAL_WS_OK: shipped Astra Auto, auto-discovered Terra low and preferred Sol low/xhigh confirmed on wire; incorrect 5 rejected, maxRequests=1 enforced, zero HTTP fallback.')
   }finally{
     for(const client of wss.clients)client.terminate()

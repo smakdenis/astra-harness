@@ -14,6 +14,7 @@ $backup=$null
 $staging=$null
 $files=@(
     '.opencode/plugins/astra-auto/core.ts',
+    '.opencode/plugins/astra-auto/creative.ts',
     '.opencode/plugins/astra-auto/deterministic.ts',
     '.opencode/plugins/astra-auto/index.ts',
     '.opencode/plugins/astra-images/index.ts',

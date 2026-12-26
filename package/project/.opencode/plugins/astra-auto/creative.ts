@@ -1,0 +1,81 @@
+// Local, explainable intent signals. They never add a provider or a permission.
+export type Creative = {domain:"ideas"|"story"|"space"|"visual"; effort:"high"|"xhigh"|"max"; reason:"ideation"|"design"|"direction"|"expressive"; mixed:boolean}
+export type Choice = {family?:string; generation?:string; route?:string; effort?:string; required:boolean}
+export type Intent = {creative?:Creative; choice?:Choice; avoid?:Choice; implementation?:boolean}
+export const familyRe=/(?:^|-)gpt-(\d+)(?:\.(\d+))?-(terra|sol|luna|astra)(?:-|$)/i
+const names:Record<string,string>={"астра":"astra","сол":"sol","терра":"terra","луна":"luna"}
+const levels:Record<string,string>={"макс":"max","хай":"high","иксхай":"xhigh"}
+
+// Recognize an instruction at a clause boundary, never just a model name in prose.
+function choice(text:string):Choice|undefined {
+  const matches=text.matchAll(/(?:^|[.!?;\n,]\s*|(?<!\s)\s+и\s+)(?:(?:пожалуйста[ ,]+)?(?:используй(?:те)?|выбери|задействуй|возьми|use|select|модель\s*:|model\s*:)\s+)?(только\s+|only\s+)?(?:(?:gpt[- ]?)?(\d+(?:\.\d+)?)?[- ]?(astra|sol|terra|luna|астра|сол|терра|луна)(?:[ #_-]+(xhigh|high|medium|low|none|max|макс|хай|иксхай))?|([a-z0-9._-]+\/[a-z0-9._/-]+(?:#[a-z0-9._-]+)?))(?=$|[\s:;,.!?])/giu)
+  let result:Choice|undefined
+  for(const match of matches){
+    const [sentence,only,generation,name,effort,rawRoute]=match
+    const route=rawRoute?.replace(/\.$/,"")
+    if(!only&&!/(используй|выбери|задействуй|возьми|\buse\b|\bselect\b|модель\s*:|model\s*:)/iu.test(sentence)&&
+       !(match.index===0&&effort&&text.slice(sentence.length).startsWith(":")))continue
+    // Ordinary filesystem paths after “use” are not model requests.
+    if(route&&!/модель|model/iu.test(sentence)&&!route.includes("#"))continue
+    const family=name?.toLowerCase(),level=effort?.toLowerCase()
+    result={family:names[family]??family,generation,effort:levels[level]??level,route,required:!!only}
+  }
+  return result
+}
+export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string,ignoreEffort=false){
+  if(pin.route)return pin.route===key||(!pin.route.includes("#")||ignoreEffort)&&pin.route.split("#")[0]===key.split("#")[0]
+  const family=familyRe.exec(alias)
+  return !!family&&family[3]===pin.family&&(!pin.generation||pin.generation===[family[1],family[2]].filter(Boolean).join("."))&&
+    (ignoreEffort||!pin.effort||pin.effort===variant?.toLowerCase())
+}
+export const designFollow=/^(?:(?:а |давай |теперь )?(?:реализуй|сверстай|воплоти|доработай|бер[её]м|оставляем|выбираю|развей|раскрой|сделай (?:его|е[её]|это|теплее|смелее|спокойнее|дороже|светлее|темнее|выразительнее))|вариант [1-9]|(?:make it|implement it|go with|refine it)\b)/iu
+const creativeVerb=/(?:придум|предлож|созда[йт]|создание|разработ|спроектиру|нарису|сочини|напиши|продум|подбери|подготовь|сгенерир|сделай|переосмысл|сформиру|доработай|развей|переделай|хочу|нуж(?:ен|на|но|ны)|давай|набросай|преврати|оформи|\b(?:design|invent|brainstorm|imagine|write|create|propose|redesign|develop|make|compose|come up with)\b)/iu
+const direction=/уникальн|необычн|нестандартн|самобытн|оригинальн|радикальн|арт[ -]?дирек|переосмысл|нетривиальн|небанальн|не как у всех|с нуля.{0,30}концепц|сложн.{0,20}визуальн|\b(?:unique|original|unconventional|reinvent|reimagine|art direction|radical|iconic)\b/iu
+const affect=/оторвать (?:взгляд|глаз)|(?:останавлива|цепля|притягива|приковыва).{0,14}(?:взгляд|внимание)|(?:хотелось|хочется) (?:возвращаться|остаться|жить|задержаться)|производил.{0,16}впечатление|вау[- ]?эффект|невозможно.{0,15}забыть|запоминал(?:ся|ась|ось)|дух захватывал|захватыва.{0,8}дух|turn heads|take (?:your|their) eyes off|unforgettable/iu
+const space=/интерьер|экстерьер|фасад|лобби|вестибюл|пространств|планировк|архитектурн|архитектур[уа] (?:дома|здания|школы)|(?<!\p{L})здани|гостин(?:ую|ая|ой|иц)|(?<!\p{L})отел[яьею]|квартир|загородн.{0,10}дом|вилл[аыу]|особняк|(?:^|\s)моп(?:ы|ов|а)?(?=$|[\s.,])|\b(?:interior|exterior|façade|facade|lobby|hotel|villa|building|apartment|architecture)\b/iu
+const visual=/дизайн|редизайн|брендинг|айдентик|визуал|типограф|композиц|мудборд|арт[ -]?дирек|интерфейс|презентаци|слайд|палитр|рендер|логотип|макет|обложк|афиш|постер|иллюстрац|лендинг|сайт|первый экран|фирменн.{0,8}стил|\b(?:ui|ux|website|landing page|visual|moodboard|interface|logo|deck|presentation|poster|illustration|art direction|redesign|graphic design)\b/iu
+const story=/фантастическ|вымышленн|рассказ|сюжет|персонаж|сценари|стих(?:отвор|и|а|\s|$)|сказк|повест[ьи]|роман(?:а| |$)|фэнтези|\b(?:fantasy|fictional|novel|poem|plot|story|character|screenplay)\b/iu
+const ideas=/нейминг|названи|слоган|глубок.{0,14}переосмысл|(?<!\p{L})иде[ийюя]|вариант.{0,12}им[её]н|мозгов.{0,8}штурм|концепци|креатив|метафор|заголовк|теглайн|нестандартн.{0,20}решени|\b(?:naming|names?|slogans?|taglines?|brainstorm|ideas?|concepts?)\b/iu
+const naming=/нейминг|названи|слоган|теглайн|\b(?:naming|names?|slogans?|taglines?)\b/iu
+const engineering=/баз[ыау] данных|микросервис|сервер|архитектур.{0,12}(?:по(?!\p{L})|код|приложени|систем|сервис|программ|бэкенд)|структур[уа] данных|алгоритм|функци[ию]|таблиц[ыу] sql|\b(?:api|db|database|schema|sql|backend|software|algorithm|class|function|microservices?)\b/iu
+const mechanical=/^(?:сделай (?:расч[её]т|смету|резервную копию|аудит|отч[её]т|перевод|замер|выгрузку|проверку|.{1,24} (?:больше|меньше|на \d+))|переведи|перефразируй|скопируй|извлеки|выведи|распознай|сосчитай|посчитай|вычисли|рассчитай|сколько|найди|проверь|что такое|объясни|суммируй|исправь (?:ошибк|опечат|баг)|translate|extract|calculate|count|what is|summarize|fix|debug)(?:\s|:)/iu
+const implement=/(?:^|[\s,])(?:реализуй|сверстай|внедри|запрограммируй|внеси (?:его |это |изменения )?в (?:код|проект)|напиши код|собери (?:сайт|лендинг)|implement|build|code it)(?!\p{L})/iu
+const approved=/утвержд[её]н|согласованн|по (?:готовому|макету|образцу)|без (?:редизайна|изменения дизайна)|один в один|по figma|\b(?:approved|as is|pixel perfect|existing mockup)\b/iu
+const newDesign=/дизайн|концепци|придум|спроектиру|переосмысл|визуальн|\b(?:design|concept|redesign|imagine)\b/iu
+
+export function intent(raw:string,prior?:Creative):Intent {
+  if(/^(?:переведи|перефразируй|извлеки|скопируй|translate|extract|rephrase)(?:\s|:)/iu.test(raw))return {implementation:false}
+  const q=raw.replace(/[\x60]{3}[\s\S]*?(?:[\x60]{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|[\x60][^\x60\n]*[\x60]/gmu," ").trim()
+  const pin=choice(q)
+  const negative=/(?:^|[.!?;,\n]\s*)(?:не используй|do not use|don't use)\s+([^,;!\n]+)/iu.exec(q)
+  const avoid=negative?choice("Используй "+negative[1].split(/\.\s/u)[0]):undefined
+  const base={choice:pin,avoid}
+  const x=q.replace(/^(?:(?:новая задача|new task)\s*:\s*|(?:а )?(?:теперь|now)\s+)/iu,"")
+  if(mechanical.test(x)&&!/(?:[.;]\s*| и )(?:придумай|разработай|переосмысли|design|invent)\s/iu.test(x))return {...base,implementation:false}
+  const build=implement.test(x)&&!/(?:не (?:реализуй|внедряй|пиши код)|без (?:кода|реализации)|do not implement|no code)/iu.test(x)
+  if(build&&(approved.test(x)||prior&&!newDesign.test(x)))return {...base,implementation:true}
+  const original=direction.test(x),expressive=affect.test(x)
+  if(/(?:без креатива|не придумывай|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
+  const domain=naming.test(x)?"ideas":story.test(x)?"story":space.test(x)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
+  if(engineering.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
+  if(!domain&&!(prior&&(expressive||original)))return base
+  const d=domain??prior!.domain
+  const creative=creativeVerb.test(x)||expressive||original&&!!prior||
+    /^(?:уникальная архитектурная|сложная визуальная|визуальная концепция|логотип для|слоган для|интерьер для)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
+    /^(?:нейминг|дизайн|редизайн|арт[ -]?дирек(?:тор|шн|ция)?|идеи для|концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
+  if(!creative||build&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}
+  const premium=expressive||original&&d!=="ideas"||/арт[ -]?дирек|глубок.{0,14}переосмысл|нестандартн.{0,20}решени|art direction/iu.test(x)
+  return {...base,creative:{domain:d,effort:premium?"max":d==="ideas"?"high":"xhigh",
+    reason:expressive?"expressive":premium?"direction":d==="ideas"?"ideation":"design",mixed:build}}
+}
+
+
+// Small domain briefs apply to open-ended deliverables, never to strict output.
+export function directionFor(c:Creative){
+  return {
+    ideas:"Идеи должны различаться по смыслу. Исключи клише и случайные дубли.",
+    space:"Свяжи идею с маршрутом человека, светом, материалами и деталями. Соблюдай геометрию и реальные ограничения брифа.",
+    visual:"Свяжи композицию, иерархию и детали с задачей аудитории. Учитывай читаемость и среду использования.",
+    story:"Дай миру узнаваемое внутреннее правило. Покажи его последствия в конкретных деталях, сохрани авторский тон."
+  }[c.domain]
+}

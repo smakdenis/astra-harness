@@ -20,10 +20,20 @@ async function main(){
   const endpoint=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk
     const input=JSON.parse(body),messages=JSON.stringify(input.messages)
-    calls.push({mode,model:input.model,tools:input.tools?.length??0,messages})
+    calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
     const review=input.model==='judge'
     let answer='Выполнено.',tool
-    if(mode==='denied'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(root,'outside.txt')})}
+    if(mode.startsWith('creative')){
+      if(messages.includes('Независимая проверка.')){
+        answer=mode==='creative-veto'&&messages.includes('Оцени проектное решение')?
+          '{"verdict":"fail","defects":["inconsistent typography"]}':'{"verdict":"pass","defects":[]}'
+      }else if(messages.includes('Этап концепции.'))answer='CONCEPT-ORANGE'
+      else if(mode==='creative-screen'&&step===2)tool={name:'read',arguments:JSON.stringify({path:path.join(project,'render.png')})}
+      else if(input.tools?.length&&!input.messages.some(m=>m.role==='tool')){
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+mode+'.html\n+<h1>Orange</h1>\n*** End Patch'})}
+      }else answer='RESULT-ORANGE'
+    }
+    else if(mode==='denied'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(root,'outside.txt')})}
     else if(mode==='denied')answer='Open the project folder first.'
     else if(mode==='attachment')answer=review?'{"verdict":"pass","defects":[]}':'FILE-ALPHA'
     else if((mode==='multistep'||mode==='recover')&&review)answer='{"verdict":"pass","defects":[]}'
@@ -79,7 +89,7 @@ async function main(){
     const def={limit:{context:96000,output:8192},capabilities:{tools:true,input:['text'],output:['text']}}
     const provider={package:'@opencode/ai/providers/openai-compatible',settings:{baseURL:'http://127.0.0.1:'+modelPort+'/v1',apiKey:'mock'},models:{worker:{name:'worker',...def},judge:{name:'judge',...def}}}
     shipped.providers={...shipped.providers,fixture:provider}
-    shipped.agents['astra-auto'].permissions=['edit','write','read'].map(action=>({action,resource:'*',effect:'allow'}))
+    shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
     await scenario('denied')
@@ -142,6 +152,64 @@ async function main(){
     assert.equal(calls.at(-1).tools,0)
     console.log('RC7_HOST_OK recovery from persisted worker runs only a read-only judge')
     console.log('RC7_HOST_OK review failure preserves actual draft and blocks execution replay')
+    const astra='gpt-6.3-astra',sol='gpt-6.2-sol',tech='gpt-6.1-sol',terra='gpt-6.1-terra'
+    const variants=['low','medium','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+    provider.models=Object.fromEntries([astra,sol,tech,terra].map(name=>[name,{...def,name,variants,capabilities:{...def.capabilities,input:['text','image']}}]))
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await scenario('creative',{prefer:[]})
+    const cutoff=calls.length
+    const mixed='Создай дизайн сайта и реализуй его в файле creative.html'
+    const prediction=await prompt('Astra: маршрут '+mixed)
+    const forecast=JSON.parse(prediction.out)
+    const afterPreview=await prompt('Продолжай',[],prediction.id)
+    assert.match(afterPreview.out,/без префикса/)
+    assert.equal(forecast.mode,'preview')
+    assert.equal(forecast.requests,0)
+    const missing=await prompt('Придумай слоган. Используй только GPT-9.9 Astra Max')
+    assert.match(missing.out,/недоступен/)
+    assert.equal(calls.length,cutoff)
+    const implemented=await prompt(mixed)
+    const live=calls.slice(cutoff)
+    assert.match(implemented.out,/Astra Auto · принято/)
+    assert.match(implemented.out,/оценка замысла/)
+    assert.equal(await fs.readFile(path.join(project,'creative.html'),'utf8'),'<h1>Orange</h1>\n')
+    const routes=live.map(c=>'fixture/'+c.model+'#'+c.effort)
+    assert.deepEqual(routes,[astra+'#max',sol+'#xhigh',sol+'#xhigh',astra+'#xhigh',tech+'#high'].map(x=>'fixture/'+x))
+    assert.deepEqual([...new Set(routes)],forecast.stages.map(x=>x.route))
+    assert.deepEqual(live.map(c=>c.tools>0),[false,true,true,false,false])
+    assert(live.slice(1).every(c=>c.messages.includes('CONCEPT-ORANGE')))
+    assert(live.slice(3).every(c=>c.messages.includes('observedFiles')&&c.messages.includes('<h1>Orange</h1>')))
+    console.log('RC8_HOST_OK preview sends zero, explicit unavailable hard pin stops, concept → patch → design → independent technical readback',routes)
+    mode='creative-veto'
+    const vetoStart=calls.length
+    const veto=await prompt(mixed.replace('creative.html','creative-veto.html'))
+    assert.match(veto.out,/Этап оценки дизайна/)
+    assert.doesNotMatch(veto.out,/Astra Auto · принято/)
+    assert.equal(calls.length-vetoStart,4)
+    assert.equal(await fs.readFile(path.join(project,'creative-veto.html'),'utf8'),'<h1>Orange</h1>\n')
+    const checkpoint=await prompt('Astra: проверить',[],veto.id)
+    assert.match(checkpoint.out,/RESULT-ORANGE/)
+    assert.equal(calls.length-vetoStart,4)
+    console.log('RC8_HOST_OK design veto preserves original worker/checkpoint, never replays write')
+    mode='creative-image'
+    const startImage=calls.length
+    const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsOlBMWI5UMFB0qR/M12nIhAIBAKBQCAQCL4EC04r+FutZ+qpAAAAAElFTkSuQmCC'
+    const image=await prompt('Придумай интерьер квартиры по референсу. Используй Astra Max',[{uri:'data:image/png;base64,'+png,name:'fixture.png'}])
+    assert.match(image.out,/Astra Auto · принято/)
+    assert.equal(calls.length-startImage,2)
+    assert.deepEqual(calls.slice(startImage).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high'])
+    assert(calls.slice(startImage).every(c=>c.messages.includes(png)&&!c.tools))
+    console.log('RC8_HOST_OK remote vision input survived both stages, direct effort verified')
+    await fs.writeFile(path.join(project,'render.png'),Buffer.from(png,'base64'))
+    mode='creative-screen';step=0
+    const snapshot=calls.length
+    const screen=await prompt(mixed.replace('creative.html','creative-screen.html')+'. Сверь с render.png')
+    assert.match(screen.out,/оценка изображения/)
+    assert.equal(calls.length-snapshot,6)
+    assert(calls.at(-2).messages.includes(png)&&!calls.at(-1).messages.includes(png))
+    assert.equal(calls.at(-2).tools,0)
+    console.log('RC8_HOST_OK inline screenshot evidence reached only design critic after worker')
+
   }finally{
     if(host&&host.exitCode===null){const done=once(host,'exit');host.kill();await done}
     endpoint.closeAllConnections();endpoint.close()
