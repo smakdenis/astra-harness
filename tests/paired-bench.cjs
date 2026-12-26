@@ -185,7 +185,10 @@ function setup(project,meterRoot) {
 
 function invoke(bin, args, cwd, env) {
   return new Promise((resolve,reject) => {
-    const proc = spawn(bin,args,{cwd,env,stdio:['ignore','pipe','ignore'],timeout:180000,killSignal:'SIGKILL'})
+    const proc = spawn(bin,args,{cwd,env,stdio:['ignore','pipe','ignore']})
+    // Node 24 leaves its spawn timeout referenced after ENOENT on macOS.
+    const timer=setTimeout(()=>proc.kill('SIGKILL'),180000).unref()
+    proc.once('close',()=>clearTimeout(timer))
     let data = ''
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', chunk => {

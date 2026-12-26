@@ -1,11 +1,11 @@
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.0.0-rc.6"
+export const VERSION = "2.0.0-rc.7.1"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
-export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:8,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
+export type Policy = { providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
 export function policy(value:unknown):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
   const v=value as Record<string,unknown>
@@ -20,7 +20,7 @@ export function policy(value:unknown):Policy {
     preferByKind[k]=list(a,k)
   }
   for(const k of ["crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
-  return {providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  return {providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 type RawModel = {id:string;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
@@ -79,6 +79,7 @@ function classify(text:string){
 }
 function modality(f:{uri:string;name?:string}) {
   const s=(f.name??f.uri).toLowerCase().split(/[?#]/)[0]
+  if(/^data:text\/(?:plain|csv|markdown)[;,]/i.test(f.uri))return "text"
   if(/^data:image\//.test(f.uri)||/\.(png|jpe?g|gif|webp|bmp|heic)$/.test(s))return "image"
   if(/^data:application\/pdf/.test(f.uri)||s.endsWith(".pdf"))return "pdf"
   if(/^data:audio\//.test(f.uri)||/\.(wav|mp3|m4a|ogg)$/.test(s))return "audio"
@@ -293,6 +294,25 @@ export function complexity(t:Task){
   return 0
 }
 export function wantsReview(t:Task){return !t.solo&&(t.independent||complexity(t)>=2)}
+// maxRequests remains a hard per-turn ceiling, including the review.
+export function resources(t:Task,p:Policy){
+  const tier=complexity(t)
+  const extended=t.tools&&!t.createExact
+  const requests=Math.min(p.maxRequests,extended?(tier===3?24:12):8)
+  const reserve=wantsReview(t)&&!t.createExact&&requests>1?1:0
+  return {requests,worker:requests-reserve,timeoutMs:Math.min((p.maxChildSeconds??600)*1000,extended?(tier===3?600000:300000):120000)}
+}
+
+export function promptFile(f:any):{uri:string;name?:string}{
+  if(typeof f?.uri==="string")return {uri:f.uri,name:f.name}
+  // Stored inline bytes are a snapshot. A historical file URI can point at a later revision.
+  if(typeof f?.mime==="string"&&typeof f.data==="string"&&f.data.length>0&&f.data.length<=200000)
+    return {uri:"data:"+f.mime+";base64,"+f.data,name:f.name}
+  if(f?.source?.type==="uri"&&typeof f.source.uri==="string")return {uri:f.source.uri,name:f.name}
+  if(typeof f?.mime==="string"&&typeof f.data==="string")return {uri:"data:"+f.mime+";base64,"+f.data,name:f.name}
+  return {uri:"",name:f?.name}
+}
+
 export function outputCap(t:Task,p:Policy){
   if(t.fullLog||t.tools||t.risk||t.complex)return p.maxOutput
   return Math.min(p.maxOutput,t.strict==="number"?1024:complexity(t)===0&&t.bytes<600?2048:p.maxOutput)
@@ -380,4 +400,16 @@ export function allowedTool(task:Task,name:string):boolean{
 
 export function unsupportedVariant(message:string){
   return /reasoning[._ -]?effort|unsupported variant/i.test(message)&&/unsupported|not supported|invalid|unknown/i.test(message)
+}
+
+type ToolOutcome={name:string;state:{status:string;error?:{type?:string;message?:string}}}
+export function toolFailure(parts:readonly ToolOutcome[]){
+  const failed=parts.filter(p=>p.state.status!=="completed")
+  if(!failed.length)return
+  const denied=failed.filter(p=>p.state.error?.type==="permission.rejected")
+  const external=denied.some(p=>p.state.error?.message?.includes("external_directory"))
+  const names=[...new Set(failed.map(p=>/^(read|glob|grep|list|write|edit|apply_patch|patch|shell|question|todo|todowrite)$/.test(p.name)?p.name:"tool"))]
+  const reason=external?"доступ за пределы проекта запрещён (external_directory)":
+    denied.length?"OpenCode отклонил разрешение":failed.some(p=>p.state.error?.type==="aborted")?"операция прервана":"ошибка инструмента"
+  return {cause:reason+" · "+names.join(", ")+" · не завершено "+failed.length+" из "+parts.length,external}
 }
