@@ -1,9 +1,9 @@
 'use strict'
 // Independent calibration exercises. The runner sends only turns to each arm.
-// Grade the final answer externally, without showing the oracle to the reviewer.
+// Grade both initial and final answers externally, without showing the oracle to the reviewer.
 const {grade}=require('./blind-suite.cjs')
 
-function generate(seed) {
+function generate(seed,first) {
   if(!Number.isSafeInteger(seed)||seed<0||seed>0xffffffff) throw RangeError('Expected unsigned 32-bit seed')
   let state=seed
   function int(min,max){
@@ -19,6 +19,8 @@ function generate(seed) {
     const qty=threshold+delta,initial=threshold-delta
     const unit=int(12,39)*100,delivery=int(6,23)*100,deposit=int(10,45)*100
     const discount=int(5,15),afterDiscount=qty*unit*(qty>=threshold?100-discount:100)/100
+    const initialTotal=initial*unit*(initial>=threshold?100-discount:100)/100+delivery
+    first?.set('revised-order',{total:initialTotal,due:initialTotal-deposit})
     add('revised-order','followup',[
       `В заказе для офиса ${initial} шт. светильников по ${unit} руб. При количестве от ${threshold} шт. включительно скидка ${discount}% действует на все светильники. Доставка ${delivery} руб. за весь заказ, без скидки. Уже внесено ${deposit} руб. аванса. Верни только JSON с двумя полями total (стоимость с доставкой до вычета аванса) и due (остаток к оплате), целые рубли.`,
       `Поправка. Итоговое количество заменили на ${qty} шт. Аванс уже учтён в исходных данных, второй платёж не поступал. Пересчитай по прежним условиям. Сохрани формат и поля.`
@@ -28,6 +30,7 @@ function generate(seed) {
   // Undo the temporary reservation, preserving both the fixed and new bookings.
   {
     const capacity=int(35,65),crew=int(4,8),booked=int(11,17),hold=int(4,8),newGuests=int(2,5)
+    first?.set('release-reservation',{guests:booked,free:capacity-crew-booked-hold})
     add('release-reservation','context',[
       `Вместимость зала — ${capacity} чел. Мест для команды — ${crew}, подтверждённых гостей — ${booked}. Временный резерв для партнёров — ${hold} мест. Группы не пересекаются. Верни только JSON с полями guests (только подтверждённые гости) и free (свободные места без временного резерва), целыми числами.`,
       `Отмени только временный резерв, партнёры не придут. Затем число подтверждённых гостей увеличилось на ${newGuests}. Места команды по-прежнему недоступны. Верни обновлённые значения в исходном формате.`
@@ -81,4 +84,11 @@ function generate(seed) {
   }
   return tasks
 }
-module.exports={generate,grade}
+// Keep initial oracles outside the serialized suite and the prompts. The
+// original RC.5 suite hash remains a check on the shared inputs and final keys.
+function initialAnswers(seed){
+  const first=new Map()
+  generate(seed,first)
+  return first
+}
+module.exports={generate,grade,initialAnswers}

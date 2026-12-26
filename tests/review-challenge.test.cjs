@@ -41,3 +41,13 @@ test('worked examples cover amendments, shared references, deadlines and separat
   assert.ok(grade(generate(0)[0],'{"total":50880,"due":47680}')) // quantity increased, discount applies
   assert.ok(grade(generate(52)[3],'{"id":"D","total":73200}')) // D and A tie, D finishes earlier
 })
+test('a correct final answer cannot cover an incorrect first turn',()=>{
+  const {initialAnswers}=require('./review-challenge.cjs')
+  const first=initialAnswers(5179)
+  assert.deepEqual(first.get('revised-order'),{total:33600,due:32600})
+  assert.deepEqual(first.get('release-reservation'),{guests:11,free:25})
+  for(const t of generate(5179).filter(t=>t.turns.length>1)){
+    assert.equal(grade({expected:first.get(t.id)},JSON.stringify(t.expected)),false)
+    assert.equal(grade({expected:first.get(t.id)},JSON.stringify(first.get(t.id))),true)
+  }
+})

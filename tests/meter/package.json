@@ -1,0 +1,7 @@
+{
+  "name": "astra-input-meter",
+  "private": true,
+  "dependencies": {
+    "js-tiktoken": "1.0.21"
+  }
+}

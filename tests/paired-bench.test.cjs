@@ -215,7 +215,8 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   fs.writeFileSync(script,`
     const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path')
     const env=process.env,args=[path.basename(process.argv[1]),...process.argv.slice(2)],fixed=env.ASTRA_PAIR_FIXED
-    const sessionID=fixed?'fixed-id-'+fixed:'auto-id',trace=env.ASTRA_BENCH_TRACE
+    const owner=env.ASTRA_PAIR_REVIEW_OF
+    const sessionID=fixed?'fixed-id-'+fixed+'-'+owner:'auto-id',trace=env.ASTRA_BENCH_TRACE
     const log=o=>fs.appendFileSync(env.ASTRA_PAIR_LOG,JSON.stringify(o)+'\\n')
     assert.deepEqual(args.slice(0,4),['run','--standalone','--format','json'])
     assert.equal(args.includes('--session'),args.at(-1)==='synthetic-followup')
@@ -223,6 +224,13 @@ test('standalone process uses a private workspace, resumes one arm only and neve
     assert.deepEqual(fs.readdirSync('.').sort(),['.opencode','opencode.jsonc'])
     assert.ok(fs.existsSync('.opencode/plugins/paired-gate/index.ts'))
     assert.ok(!JSON.stringify(args).includes('secret-oracle'))
+    if(owner){
+      assert.equal(fixed,'mock/judge#low')
+      assert.equal(env.ASTRA_PAIR_LIMIT,'1')
+      assert.ok(!args.includes('--session'))
+      for(const field of ['Независимая проверка.', 'synthetic-first','synthetic-followup','private-output'])
+        assert.ok(args.at(-1).includes(field))
+    }
     if(fixed){
       log({request:fixed});log({sessionID,actual:fixed})
     }else{
@@ -232,7 +240,8 @@ test('standalone process uses a private workspace, resumes one arm only and neve
     }
     const tokens=fixed?${JSON.stringify(tokens)}:${JSON.stringify(zero)}
     const emit=o=>fs.writeSync(1,JSON.stringify({sessionID,...o})+'\\n')
-    emit({type:'text',part:{text:'private-output'}})
+    const verdict=owner==='mock/sol#high'?{verdict:'pass',defects:[]}:{verdict:'fail',defects:['private-defect']}
+    emit({type:'text',part:{text:owner?JSON.stringify(verdict):'private-output'}})
     emit({type:'step_finish',part:{reason:'stop',tokens,cost:0}})
     process.exit(0)
   `)
@@ -256,6 +265,35 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   assert.equal(triple.vsSecondFixed.fixed.routes['mock/ter#low'],2)
   assert.deepEqual(triple.summary.auto,triple.vsSecondFixed.auto)
   assert.deepEqual(triple.byKindVsSecondFixed.conversation,triple.vsSecondFixed)
+  const matchedSuite={...suite,generate:()=>suite.generate().map(task=>({...task,requireReview:true}))}
+  const equal={...opts,suite:matchedSuite,out:path.join(dir,'matched.json'),secondFixed:'mock/ter#low',maxRequests:2,
+    ceiling:10,equalReview:true,reviewer:'mock/judge#low'}
+  const matched=await benchmark(equal)
+  assert.equal(matched.totalGenerationRequests,6)
+  assert.equal(matched.requestCeiling,10)
+  assert.equal(matched.target20.met,null)
+  assert.equal(matched.target20.reason,'unmatched-or-missing-review')
+  assert.equal(matched.summary.auto.missingRequiredReview,1)
+  assert.equal(matched.summary.auto.passed,0)
+  assert.equal(matched.vsSecondFixed.fixed.falseRejected,1)
+  for(const [arm,expected] of [['fixed',true],['secondFixed',false]]){
+    const item=matched.pairs[0][arm]
+    assert.deepEqual([item.correct,item.accepted,item.pass,item.reviewObserved],[true,expected,expected,true])
+    assert.deepEqual([item.all,item.uncached,item.requests],[90,60,3])
+    assert.deepEqual(item.turns.map(t=>t.attempts.map(a=>a.role)),[['worker'],['worker','review']])
+    assert.equal(item.turns.at(-1).reviewApproved,expected)
+    assert.equal(item.turns.at(-1).attempts.at(-1).actual,equal.reviewer)
+  }
+  assert.doesNotMatch(fs.readFileSync(equal.out,'utf8'),/private-output|private-defect|synthetic-first|fixed-id|auto-id/)
+  await assert.rejects(benchmark({...equal,out:undefined,reviewer:'other/judge#low',bin:'never-call-this'}),/Cross-provider/)
+  const config=path.join(dir,'opencode'),policyFile=path.join(config,'astra-auto-policy.json')
+  fs.mkdirSync(config,{recursive:true})
+  fs.writeFileSync(policyFile,JSON.stringify({maxRequests:1}))
+  await assert.rejects(benchmark({...equal,out:undefined,bin:'never-call-this'}),/Policy ceiling/)
+  fs.writeFileSync(policyFile,JSON.stringify({crossProviderReview:true}))
+  const sensitive={...suite,generate:()=>[{kind:'conversation',id:'sensitive',requireReview:true,
+    turns:['Synthetic medical task','New task. Review a spelling exercise.']}]}
+  await assert.rejects(benchmark({...equal,suite:sensitive,out:undefined,reviewer:'other/judge#low',bin:'never-call-this'}),/Cross-provider/)
   const interrupted=path.join(dir,'interrupted.json')
   await assert.rejects(benchmark({...opts,out:interrupted,bin:path.join(dir,'missing')}),/fixed turn 1/)
   const partial=JSON.parse(fs.readFileSync(interrupted,'utf8'))
@@ -332,6 +370,24 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
   assert.equal(triple.vsSecondFixed.fixed.passed,1)
   assert.deepEqual(calls.slice(start).map(c=>c.model),['sample','sibling'])
   assert.deepEqual(calls.slice(start).map(c=>c.reasoning),['xhigh','low'])
+  const equal=await benchmark({...opts,meterRoot:process.env.ASTRA_TEST_METER,offset:2,limit:1,equalReview:true,reviewer:'fixture/sibling#low',maxRequests:2,ceiling:4})
+  assert.equal(equal.totalGenerationRequests,4)
+  assert.equal(equal.summary.savingPctPerPass.all,0)
+  for(const arm of ['fixed','auto']){
+    assert.deepEqual(equal.pairs[0][arm].turns[0].attempts.map(t=>t.role),['worker','review'])
+    assert.equal(equal.summary[arm].passed,1)
+    assert.equal(equal.summary[arm].missingRequiredReview,0)
+    if(process.env.ASTRA_TEST_METER){
+      const m=equal.summary[arm].inputMeter
+      assert.equal(m.profiles,2)
+      assert.ok(m.context>0&&m.user>0&&m.visible>m.user)
+      assert.equal(m.reported,40)
+      assert.equal(m.residual,40-m.visible)
+      assert.equal(m.tools,0)
+      assert.ok(Object.values(m).every(Number.isSafeInteger))
+      assert.ok(!JSON.stringify(equal).includes(process.env.ASTRA_TEST_METER))
+    }
+  }
 })
 
 test('three arms share one Auto run, rotate order, enforce total before spawning',async()=>{
@@ -363,4 +419,102 @@ test('required review is tied to the last answer, not an earlier review or a sec
   assert.equal(stats.auto.passed,0)
   assert.equal(stats.missingRequiredReview,1)
   assert.equal(stats.falseAccepted,1)
+})
+
+test('equal review enforces the full plan, OAuth restriction and reviewer identity before starting',async()=>{
+  const opt={challenge:true,fixed:'openai/gpt-6.3-astra#high',secondFixed:'openai/gpt-6.1-terra#medium',
+    chatgptOnly:true,limit:6,seed:5179,maxRequests:2,ceiling:36,equalReview:true,reviewer:'openai/gpt-6.1-sol#high'}
+  const plan=await benchmark(opt)
+  assert.deepEqual([plan.turns,plan.requiredReviewTasks,plan.fixedReviewCeiling,plan.requestCeiling],[8,2,4,36])
+  assert.equal(plan.reviewer,opt.reviewer)
+  assert.equal(plan.equalReview,true)
+  const args=[path.resolve(__dirname,'paired-bench.cjs'),'--dry-run','--challenge','--seed','5179','--chatgpt-only',
+    '--fixed',opt.fixed,'--second-fixed',opt.secondFixed,'--equal-review','--reviewer',opt.reviewer,
+    '--limit','6','--max-requests','2','--ceiling','36']
+  assert.deepEqual(JSON.parse(require('node:child_process').execFileSync(process.execPath,args,{encoding:'utf8'})),plan)
+  const live={...opt,run:true,authorize:true,bin:'never-call-this'}
+  await assert.rejects(benchmark({...live,ceiling:35}),/ceiling/)
+  await assert.rejects(benchmark({...live,maxRequests:1}),/at least two/)
+  await assert.rejects(benchmark({...live,equalReview:false}),/reviewer/)
+  for(const reviewer of [undefined,opt.fixed,'openai/gpt-6.1-terra#low','different/ns/gpt-6.3-astra-fast#low'])
+    await assert.rejects(benchmark({...live,reviewer}),/distinct/)
+  await assert.rejects(benchmark({...live,reviewer:'other/judge'}),/chatgpt-only/)
+})
+
+test('20% target is sample-only, per success and strict against both arms on both metrics',()=>{
+  const {assessTarget}=require('./paired-bench.cjs')
+  function sample(){
+    const arm=n=>({passed:2,requests:3,all:n+20,uncached:n,requiredReviews:1,missingRequiredReview:0,
+      falseAccepted:0,falseRejected:0,tokens:{input:n,output:0,reasoning:0,cacheRead:20,cacheWrite:0},
+      wireEffort:{verified:3,unverified:0}})
+    const auto=arm(80)
+    auto.all=96
+    auto.tokens.cacheRead=16
+    return {complete:true,equalReview:true,chatgptOnly:true,requiredReviewTasks:1,limit:2,
+      pairs:[0,1].map(id=>({id,auto:{correct:true},fixed:{correct:true},secondFixed:{correct:true}})),
+      summary:{n:2,auto,fixed:arm(100),losses:0},vsSecondFixed:{n:2,auto,fixed:arm(120),losses:0}}
+  }
+  const exact=assessTarget(sample())
+  assert.equal(exact.comparable,true)
+  assert.equal(exact.scope,'sample-only')
+  assert.equal(exact.met,true)
+  for(const change of [
+    r=>r.summary.auto.all++,r=>r.summary.auto.uncached++,r=>r.vsSecondFixed.fixed.all=119,
+    r=>r.vsSecondFixed.fixed.uncached=99,r=>r.summary.losses++,r=>r.vsSecondFixed.losses++,
+    r=>r.summary.auto.falseAccepted++,r=>r.summary.auto.falseRejected++,r=>r.pairs[1].auto.correct=false
+  ]){
+    const sampleReport=sample()
+    change(sampleReport)
+    assert.equal(assessTarget(sampleReport).met,false,String(change))
+  }
+  for(const change of [
+    r=>r.complete=false,r=>r.pairs.pop(),r=>delete r.vsSecondFixed,r=>r.equalReview=false,
+    r=>r.summary.fixed.missingRequiredReview++,r=>r.vsSecondFixed.fixed.requiredReviews--,
+    r=>r.summary.auto.tokens=null,r=>r.summary.auto.wireEffort={verified:2,unverified:1},
+    r=>r.summary.auto.passed=0,r=>r.summary.fixed.uncached=0
+  ]){
+    const sampleReport=sample()
+    change(sampleReport)
+    assert.equal(assessTarget(sampleReport).met,null,String(change))
+  }
+  const perSuccess=sample()
+  perSuccess.summary.fixed.passed=1
+  perSuccess.summary.fixed.all=60
+  perSuccess.summary.fixed.uncached=50
+  assert.equal(assessTarget(perSuccess).met,true)
+})
+
+test('meter reconciles cached input once, keeps signed discrepancies, never converts partial measurements to zero',()=>{
+  const {measureWire,measureSystem}=require('./input-meter.cjs')
+  const f=fixture([attempt('worker',fixed,0)])
+  const encode=s=>s.length
+  f.wire[0].meter=measureWire({messages:[{role:'user',content:'12345'},{role:'system',content:'x'.repeat(23)}]},
+    encode,measureSystem([{text:'x'.repeat(23)}],encode))
+  const {metrics}=measure({...f,metered:true})
+  const m=metrics.attempts[0].inputMeter
+  assert.deepEqual([m.reported,m.nonUser,m.residual,m.user,m.visible,m.context],[23,18,-5,5,28,23])
+  delete f.wire[0].meter
+  assert.throws(()=>measure({...f,metered:true}),/numeric input/)
+})
+test('RC.6 preset keeps both workloads separate, checks both thresholds and refuses accidental re-runs',async t=>{
+  const {pilot,decision}=require('./rc6-pilot.cjs')
+  const plan=await pilot()
+  assert.equal(plan.dryRun,true)
+  assert.equal(plan.requestCeiling,60)
+  assert.deepEqual(plan.plans.map(p=>[p.suite,p.limit,p.turns,p.requestCeiling,p.fixedReviewCeiling]),
+    [['review-challenge',6,8,36,4],['operations',6,6,24,0]])
+  await assert.rejects(benchmark({operations:true,challenge:true}),/one suite/)
+  await assert.rejects(pilot({run:true}),/explicit/)
+  const reports=plan.plans.map(p=>({...p,meter:'enabled',complete:true,target20:{met:true},summary:{auto:{passed:6}}}))
+  assert.equal(decision(reports),true)
+  reports[0].summary.auto.passed=5
+  assert.equal(decision(reports),false)
+  reports[0].target20.met=null
+  assert.equal(decision(reports),null)
+  assert.equal(decision(reports.slice(1)),null)
+  if(process.env.ASTRA_TEST_METER){
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pilot-output-'))
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+    await assert.rejects(pilot({run:true,authorize:true,outDir:dir,meterRoot:process.env.ASTRA_TEST_METER}),{code:'EEXIST'})
+  }
 })
