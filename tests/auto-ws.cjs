@@ -105,7 +105,7 @@ async function main(){
     const live=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',
       'Сделай так, чтобы от этого здания невозможно было оторвать взгляд'],{cwd:project,env,timeout:60000})
     const frames=calls.slice(start)
-    assert.match(live.stdout,/Astra Auto · принято/)
+    assert.match(live.stdout,/Astra Auto · выполнено/)
     assert.deepEqual(frames.map(f=>[f.model,f.effort,f.tools]),[['gpt-6.3-astra','max',0],[model,'high',0]])
     assert.deepEqual(httpCalls,[])
     const trace=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))

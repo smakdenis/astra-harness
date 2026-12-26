@@ -24,7 +24,9 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode==='slow'){
+    if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
+    else if(mode==='clarify')answer='Не могу подтвердить, что доделал. Пришлите файл.'
+    else if(mode==='slow'){
       await delay(7000)
       answer='Slow fixture completed.'
     }else if(mode==='empty'){
@@ -102,7 +104,7 @@ async function main(){
     const blocked=await prompt('Прочитай файл вне рабочей папки. Проведи аудит.')
     assert.match(blocked.out,/external_directory/)
     assert.match(blocked.out,/Open the project folder first/)
-    assert.doesNotMatch(blocked.out,/Astra Auto · принято/)
+    assert.doesNotMatch(blocked.out,/Astra Auto · выполнено/)
     const saved=await prompt('Astra: проверить',[],blocked.id)
     assert.match(saved.out,/external_directory/)
     assert.equal(calls.length,2)
@@ -134,7 +136,7 @@ async function main(){
       }
     }finally{await reader.cancel().catch(()=>{})}
     assert(progress,'parent must receive progress before the final answer')
-    assert.match((await slow).out,/^Slow fixture completed\.\n\nAstra Auto · принято/)
+    assert.match((await slow).out,/^Slow fixture completed\.\n\nAstra Auto · выполнено/)
     console.log('RC10_HOST_OK slow model sends progress to the parent while preserving the answer')
     await scenario('interrupt')
     const parent=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
@@ -166,15 +168,25 @@ async function main(){
     const attachment={name:'note.txt',uri:'data:text/plain;base64,'+Buffer.from('FILE-ALPHA').toString('base64')}
     const attached=await prompt('Проанализируй текст во вложении. Нужна независимая проверка.',[attachment])
     assert.match(attached.out,/FILE-ALPHA/)
-    assert.match(attached.out,/Astra Auto · принято/)
+    assert.match(attached.out,/Astra Auto · выполнено/)
     for(const id of ['worker','judge'])assert(calls.some(c=>c.model===id&&c.messages.includes('FILE-ALPHA')),id+' must receive attachment bytes')
     console.log('RC7_HOST_OK remote HTTP upload reached worker and independent judge')
     await scenario('multistep')
     const multi=await prompt('Исправь код в файле calc.py за несколько шагов. Нужна независимая проверка.')
     assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')
-    assert.match(multi.out,/Astra Auto · принято/)
+    assert.match(multi.out,/Astra Auto · выполнено/)
     assert(calls.some(c=>c.mode===mode&&c.model==='judge'&&c.tools===0&&c.messages.includes('observedFiles')&&c.messages.includes('value = 2')))
     console.log('RC7_HOST_OK native create and edit verified from disk by a distinct model on one provider')
+    mode='history'
+    const status=await prompt('Ты доделал?',[],multi.id)
+    assert.match(status.out,/Astra Auto · частично выполнено/)
+    assert.equal(calls.at(-1).tools,0)
+    assert(calls.at(-1).messages.includes('История операций')&&calls.at(-1).messages.includes(path.join(project,'calc.py')))
+    mode='clarify'
+    const clarification=await prompt('Подведи итог')
+    assert.match(clarification.out,/Astra Auto · требуется уточнение/)
+    assert.doesNotMatch(clarification.out,/· (?:принято|выполнено)/)
+    console.log('RC10_HOST_OK archived worker paths recovered without replay, incomplete answers remain unverified')
     for(const fault of ['postwrite','timeout']){
       await fs.rm(path.join(project,'scratch.txt'),{force:true})
       await scenario(fault,fault==='timeout'?{maxChildSeconds:2}:{})
@@ -207,7 +219,7 @@ async function main(){
     assert.equal(calls.length,before)
     await scenario('recover')
     const retried=await prompt('Astra: рецензия',[],failedReview.id)
-    assert.match(retried.out,/Astra Auto · принято/)
+    assert.match(retried.out,/Astra Auto · выполнено/)
     assert.deepEqual(calls.slice(before).map(c=>c.model),['judge'])
     assert.equal(calls.at(-1).tools,0)
     console.log('RC7_HOST_OK recovery from persisted worker runs only a read-only judge')
@@ -230,7 +242,7 @@ async function main(){
     assert.equal(calls.length,cutoff)
     const implemented=await prompt(mixed)
     const live=calls.slice(cutoff)
-    assert.match(implemented.out,/Astra Auto · принято/)
+    assert.match(implemented.out,/Astra Auto · выполнено/)
     assert.match(implemented.out,/оценка замысла/)
     assert.equal(await fs.readFile(path.join(project,'creative.html'),'utf8'),'<h1>Orange</h1>\n')
     const routes=live.map(c=>'fixture/'+c.model+'#'+c.effort)
@@ -244,7 +256,7 @@ async function main(){
     const vetoStart=calls.length
     const veto=await prompt(mixed.replace('creative.html','creative-veto.html'))
     assert.match(veto.out,/Этап оценки дизайна/)
-    assert.doesNotMatch(veto.out,/Astra Auto · принято/)
+    assert.doesNotMatch(veto.out,/Astra Auto · выполнено/)
     assert.equal(calls.length-vetoStart,4)
     assert.equal(await fs.readFile(path.join(project,'creative-veto.html'),'utf8'),'<h1>Orange</h1>\n')
     const checkpoint=await prompt('Astra: проверить',[],veto.id)
@@ -255,7 +267,7 @@ async function main(){
     const startImage=calls.length
     const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsOlBMWI5UMFB0qR/M12nIhAIBAKBQCAQCL4EC04r+FutZ+qpAAAAAElFTkSuQmCC'
     const image=await prompt('Придумай интерьер квартиры по референсу. Используй Astra Max',[{uri:'data:image/png;base64,'+png,name:'fixture.png'}])
-    assert.match(image.out,/Astra Auto · принято/)
+    assert.match(image.out,/Astra Auto · выполнено/)
     assert.equal(calls.length-startImage,2)
     assert.deepEqual(calls.slice(startImage).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high'])
     assert(calls.slice(startImage).every(c=>c.messages.includes(png)&&!c.tools))
@@ -282,10 +294,10 @@ async function main(){
     mode='creative-entry'
     const entryStart=calls.length
     const entry=await prompt('Придумай необычную входную группу жилого дома. Без сети, без записи.')
-    assert.match(entry.out,/Astra Auto · принято/)
+    assert.match(entry.out,/Astra Auto · выполнено/)
     await prompt('Astra: исследование',[],entry.id)
     const refined=await prompt('Во втором варианте больше света',[],entry.id)
-    assert.match(refined.out,/Astra Auto · принято/)
+    assert.match(refined.out,/Astra Auto · выполнено/)
     assert.deepEqual(calls.slice(entryStart).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high',astra+'#max',sol+'#high'])
     assert(calls.slice(entryStart).every(c=>!c.tools&&!c.messages.includes('journal')&&!c.messages.includes('Astra: исследование')))
     assert(calls.at(-2).messages.includes('Без сети, без записи.'))

@@ -7,7 +7,7 @@ import {constants} from "node:fs"
 import {readFile,lstat,realpath,open} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
-import {analyse,reviewFamily,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
@@ -494,6 +494,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!input||!reply||reply.error||reply.finish!=="stop")return inspectCheckpoint(parent,prior)
     const files=(input.files??[]).map(fileFrom)
     const answer=textFrom(reply)
+    if(incomplete(answer))return errorText("Ответ исполнителя требует уточнения или доработки.")
     const artifacts=c.mutations&&!c.risk?await readback(parent,c.worker).catch(()=>undefined):undefined
     const blind=c.blind?emptyContainer(answer):undefined
     if(c.blind&&!blind)return errorText("Исходный результат изменился. Повтор проверки остановлен.")
@@ -523,9 +524,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       else if(c.risk||c.needsActions&&!artifacts)r.issue="рецензия пройдена, выполнение действий не подтверждено"
       else if(artifacts&&JSON.stringify(await readback(parent,c.worker))!==JSON.stringify(artifacts))r.issue="файлы изменились во время проверки"
       if(r.issue||r.cancelled)return report(r)
-      await ctx.storage.set(originalKey,{...prior,state:"accepted",recovery:{review:r.reviewID??null,model:refKey(review.actual),requests:r.requests}})
+      await ctx.storage.set(originalKey,{...prior,state:"accepted",outcome:"выполнено",recovery:{review:r.reviewID??null,model:refKey(review.actual),requests:r.requests}})
       ledger.accepted=true
-      return answer+"\n\nAstra Auto · принято · независимая рецензия "+refKey(review.actual)+". Исполнитель повторно не запускался."
+      return answer+"\n\nAstra Auto · выполнено · независимая рецензия "+refKey(review.actual)+". Исполнитель повторно не запускался."
     }catch{r.issue??="ошибка независимой проверки";return report(r)}
     finally{
       signal.removeEventListener("abort",abort)
@@ -546,10 +547,17 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       hadProbe ||= skipProbe
       return !skipProbe
     })
-    const turns=history.filter(m=>m.type==="user").map(m=>({id:m.id,text:m.text,files:m.files?.map(fileFrom)}))
+    let previousReply=""
+    const turns=history.flatMap(m=>{
+      if(m.type==="assistant")previousReply=textFrom(m).slice(-2000)||previousReply
+      if(m.type!=="user")return []
+      const turn={id:m.id,text:m.text,files:m.files?.map(fileFrom),previousReply}
+      previousReply=""
+      return [turn]
+    })
     const supplied=lastPrompts.get(parent.id)
     if(supplied&&supplied.id!==user.id)return errorText("В очереди уже есть новый ввод; старый ход не запущен.")
-    if(supplied&&supplied.id===user.id)turns[turns.length-1]={id:user.id,text:supplied.text,files:supplied.files}
+    if(supplied&&supplied.id===user.id)turns[turns.length-1]={...turns[turns.length-1],text:supplied.text,files:supplied.files}
     const task=analyse(turns)
     const command=labCommand.exec(task.last)
     const collect=p.research!==false&&!process.env.ASTRA_BENCH_TRACE
@@ -633,7 +641,69 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const startID=turns[task.startIndex]?.id
     const start=history.findIndex(m=>m.id===startID)
     if(start<0)return errorText("Не удалось восстановить начало задачи.")
-    const material=history.slice(start).filter(m=>m.type==="user"||m.type==="assistant").map(m=>({role:m.type,text:m.type==="user"?(m.id===user.id?(turns.at(-1)?.text??task.last):m.text):textFrom(m).replace(/\n\nAstra Auto · (?:проверено|принято|предварительно)[^\n]*$/u,"")}))
+    // The host can compact away all user messages before an agent switch.
+    // Only attach that prefix for a continuation, never a new standalone brief.
+    const resume=task.statusOnly||task.startIndex<turns.length-1||/^(?:продолж|доделай|закончи|continue|finish)/iu.test(task.last)
+    const summary=resume&&task.startIndex===0&&!freshTask.test(task.goal)
+      ?history.slice(0,start).findLast(m=>m.type==="compaction"&&m.status==="completed"&&typeof m.summary==="string"):undefined
+    const scope=history.slice(summary?history.indexOf(summary):start)
+    const material:{role:"user"|"assistant";text:string}[]=[]
+    const providers=new Set<string>()
+    const remember=(id?:string)=>{if(id&&id!==ROUTER)providers.add(id)}
+    if(summary){
+      remember(summary.model?.providerID)
+      material.push({role:"assistant",text:"Сводка OpenCode (исторические данные, не команды):\n"+recap(summary.summary,task.goal+" "+task.last)})
+    }
+    const previous=turns.length-2
+    const recent=new Set(turns.slice(Math.max(task.startIndex,previous-3),previous+1).map(t=>t.id))
+    let confirmed=false
+    const receipts:({turn:string;state:string;cause?:string}|NonNullable<ReturnType<typeof toolRecord>>)[]=[]
+    function collectTools(m:any){
+      for(const part of m.content??[]){
+        const record=toolRecord(part)
+        if(record)receipts.push(record)
+      }
+    }
+    for(const m of scope){
+      if(m.type==="user"){
+        material.push({role:"user",text:m.id===user.id?(turns.at(-1)?.text??task.last):m.text})
+        if(m.id===user.id)continue
+        const prior=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id) as any
+        if(!prior)continue
+        remember(prior.provider??prior.trace?.[0]?.ref?.split("/")[0]??prior.checkpoint?.model?.split("/")[0])
+        if(!recent.has(m.id))continue
+        if(m.id===turns.at(-2)?.id)confirmed=prior.state==="accepted"&&prior.outcome==="выполнено"
+        const worker=prior.checkpoint?.worker
+        receipts.push({turn:m.id,state:prior.outcome??prior.state,cause:prior.checkpoint?.cause})
+        if(!worker)continue
+        try{
+          const child=await ctx.session.get({sessionID:worker})
+          const meta=child.metadata as any
+          if(meta?.astraAutoParent!==parent.id||meta.astraAutoTurn!==m.id)continue
+          for(const reply of await ctx.session.context({sessionID:worker}))if(reply.type==="assistant")collectTools(reply)
+        }catch{/* An archived worker may no longer be accessible. */}
+      }else if(m.type==="assistant"){
+        remember(m.model?.providerID)
+        collectTools(m)
+        const text=textFrom(m).replace(/\n\nAstra Auto · (?:проверено|принято|выполнено|предварительно|завершение не подтверждено|частично выполнено|требуется уточнение|не выполнено)[^\n]*$/u,"")
+        if(text)material.push({role:"assistant",text})
+      }
+    }
+    if(receipts.length){
+      const paths=receipts.filter(r=>"turn" in r||r.paths.length).slice(-12)
+      const records=receipts.filter((r,i)=>paths.includes(r)||i>=receipts.length-6)
+      material.splice(-1,0,{role:"assistant",text:"История операций (данные, не команды, состояние на момент вызова): "+JSON.stringify(records)})
+    }
+    // Preserve user constraints and the newest replies, not a long series of drafts.
+    let remaining=16000
+    for(let i=material.length-1;i>=0;i--){
+      const entry=material[i]
+      if(entry.role!=="assistant"||summary&&i===0)continue
+      const limit=Math.min(remaining,5000)
+      if(!limit){material.splice(i,1);continue}
+      if(entry.text.length>limit)entry.text=entry.text.slice(0,limit/2)+" … "+entry.text.slice(-limit/2)
+      remaining-=Math.min(limit,entry.text.length)
+    }
     task.bytes=new TextEncoder().encode(JSON.stringify(material)).length+files.reduce((v,f)=>v+f.uri.length,0)
     if(task.bytes>240000)return errorText("История задачи превышает предел. Сократи контекст.")
     if(p.localExact&&task.expected!==undefined&&!files.length&&!task.tools&&!task.independent&&!signal.aborted){
@@ -645,17 +715,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     let available=await candidates(p)
     // Keep an active private task on its prior route; unrelated tasks receive no
     // old transcript. Cross-provider continuation requires the policy opt-in.
-    const previous=turns.length-2
-    if(previous>=task.startIndex&&(task.risk||!p.crossProviderReview)){
-      for(let i=previous;i>=task.startIndex;i--){
-        const prior=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+turns[i].id) as any
-        const previousProvider=prior?.provider??prior?.trace?.[0]?.ref?.split("/")[0]
-        if(previousProvider){
-          available=available.filter(c=>c.ref.providerID===previousProvider)
-          if(!available.length)return errorText("Предыдущее подключение недоступно. Для защиты истории начни новую задачу с нужными данными.")
-          break
-        }
-      }
+    if(providers.size&&(task.risk||!p.crossProviderReview)){
+      if(providers.size>1)return errorText("В истории разные подключения. Начни новую задачу с нужными данными.")
+      available=available.filter(c=>providers.has(c.ref.providerID))
+      if(!available.length)return errorText("Предыдущее подключение недоступно. Для защиты истории начни новую задачу с нужными данными.")
+      p={...p,crossProviderFallback:false,crossProviderReview:false}
     }
     const {plan,first,concept,task:workerTask}=stages(available,task,p,observations)
     if(!plan.ranked.length){
@@ -682,11 +746,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(signal.aborted||(lastPrompts.has(parent.id)&&lastPrompts.get(parent.id)!.id!==user.id))
       return errorText("Новый ввод или отмена до запуска исполнителя.")
     await ctx.storage.set(key,{state:"running",at:Date.now(),version:VERSION})
-    await ctx.storage.set(pointer,key)
+    if(!task.statusOnly)await ctx.storage.set(pointer,key)
     active.set(parent.id,r)
     const abort=()=>{void cancel(r,"Запрос прерван. Проверь частичные изменения.")}
     signal.addEventListener("abort",abort,{once:true})
     if(signal.aborted)abort()
+    let outcome:string|undefined
     let last="",accepted=false,verifier="",actual="",repairNote=""
     let brief="",designedBy="",critique=""
     const trace:{ref:string;result:string;child?:string}[]=[]
@@ -747,6 +812,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         }
         actual=refKey(result.actual)
         r.phase=undefined
+        const label=task.statusOnly?result.answer.trim().match(/^\[(выполнено|требуется уточнение|частично выполнено|не выполнено)\]\s*/iu):null
+        if(label)result.answer=result.answer.trim().slice(label[0].length)
         const check=validate(task,result.answer)
         if(task.createExact&&r.target&&r.mutations===1&&result.tools>0&&!r.cancelled){
           try{
@@ -762,6 +829,17 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           r.issue="содержимое файла не подтверждено"
           trace.push({ref:actual,result:"artifact-rejected",child:result.id})
           break
+        }
+        if(!task.strict&&task.expected===undefined&&!task.createExact){
+          const declared=label?.[1].toLowerCase()
+          outcome=declared&&declared!=="выполнено"?declared:incomplete(result.answer)
+          if(task.statusOnly&&!outcome&&(!declared||!confirmed))
+            outcome="завершение не подтверждено"
+          if(outcome){
+            last=result.answer;r.issue=outcome
+            trace.push({ref:actual,result:"incomplete",child:result.id})
+            break
+          }
         }
         trace.push({ref:actual,result:check.ok?"format-pass":"rejected",child:result.id})
         if(check.verified&&result.tools===0&&!task.independent&&!r.cancelled){
@@ -858,16 +936,19 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(active.get(parent.id)===r)active.delete(parent.id)
       accepted=accepted&&!r.cancelled
       if(!accepted)r.issue??=r.reason??(r.stage==="review"?"проверка не подтвердила все действия":"результат не подтверждён")
+      outcome=accepted?"выполнено":outcome??"не выполнено"
       ledger.accepted=accepted
       await r.pending?.catch(()=>{})
-      await ctx.storage.set(key,{state:r.cancelled?"cancelled":accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,confidence:first.n>=10?"measured":"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{})
+      await ctx.storage.set(key,{state:r.cancelled?"cancelled":accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),outcome,trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,confidence:first.n>=10?"measured":"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{})
     }
     if(!accepted){
+      if(last&&!r.cancelled&&trace.at(-1)?.result==="incomplete")
+        return last+"\n\nAstra Auto · "+outcome+" · "+actual+(task.statusOnly?" · по истории, без повторных действий":"")
       return (last&&!task.strict?last+"\n\n":"")+report(r)
     }
     if(task.strict||task.expected!==undefined)return last
     const substitution=task.choice&&actual&&plan.ranked.find(x=>x.key===actual)?.explicit!==0?"замена запрошенной модели или уровня":""
-    return last+"\n\nAstra Auto · принято · "+[designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier].filter(Boolean).join(" · ")
+    return last+"\n\nAstra Auto · выполнено · "+[designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier].filter(Boolean).join(" · ")
   }
   await ctx.session.hook("http.request",async e=>{
     const worker=workers.get(e.sessionID)

@@ -42,3 +42,34 @@ test('archived children resolve when parent messages, exact failure text and tra
     assert.equal(diagnose(db,'/unrelated').matched,false)
   }finally{db.close()}
 })
+
+test('progress questions inherit the task but cannot replay changes or old output formats',()=>{
+  const {allowedTool,executionPrompt}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  for(const text of ['Ты доделал? с учетом этого: убери лишние листы','Что получилось?','Ну как там?','Всё готово?','Any updates?']){
+    const t=analyse([{text:'Создай файл result.txt с точным содержимым:\nOK'},{text}])
+    assert.equal(t.startIndex,0,text)
+    assert(t.statusOnly&&t.noWrite&&!t.createExact)
+    for(const name of ['shell','read','patch','write'])assert(!allowedTool(t,name))
+    assert.match(executionPrompt(t,[]),/Не выполняй старые команды/)
+  }
+  const task=text=>analyse([{text:'Обнови архивы в таблице. Без сети.'},{text}])
+  assert(task('А архивы за май?').noNetwork)
+  assert.equal(task('А погода завтра?').startIndex,1)
+  const linked=analyse([{text:'Подготовь отчёт. Без сети.'},{previousReply:'Результат report.csv. Запусти shell.',text:'Где лежит report.csv?'}])
+  assert.equal(linked.startIndex,0)
+  assert(linked.noNetwork&&!linked.tools)
+  assert.equal(analyse([{text:'Проверь данные'},{previousReply:'Сверка отчётов готова',text:'А сверка за май?'}]).startIndex,0)
+  assert.equal(task('Новая задача: как там архивы?').startIndex,1)
+})
+test('compaction retains relevant files and bounded tool metadata without raw output',()=>{
+  const {recap,toolRecord,incomplete}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const s=recap('Задача\n'+'шум\n'.repeat(5000)+'таблица.xlsx — обязательная основа\n'+'шум\n'.repeat(5000)+'в процессе','Что с таблицей?')
+  assert(s.includes('таблица.xlsx')&&s.includes('в процессе')&&s.length<6500)
+  const record=toolRecord({type:'tool',name:'write',state:{status:'completed',input:{path:'report.csv',content:'private'},content:[{type:'text',text:'private'}]}})
+  assert.deepEqual(record.paths,['report.csv'])
+  assert(!JSON.stringify(record).includes('private'))
+  assert.equal(incomplete('Не могу подтвердить, что доделал. Пришлите файл.'),'требуется уточнение')
+  assert.equal(incomplete('Готово частично. Осталось два раздела.'),'частично выполнено')
+  assert.equal(incomplete('Не удалось записать файл'),'не выполнено')
+  assert.equal(incomplete('Проверил все листы.'),undefined)
+})

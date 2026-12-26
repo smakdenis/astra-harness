@@ -49,7 +49,7 @@ function ballot(answers){
     const pair=answers['c'+i],id=randomUUID(),side=randomInt(2)?'A':'B'
     const clean=text=>{
       ensure(typeof text==='string','Missing answer')
-      const body=text.replace(/\n\nAstra Auto · (?:проверено|принято|предварительно)[^\n]*\s*$/u,'').trim()
+      const body=text.replace(/\n\nAstra Auto · (?:проверено|принято|выполнено|предварительно)[^\n]*\s*$/u,'').trim()
       ensure(body&&!/(?:\bgpt[- ]?\d|astra auto|openai\/|\b(?:astra|terra|sol|luna)\s+(?:high|low|max|xhigh|medium)\b)/iu.test(body),'Answer is not blind')
       return body
     }
