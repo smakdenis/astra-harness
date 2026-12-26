@@ -18,7 +18,7 @@ test('external grading catches wrong answers even after a favorable review',asyn
     for await(const chunk of req)body+=chunk
     const input=JSON.parse(body)
     calls.push({model:input.model,reasoning:input.reasoning_effort,maxTokens:input.max_tokens??input.max_completion_tokens,tools:input.tools?.length??0})
-    const content=JSON.stringify(input.messages).includes('Ищи ошибки и неподтверждённые')?'{"verdict":"pass","defects":[]}':JSON.stringify(input.messages).includes('JSON-массив')?'[]':'{}'
+    const content=/Ищи ошибки и неподтверждённые|Реши исходную задачу независимо/.test(JSON.stringify(input.messages))?'{"verdict":"pass","defects":[]}':JSON.stringify(input.messages).includes('JSON-массив')?'[]':'{}'
     const prefix={id:'fixture',object:'chat.completion.chunk',created:123,model:input.model}
     const rows=[{...prefix,choices:[{index:0,delta:{role:'assistant',content},finish_reason:null}]},
       {...prefix,choices:[{index:0,delta:{},finish_reason:'stop'}],usage:{prompt_tokens:20,completion_tokens:1,total_tokens:21}}]
@@ -43,7 +43,7 @@ test('external grading catches wrong answers even after a favorable review',asyn
     reviewRequests:result.summary.auto.reviewRequests,missingRequiredReview:result.summary.missingRequiredReview})
   for(const key of ['fixed','secondFixed','auto'])assert(result.pairs.every(p=>!p[key].correct&&!p[key].pass))
   assert(result.pairs.filter(p=>p.kind!=='code').every(p=>!p.auto.accepted))
-  assert(result.summary.falseAccepted<=1)
+  assert.equal(result.summary.falseAccepted,0)
   assert(result.summary.auto.reviewRequests>=1)
   assert(result.totalGenerationRequests<=32)
   assert.equal(calls.length,result.totalGenerationRequests)

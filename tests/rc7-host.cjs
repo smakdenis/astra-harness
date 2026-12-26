@@ -23,7 +23,9 @@ async function main(){
     calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
     const review=input.model==='judge'
     let answer='Выполнено.',tool
-    if(mode.startsWith('creative')){
+    if(mode==='empty'){
+      answer=messages.includes('Реши исходную задачу независимо')?'{"result":[]}':'[]'
+    }else if(mode.startsWith('creative')){
       if(messages.includes('Независимая проверка.')){
         answer=mode==='creative-veto'&&messages.includes('Оцени проектное решение')?
           '{"verdict":"fail","defects":["inconsistent typography"]}':'{"verdict":"pass","defects":[]}'
@@ -209,6 +211,15 @@ async function main(){
     assert(calls.at(-2).messages.includes(png)&&!calls.at(-1).messages.includes(png))
     assert.equal(calls.at(-2).tools,0)
     console.log('RC8_HOST_OK inline screenshot evidence reached only design critic after worker')
+    mode='empty'
+    const beforeEmpty=calls.length
+    const empty=await prompt('Верни только JSON-массив отрицательных чисел из 1, 2, 3. Нужна независимая проверка.')
+    assert.equal(empty.out,'[]')
+    assert.equal(calls.length-beforeEmpty,2)
+    assert.notEqual(calls.at(-1).model,calls.at(-2).model)
+    assert(calls.at(-1).messages.includes('Реши исходную задачу независимо'))
+    assert(!calls.at(-1).messages.includes('\"answer\"'))
+    console.log('RC8_HOST_OK valid empty array independently reproduced without a third call')
 
   }finally{
     if(host&&host.exitCode===null){const done=once(host,'exit');host.kill();await done}

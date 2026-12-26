@@ -5,13 +5,13 @@ import {constants} from "node:fs"
 import {readFile,lstat,realpath,open} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
-import {analyse,patchEvidence,stages,critics,preview,matchesRequest,executionPrompt,reviewPrompt,compactSystem,selfContained,inventory,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {analyse,patchEvidence,stages,critics,preview,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,compactSystem,selfContained,inventory,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
 const deny={action:"*",resource:"*",effect:"deny" as const}
 const restriction=(action:string)=>({action,resource:"*",effect:"deny" as const})
-type Run={onlyModel?:boolean;avoid?:Task["avoid"];phase?:"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
+type Run={blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
 type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:string}
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
@@ -120,7 +120,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       .map(c=>({...c,subscription:subscription&&c.ref.providerID==="openai"&&!c.local}))
   }
   function snapshot(r:Run){
-    return {stage:r.stage,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
+    return {stage:r.stage,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
       review:r.reviewID??null,shellCount:r.shellCount??0,workerAlias:r.workerAlias??null,ready:r.ready===true,needsActions:r.task.tools,local:r.task.local,risk:r.task.risk,mutations:r.mutations,requests:r.requests,budget:r.limits.requests,workerBudget:r.limits.worker,
       exact:r.task.createExact?{name:r.task.createExact.name,sha256:createHash("sha256").update(r.task.createExact.content).digest("hex")}:null}
   }
@@ -441,7 +441,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const files=(input.files??[]).map(fileFrom)
     const answer=textFrom(reply)
     const artifacts=c.mutations&&!c.risk?await readback(parent,c.worker).catch(()=>undefined):undefined
-    const prompt=(c.phase==="design-review"?"Перепроверь и дизайн, и техническое соответствие. Не подтверждай визуальное качество без фактических данных. ":"")+reviewPrompt([{role:"user",text:input.text}],artifacts?JSON.stringify({answer,observedFiles:artifacts}):answer)
+    const blind=c.blind?emptyContainer(answer):undefined
+    if(c.blind&&!blind)return errorText("Исходный результат изменился. Повтор проверки остановлен.")
+    const prompt=blind?independentPrompt([{role:"user",text:input.text}]):(c.phase==="design-review"?"Перепроверь и дизайн, и техническое соответствие. Не подтверждай визуальное качество без фактических данных. ":"")+reviewPrompt([{role:"user",text:input.text}],artifacts?JSON.stringify({answer,observedFiles:artifacts}):answer)
     const task=analyse([{text:input.text,files}])
     Object.assign(task,{tools:false,choice:undefined,createExact:undefined,independent:true,textOnly:true,noWrite:true,local:c.local===true,risk:c.risk===true})
     task.bytes=Buffer.byteLength(prompt)+files.reduce((n,f)=>n+f.uri.length,0)
@@ -461,7 +463,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(signal.aborted)abort()
     try{
       const review=await runChild(parent,r,prompt,files,true)
-      if(!reviewVerdict(review.answer))r.issue=reviewFailure(review.answer)
+      if(blind?!confirmsResult(review.answer,blind):!reviewVerdict(review.answer))
+        r.issue=blind?"независимое решение не подтвердило результат":reviewFailure(review.answer)
       else if(c.risk||c.needsActions&&!artifacts)r.issue="рецензия пройдена, выполнение действий не подтверждено"
       else if(artifacts&&JSON.stringify(await readback(parent,c.worker))!==JSON.stringify(artifacts))r.issue="файлы изменились во время проверки"
       if(r.issue||r.cancelled)return report(r)
@@ -688,6 +691,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           break
         }
         // Select a different canonical model if possible. No cross-provider data copy without opt-in.
+        const blind=task.strict==="json"&&!task.tools&&!result.tools&&!brief?emptyContainer(result.answer):undefined
+        r.blind=!!blind
         r.ready=true
         const artifacts=r.mutations&&!task.risk?await readback(parent,result.id).catch(()=>undefined):undefined
         const reviewInput=artifacts||brief?JSON.stringify({answer:result.answer,observedFiles:artifacts,concept:brief||undefined}):result.answer
@@ -730,9 +735,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         try{
           const rubric=task.creative?(critic?"Проверь технические требования, согласованность с файлами и возможные регрессии. ":
             "Оцени соответствие брифу, конкретность и оригинальность решения. Учитывай технические ограничения. Не отклоняй за субъективный вкус. "):""
-          const review=await runChild(parent,r,rubric+reviewPrompt(material,reviewInput),files,true)
-          trace.push({ref:refKey(review.actual),result:reviewVerdict(review.answer)?"review":"review-veto",child:review.id})
-          if(reviewVerdict(review.answer)){
+          const prompt=blind?independentPrompt(material):rubric+reviewPrompt(material,reviewInput)
+          const review=await runChild(parent,r,prompt,files,true)
+          const passed=blind?confirmsResult(review.answer,blind):reviewVerdict(review.answer)
+          trace.push({ref:refKey(review.actual),result:passed?"review":"review-veto",child:review.id})
+          if(passed){
             last=result.answer;verifier="рецензия "+refKey(review.actual)+" (не независимый эталон)"
             // A model verdict alone cannot certify side effects. Verify the reviewed bytes still match.
             const current=artifacts?await readback(parent,result.id).catch(()=>undefined):undefined
@@ -742,7 +749,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             break
           }
           last=result.answer
-          r.issue=reviewFailure(review.answer)
+          r.issue=blind?"независимое решение не подтвердило результат":reviewFailure(review.answer)
+          if(blind)break
           try{const verdict=JSON.parse(review.answer);if(Array.isArray(verdict?.defects))repairNote=verdict.defects.filter((v:any)=>typeof v==="string").join("; ").slice(0,2000)}catch{}
           if(task.tools||result.tools)break
         }catch{

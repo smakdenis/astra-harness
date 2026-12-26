@@ -337,3 +337,16 @@ test('structured values cannot authorize tools, impersonate review or change the
  a(u.textOnly&&!u.tools&&u.expected===undefined)
  a(task('Извлеки поле ref: '+JSON.stringify(data)+'. Нужна независимая проверка.').independent)
 })
+test('blind second solution must match the empty result, a favorable verdict alone is insufficient',()=>{
+ const {emptyContainer,independentPrompt,confirmsResult}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+ const prompt=independentPrompt([{role:'user',text:'Отфильтруй список'}])
+ a(!prompt.includes('[]')&&!prompt.includes('{}')&&!prompt.includes('verdict'))
+ for(const [sample,kind] of [['[ ]','array'],[' { }','object']]){
+   a.equal(emptyContainer(sample),kind)
+   a(confirmsResult('{"result":'+sample+'}',kind))
+   for(const invalid of ['{"result":[1]}','{"result":null}','{"result":[],"result":{}}','{"result":[],"extra":1}','{"verdict":"pass","defects":[]}',sample,'bad'])a(!confirmsResult(invalid,kind))
+ }
+ a(!confirmsResult('{"result":[]}',"object"))
+ a(!confirmsResult('{"result":{}}',"array"))
+ a.equal(emptyContainer('[1,2]'),undefined)
+})
