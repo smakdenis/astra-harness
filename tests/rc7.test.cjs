@@ -73,3 +73,12 @@ test('compaction retains relevant files and bounded tool metadata without raw ou
   assert.equal(incomplete('Не удалось записать файл'),'не выполнено')
   assert.equal(incomplete('Проверил все листы.'),undefined)
 })
+test('software diagnostics route to code review without granting shell access',()=>{
+  const {wantsReview}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  for(const text of ['Причины падения тестов и архитектура импорта','Почему падают тесты?','Explain test failures']){
+    const t=analyse([{text}])
+    assert.equal(t.kind,'code')
+    assert(wantsReview(t)&&!t.tools)
+  }
+  assert.equal(analyse([{text:'Переведи: почему падают тесты?'}]).kind,'text')
+})

@@ -175,6 +175,7 @@ async function main(){
     const multi=await prompt('Исправь код в файле calc.py за несколько шагов. Нужна независимая проверка.')
     assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')
     assert.match(multi.out,/Astra Auto · выполнено/)
+    assert.match(multi.out,/fixture\/worker#high ×3.*fixture\/judge#high ×1.*токены: вход 8, выход 8/)
     assert(calls.some(c=>c.mode===mode&&c.model==='judge'&&c.tools===0&&c.messages.includes('observedFiles')&&c.messages.includes('value = 2')))
     console.log('RC7_HOST_OK native create and edit verified from disk by a distinct model on one provider')
     mode='history'

@@ -32,6 +32,18 @@ function usage(a:Attempt,answers:any[]){
   a.tokens=sum
   if(answers.every(x=>Number.isFinite(x.cost)&&x.cost>0))a.cost=answers.reduce((v,x)=>v+x.cost,0)
 }
+function usageLine(attempts:Attempt[]){
+  const sent=attempts.filter(a=>a.requests>0)
+  if(!sent.length)return ""
+  const routes=sent.map(a=>(a.actual??a.requested+" (запрошена)")+" ×"+a.requests)
+  const totals=[0,0,0,0,0]
+  for(const {tokens:t} of sent){
+    if(!t)return " · "+routes.join(", ")+" · токены: нет полных данных"
+    totals[0]+=t.input;totals[1]+=t.output;totals[2]+=t.reasoning
+    totals[3]+=t.cache.read;totals[4]+=t.cache.write
+  }
+  return " · "+routes.join(", ")+" · токены: вход "+totals[0]+", выход "+totals[1]+", рассуждение "+totals[2]+", кэш чтение/запись "+totals[3]+"/"+totals[4]
+}
 // Opt-in benchmark channel. The harness must create a private, empty file outside the project.
 async function exportUsage(project:string,row:Ledger){
   const path=process.env.ASTRA_BENCH_TRACE
@@ -180,7 +192,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       (c.shellCount?"Команд shell: "+c.shellCount+". Изменения на диске не подтверждены. ":"")+
       (c.mutations>c.shellCount?"Возможны изменения, начато операций: "+(c.mutations-c.shellCount)+". ":c.shellCount?"":"Запуск операций изменения не зарегистрирован. ")+
       (r.failure?.external?externalAdvice()+" ":"")+
-      (c.worker?"В этом чате отправь «Astra: проверить» для сверки сохранённого результата без повтора записи.":"Проверь доступность маршрута командой «Astra: модели»."))
+      (c.worker?"В этом чате отправь «Astra: проверить» для сверки сохранённого результата без повтора записи.":"Проверь доступность маршрута командой «Astra: модели».")+usageLine(r.attempts))
   }
   async function cancel(r:Run,why:string){
     if(r.cancelled)return
@@ -526,7 +538,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(r.issue||r.cancelled)return report(r)
       await ctx.storage.set(originalKey,{...prior,state:"accepted",outcome:"выполнено",recovery:{review:r.reviewID??null,model:refKey(review.actual),requests:r.requests}})
       ledger.accepted=true
-      return answer+"\n\nAstra Auto · выполнено · независимая рецензия "+refKey(review.actual)+". Исполнитель повторно не запускался."
+      return answer+"\n\nAstra Auto · выполнено · независимая рецензия "+refKey(review.actual)+". Исполнитель повторно не запускался."+usageLine(r.attempts)
     }catch{r.issue??="ошибка независимой проверки";return report(r)}
     finally{
       signal.removeEventListener("abort",abort)
@@ -943,12 +955,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     if(!accepted){
       if(last&&!r.cancelled&&trace.at(-1)?.result==="incomplete")
-        return last+"\n\nAstra Auto · "+outcome+" · "+actual+(task.statusOnly?" · по истории, без повторных действий":"")
+        return last+"\n\nAstra Auto · "+outcome+" · "+actual+(task.statusOnly?" · по истории, без повторных действий":"")+usageLine(r.attempts)
       return (last&&!task.strict?last+"\n\n":"")+report(r)
     }
     if(task.strict||task.expected!==undefined)return last
     const substitution=task.choice&&actual&&plan.ranked.find(x=>x.key===actual)?.explicit!==0?"замена запрошенной модели или уровня":""
-    return last+"\n\nAstra Auto · выполнено · "+[designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier].filter(Boolean).join(" · ")
+    return last+"\n\nAstra Auto · выполнено · "+[designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier].filter(Boolean).join(" · ")+usageLine(r.attempts)
   }
   await ctx.session.hook("http.request",async e=>{
     const worker=workers.get(e.sessionID)

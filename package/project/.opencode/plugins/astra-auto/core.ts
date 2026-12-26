@@ -83,6 +83,7 @@ const amountRe=/расч[её]т|рассчитай|посчитай|перес�
 
 function classify(text:string){
   if(transformRe.test(text)&&!fileRe.test(text))return "text"
+  if(/(?:падени[ея]|сбо[йя]|ошибк[аи]|провал) (?:юнит[- ]|интеграционных |авто)?тестов|(?:падают|падали|упали|не проходят) (?:авто)?тесты|тесты (?:падают|упали|не проходят)|архитектур[ауые] (?:модуля|импорта|приложения|микросервисов)|\b(?:failing tests?|test failures?|tests? (?:fail|failed|are failing)|import architecture)\b/iu.test(text))return "code"
   if(languageRe.test(text)||programmingRe.test(text)||inlineCodeRe.test(text)||
     ambiguousLanguageRe.test(text)&&programmingContextRe.test(text))return "code"
   if(amountRe.test(text))return "math"
