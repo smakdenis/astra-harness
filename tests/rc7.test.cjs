@@ -197,3 +197,98 @@ test('follow-up attachment alone can answer a clarification without turning a pa
   assert.equal(nested.startIndex,0)
   assert(nested.tools&&nested.independent)
 })
+test('a later native notice for this job is required to close a background shell',()=>{
+  const {workerActivity,toolFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const shell={type:'assistant',content:[{type:'tool',name:'shell',state:{status:'completed',metadata:{status:'running',shellID:'sh_1'}}}]}
+  const done={type:'synthetic',metadata:{source:'shell',state:'completed',shellID:'sh_1',jobID:'sh_1',exit:0}}
+  for(const log of [[shell],[shell,{type:'assistant',content:[{type:'text',text:JSON.stringify(done)}]}],
+    [done,shell],[shell,done,done],[shell,{...done,metadata:{...done.metadata,jobID:'sh_2'}}],
+    [shell,{...done,metadata:{...done.metadata,exit:'0'}}],[shell,{...done,metadata:{...done.metadata,state:'cancelled'}}]]){
+    assert(toolFailure(workerActivity(log).final))
+  }
+  assert.equal(workerActivity([shell]).pending,1)
+  const log=workerActivity([shell,{type:'idle',outcome:'succeeded'},done])
+  assert.equal(log.pending,0)
+  assert.equal(log.final[0].state.metadata.exit,0)
+  assert.equal(shell.content[0].state.metadata.exit,undefined)
+  assert.equal(roundStatus('Редизайн пока не завершён. Следующий этап — проверка.',true),'more')
+  assert.equal(roundStatus('Редизайн пока не завершён. Следующий этап — проверка.',false),'final')
+})
+test('only pre-apply truncation is recoverable; all named files need later positive receipts',()=>{
+  const {workerActivity,toolFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const cut=(path='page.ts',type='tool.execution')=>({type:'assistant',finish:'length',content:[{type:'tool',name:'patch',
+    state:{status:'error',input:{patchText:'*** Begin Patch\n*** Update File: nav.ts\n@@\n-old\n+new\n*** Add File: '+path+'\n+head'},
+      error:{type,message:"patch verification failed: The last line of the patch must be '*** End Patch'"}}}]})
+  const ok=(op,file,receipt=file)=>({type:'assistant',finish:'tool-calls',content:[{type:'tool',name:'patch',state:{status:'completed',
+    input:{patchText:'*** Begin Patch\n*** '+op+' File: '+file+'\n+head\n*** End Patch'},
+    content:[{type:'text',text:'Success. Updated the following files:\n'+op[0].replace('U','M')+' '+receipt}]}}]})
+  for(const bad of [cut('../x'),cut('page.ts','aborted'),{...cut(),finish:'tool-calls'},cut('x\n*** Delete File: y')]){
+    assert(toolFailure(workerActivity([bad]).parts))
+  }
+  const log=workerActivity([cut()])
+  assert.equal(log.parts.length,0)
+  assert(toolFailure(log.final))
+  const partial=[cut(),ok('Update','nav.ts')]
+  assert(toolFailure(workerActivity(partial).final))
+  assert(toolFailure(workerActivity([...partial,ok('Add','page.ts','other.ts')]).final))
+  assert.equal(toolFailure(workerActivity([...partial,ok('Add','page.ts')]).final),undefined)
+})
+test('only the supplemental template and unrequested relative discovery misses can be skipped',()=>{
+  const {workerActivity,toolFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const options={brief:'Build site using logo.png',optional:new Set(['/outside/example.SKILL.md'])}
+  const denied=(path,name='read')=>({type:'assistant',content:[{type:'tool',name,state:{status:'error',input:{path},
+    error:{type:'permission.rejected',message:'Permission denied: external_directory'}}}]})
+  const missing=path=>({type:'assistant',content:[{type:'tool',name:'read',state:{status:'error',input:{path},
+    error:{type:'tool.execution',message:'File not found: '+path}}}]})
+  const supplementary=denied('/outside/example.SKILL.md')
+  const recovered=workerActivity([supplementary,missing('media/guess.jpg')],options)
+  assert.equal(recovered.parts.length,0)
+  assert.equal(recovered.skipped,1)
+  assert.equal(recovered.missed,1)
+  assert(toolFailure(workerActivity([supplementary]).final))
+  for(const item of [denied('/other'),denied('/outside/example.SKILL.md','write'),missing('media/logo.png'),missing('../other'),missing('/absent')]){
+    assert(toolFailure(workerActivity([item],options).parts))
+  }
+})
+test('a project rebuild can continue past a preparation report without treating approvals as progress',()=>{
+  const {siteImplementation,roundStatus}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией и файлами.'
+  const t=analyse([{text:goal},{text:'Продолжай'}])
+  assert(siteImplementation(t,goal))
+  for(const flag of ['noWrite','textOnly','stopped','statusOnly','risk','solo'])assert(!siteImplementation({...t,[flag]:true},goal))
+  for(const restriction of ['Сначала план','Только анализ','После подтверждения'])assert(!siteImplementation(t,goal+' '+restriction))
+  assert(!siteImplementation(analyse([{text:'Подготовь план обновления сайта.'}]),goal))
+  const report='Подготовлена основа обновления сайта. **Следующий этап:** перерисовать эмблему и собрать адаптивный сайт.'
+  assert.equal(roundStatus(report,false,true),'more')
+  assert.equal(roundStatus(report,false,false),'final')
+  for(const refusal of [' Подтвердите изменения.',' Требуется разрешение.',' Продолжать?',' Жду согласования.',' Нет доступа.'])
+    assert.notEqual(roundStatus(report+refusal,false,true),'more')
+})
+test('website shell excerpts use only successful native receipts and leave history, errors and reads intact',()=>{
+  const {siteMessages}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const text='START\n'+'demo.txt\n'.repeat(2500)+'END',base={type:'tool-result',name:'shell',id:'done',result:{type:'text',value:text}}
+  const messages=[{role:'user',content:[base]},{role:'tool',content:[base,
+    {...base,id:'unknown'},{...base,running:true},{...base,name:'read'},{...base,providerExecuted:true},
+    {...base,result:{type:'text',value:text+' ERROR: failed'}},
+    {...base,result:{type:'content',value:[{type:'text',text},{type:'file',data:'original'}]}}]}]
+  const before=JSON.stringify(messages)
+  const out=siteMessages(messages,new Set(['done']))
+  assert.equal(JSON.stringify(messages),before)
+  assert.deepEqual(out[0],messages[0])
+  assert.deepEqual(out[1].content.slice(1,6),messages[1].content.slice(1,6))
+  const short=out[1].content[0].result.value
+  assert(short.startsWith('START')&&short.endsWith('END')&&short.length<3000)
+  assert.equal(out[1].content.at(-1).result.value[0].text,short)
+  assert.deepEqual(out[1].content.at(-1).result.value[1],{type:'file',data:'original'})
+})
+test('a source comparison requires a complete native numbered read matching the file on disk',()=>{
+  const {completeSource}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const record={name:'read',state:{status:'completed',metadata:{truncated:false},input:{limit:25},
+    content:[{type:'text',text:'Read file catalog.txt, lines 1-2\n1: Item one\n2: Item two'}]}}
+  assert(completeSource(record,'Item one\nItem two\n'))
+  assert(!completeSource(record,'Item one\nItem two\nItem three'))
+  assert(!completeSource(record,'Item two\nItem one'))
+  assert(!completeSource({...record,name:'shell'},'Item one\nItem two\n'))
+  record.state.metadata.truncated=true
+  assert(!completeSource(record,'Item one\nItem two\n'))
+})

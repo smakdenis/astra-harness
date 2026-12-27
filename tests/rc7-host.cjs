@@ -28,7 +28,36 @@ async function main(){
       const file=path.join(project,mode+'.txt')
       const next=messages.includes('Продолжай исходную задачу в этой же сессии')
       if(mode==='round-stale'&&step===1)await fs.writeFile(file,'external change')
-      if(review)answer='{"verdict":"pass","defects":[]}'
+      if(review||messages.includes('Независимая проверка.'))answer='{"verdict":"pass","defects":[]}'
+      else if(mode.startsWith('round-ask-')&&step>0)answer='Счётчик сохранён.'
+      else if(mode==='round-read'){
+        if(step===0||step===2)tool={name:'read',arguments:JSON.stringify({path:step===0?'first.txt':'second.txt'})}
+        else answer=next?'BLUE RED':'[ASTRA_CONTINUE] Первый файл прочитан.'
+      }
+      else if(mode==='round-plan'||mode==='round-permission'){
+        if(step===0)tool={name:'read',arguments:JSON.stringify({path:'input.txt'})}
+        else if(mode==='round-permission')answer='Подготовлена основа. Следующий этап — собрать сайт. Подтвердите изменения.'
+        else if(step===1)tool={name:'shell',arguments:JSON.stringify({command:'cat fixture-output.txt',workdir:project})}
+        else if(!next)answer='Подготовлена основа обновления сайта. **Следующий этап:** перерисовать эмблему и собрать адаптивный сайт.'
+        else if(step===3)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: after-plan.html\n+<main>Working page</main>\n*** End Patch'})}
+        else answer='Сохранил страницу after-plan.html.'
+      }
+      else if(mode==='round-site'){
+        if(step===0)tool={name:'read',arguments:JSON.stringify({path:'input.txt'})}
+        else if(step===1)tool={name:'shell',arguments:JSON.stringify({command:'sleep 1 && echo native-notice',workdir:project,background:true})}
+        else if(!next)answer='[ASTRA_CONTINUE] Материалы собраны. Осталось собрать страницу.'
+        else if(!messages.includes('Check-site'))tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: check.html\n+<h1>Check-site</h1>\n*** End Patch'})}
+        else answer='Собрана страница check.html.'
+      }
+      else if(mode.startsWith('round-cut')){
+        const name=mode+'.txt'
+        if(step===0)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+name+'\n+step 1\n*** End Patch'})}
+        else if(step===1)tool={name:'read',arguments:JSON.stringify({path:mode==='round-cut-required'?'required.png':'absent.png'})}
+        else if(step===2)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: '+name+'\n@@\n-step 1\n+step 2'})}
+        else if(!next)answer='[ASTRA_CONTINUE] Правка оборвалась. Осталось исправить файл.'
+        else if(mode==='round-cut'&&step===4)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: '+name+'\n@@\n-step 1\n+step 26\n*** End Patch'})}
+        else answer='Готово. Значение 26.'
+      }
       else if(mode==='round-loop')answer='[ASTRA_CONTINUE] Ещё один этап.'
       else if(mode==='round-patch'&&step===0)
         tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: round-patch.txt\n+step 1\n*** End Patch'})}
@@ -91,7 +120,7 @@ async function main(){
     step++
     const prefix={id:'fixture-'+step,object:'chat.completion.chunk',created:123,model:input.model}
     const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call-'+step,type:'function',function:tool}]}:{role:'assistant',content:answer}
-    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
+    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:mode.startsWith('round-cut')&&step===3?'length':tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
     res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
   })
   async function api(route,body){
@@ -360,6 +389,22 @@ async function main(){
     assert.equal(await fs.readFile(path.join(project,'round-long.txt'),'utf8'),'step 26\n')
     assert.match(long.out,/worker#high ×28.*judge#high ×1.*вход 58, выход 58/)
     console.log('ROUNDS_OK 29 requests, full tool history, one worker, verified disk, final review')
+    mode='round-read';step=0
+    await fs.writeFile(path.join(project,'first.txt'),'BLUE')
+    await fs.writeFile(path.join(project,'second.txt'),'RED')
+    const pair=await prompt('Прочитай два файла first.txt и second.txt по очереди через read. Только чтение, ничего не записывай, без сети. Сначала первый файл. После продолжения прочитай второй.')
+    assert.match(pair.out,/Astra Auto · выполнено.*автопродолжений 1/,pair.out)
+    const evidence=calls.at(-1)
+    assert.equal(evidence.model,'judge')
+    const request=JSON.parse(evidence.messages).find(m=>m.role==='user')
+    const content=typeof request.content==='string'?request.content:request.content.find(p=>p.type==='text').text
+    const receipt=JSON.parse(content.slice(content.indexOf('{"task":')))
+    assert.equal(receipt.readOnly,true)
+    assert.deepEqual(receipt.steps,[
+      {operations:[{tool:'read',paths:['first.txt']}],beforeContinue:'[ASTRA_CONTINUE] Первый файл прочитан.'},
+      {operations:[{tool:'read',paths:['second.txt']}]}
+    ])
+    console.log('ROUNDS_OK reviewer receives ordered verified reads and the exact boundary between stages')
     mode='round-length';step=0
     const split=await prompt(task)
     assert.match(split.out,/Astra Auto · выполнено.*автопродолжений 1/,split.out)
@@ -388,6 +433,40 @@ async function main(){
     assert.doesNotMatch(capped.out,/· выполнено/)
     assert.equal(step,24)
     console.log('ROUNDS_OK total ceiling never spends the review reserve')
+    shipped.agents['astra-auto'].permissions.push({action:'edit',resource:'*',effect:'ask'})
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await scenario('round-ask',{maxTaskRequests:72})
+    for(const choice of ['reject','once']){
+      mode='round-ask-'+choice;step=0
+      const id=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+      const result=prompt(task,[],id)
+      result.catch(()=>{}) // A failing assertion can close the test host while the prompt is pending.
+      let ask
+      for(let j=0;j<80&&!ask;j++){
+        await delay(100)
+        ask=(await api('/api/session/'+id+'/permission')).data[0]
+      }
+      assert(ask,'pending approval must be visible in the parent chat')
+      assert.equal(ask.sessionID,id)
+      assert.equal(ask.action,'edit')
+      assert.deepEqual(ask.resources,[mode+'.txt'])
+      assert.deepEqual(ask.save,[])
+      assert((ask.metadata.diff??ask.metadata.files[0].patch).includes('step 1'))
+      const file=path.join(project,mode+'.txt')
+      await assert.rejects(fs.access(file))
+      await api('/api/session/'+id+'/permission/'+ask.id+'/reply',{decision:choice})
+      const out=await result
+      if(choice==='reject'){
+        await assert.rejects(fs.access(file))
+        assert.doesNotMatch(out.out,/Auto · выполнено|Счётчик сохранён/)
+        assert.equal(step,1)
+      }else{
+        assert.equal(await fs.readFile(file,'utf8'),'step 1\n')
+        assert.match(out.out,/Auto · выполнено/)
+      }
+    }
+    shipped.agents['astra-auto'].permissions.pop()
+    console.log('PERMISSION_OK parent chat shows the real diff, rejection halts, one-time approval writes once')
     const previousModels=provider.models
     provider.models={'gpt-6.2-sol':{name:'gpt-6.2-sol',...def},judge:previousModels.judge}
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
@@ -396,6 +475,61 @@ async function main(){
     assert.match(patched.out,/Astra Auto · выполнено.*автопродолжений 1/,patched.out)
     assert.equal(await fs.readFile(path.join(project,'round-patch.txt'),'utf8'),'step 26\n')
     console.log('ROUNDS_OK native patch plus continuation verified')
+    const startCut=calls.length
+    mode='round-cut';step=0
+    const cut=await prompt(task)
+    assert.match(cut.out,/Astra Auto · выполнено.*автопродолжений 1/,cut.out)
+    assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'step 26\n')
+    assert(calls[startCut+4].messages.includes('Оборванный patch не применён'))
+    assert(calls.at(-1).messages.includes('observedFiles')&&calls.at(-1).messages.includes('step 26'))
+    mode='round-cut-unresolved';step=0
+    const unresolved=await prompt(task)
+    assert.match(unresolved.out,/оборванная правка не применена/,unresolved.out)
+    assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'step 1\n')
+    mode='round-cut-required';step=0
+    const required=await prompt(task+' Обязательно прочитай required.png.')
+    assert.match(required.out,/ошибка инструмента/,required.out)
+    assert.doesNotMatch(required.out,/Автопродолжений|· выполнено/)
+    console.log('ROUNDS_OK truncated native patch, discovery miss, unresolved patch and missing required input')
+    if(process.platform!=='win32'){
+      const from=calls.length
+      shipped.agents['astra-auto'].permissions.push({action:'shell',resource:'*',effect:'allow'})
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await fs.writeFile(path.join(project,'input.txt'),'Prepared sample.')
+      await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'
+      const site=await prompt(goal+'\nAttached file: '+String.fromCharCode(96)+path.join(root,'example.SKILL.md')+String.fromCharCode(96))
+      const rounds=calls.slice(from)
+      assert.match(site.out,/автопродолжений 1/iu,site.out)
+      assert.match(site.out,/Внешний шаблон SKILL.md недоступен/)
+      assert.match(site.out,/частично выполнено.*сверено файлов 1.*shell не подтверждены/,site.out)
+      assert(rounds.at(-1).messages.includes('observedFiles')&&rounds.at(-1).messages.includes('Check-site'))
+      assert(!rounds.some(r=>r.messages.includes('example.SKILL.md')))
+      const resume=rounds.find(r=>r.messages.includes('Продолжай исходную задачу в этой же сессии'))
+      assert(resume&&resume.messages.includes('native-notice')&&resume.messages.includes(goal))
+      assert.equal(await fs.readFile(path.join(project,'check.html'),'utf8'),'<h1>Check-site</h1>\n')
+      assert.equal(rounds.at(-1).model,'judge')
+      mode='round-plan';step=0
+      await fs.writeFile(path.join(project,'fixture-output.txt'),'HEAD-123\n'+'saved-file.txt\n'.repeat(520)+'TAIL-456\n')
+      const firstPlan=calls.length
+      const planOnly=await prompt(goal+' Используй input.txt.')
+      const execution=calls.slice(firstPlan)
+      assert.match(planOnly.out,/автопродолжений 1/iu,planOnly.out)
+      assert(execution[0].messages.includes('первую рабочую страницу'))
+      assert(execution[2].messages.includes('HEAD-123')&&execution[2].messages.includes('TAIL-456'))
+      assert(execution[2].messages.includes('сокращён вывод shell'),'successful long shell results must be bounded')
+      assert(execution[3].messages.includes('Перейди к реализации'))
+      assert(execution.at(-1).messages.includes('sourceFiles')&&execution.at(-1).messages.includes('Prepared sample.'))
+      assert(!rounds.at(-1).messages.includes('Prepared sample.'),'an unnamed read stays out of review')
+      assert.equal(await fs.readFile(path.join(project,'after-plan.html'),'utf8'),'<main>Working page</main>\n')
+      mode='round-permission';step=0
+      const permission=await prompt(goal)
+      assert.doesNotMatch(permission.out,/автопродолжений|Auto · выполнено/iu)
+      assert(!calls.filter(c=>c.mode===mode).some(c=>c.messages.includes('Перейди к реализации')))
+      console.log('BUILD_OK actionable step after a plan, bounded context, no implicit permission to write')
+      shipped.agents['astra-auto'].permissions.pop()
+      console.log('ROUNDS_OK real background shell wake, optional template, same-session continuation, saved page and review')
+    }
     provider.models=previousModels
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await scenario('reviewDown')
