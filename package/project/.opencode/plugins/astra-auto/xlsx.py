@@ -2,14 +2,15 @@
 import hashlib
 import io
 import json
+import os
+import stat
+import xml.etree.ElementTree as ET
 import re
 import sys
 import warnings
 import zipfile
 from copy import copy
 from pathlib import Path
-
-from openpyxl import load_workbook
 
 
 def require(condition):
@@ -21,7 +22,44 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def sheet_index(filename, device, inode):
+    # This path never imports third-party packages, extracts files, reads cells
+    # or executes input. Bind the read to the file authorized by the controller.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(filename, flags | getattr(os, "O_BINARY", 0)), "rb") as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= 512 * 1024 * 1024)
+        require(str(info.st_ino) == inode and str(info.st_dev) == device)
+        # Bound the directory before ZipFile allocates its records. Reject ZIP64.
+        source.seek(max(0, info.st_size - 65557))
+        tail = source.read()
+        end = tail.rfind(b"PK\x05\x06")
+        require(end >= 0 and end + 22 <= len(tail))
+        require(end < 20 or tail[end-20:end-16] != b"PK\x06\x07")
+        require(int.from_bytes(tail[end+10:end+12], "little") <= 8192)
+        require(int.from_bytes(tail[end+12:end+16], "little") <= 2_000_000)
+        with zipfile.ZipFile(source) as archive:
+            entries = [item for item in archive.infolist() if item.filename == "xl/workbook.xml"]
+            require(len(entries) == 1 and len(archive.infolist()) <= 8192)
+            item = entries[0]
+            require(item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+            require(not item.flag_bits & 1 and item.file_size <= 1_000_000 and item.compress_size <= 1_100_000)
+            xml = archive.read(item).decode("utf-8-sig")
+    require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml and "\x00" not in xml)
+    root = ET.fromstring(xml)
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    require(root.tag == ns+"workbook" and len(root.findall(ns+"sheets")) == 1)
+    sheets = []
+    for node in root.find(ns+"sheets"):
+        name, state = node.get("name", ""), node.get("state", "visible")
+        require(node.tag == ns+"sheet" and 0 < len(name) <= 31 and state in ("visible", "hidden", "veryHidden"))
+        sheets.append([len(sheets)+1, name, state])
+    require(0 < len(sheets) <= 256 and len({s[1].casefold() for s in sheets}) == len(sheets))
+    print(json.dumps({"total":len(sheets), "hidden":sum(s[2] != "visible" for s in sheets), "sheets":sheets}))
+
+
 def read_book(data):
+    from openpyxl import load_workbook
     require(len(data) <= 16_000_000)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         parts = archive.infolist()
@@ -110,6 +148,9 @@ def main(source, sheet_name, staged):
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
+        import openpyxl
         print("true")
+    elif sys.argv[1] == "--sheets":
+        sheet_index(*sys.argv[2:])
     else:
         main(*sys.argv[1:])

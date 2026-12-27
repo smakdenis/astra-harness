@@ -80,6 +80,7 @@
   "agents": {
     "team-lead": {
       "mode": "primary",
+      "hidden": true,
       "description": "Технический руководитель: распределяет задачи по сложности и принимает результаты",
       "model": "openai/gpt-6.3-astra#high",
       "steps": 30,
@@ -433,6 +434,7 @@
     },
     "astra-worker": {
       "mode": "primary",
+      "hidden": true,
       "description": "Внутренний исполнитель Astra Auto; не выбирать вручную",
       "steps": 20,
       "system": "Выполни поручение точно, проверь результат, не придумывай выполненные действия. Не делегируй.",

@@ -1,4 +1,5 @@
 import {execFile} from "node:child_process"
+import {lstat} from "node:fs/promises"
 import {promisify} from "node:util"
 import {fileURLToPath} from "node:url"
 
@@ -15,6 +16,19 @@ export function spreadsheetCopy(text:string){
   const [,source,sheet,target]=match
   if(source.toLowerCase()===target.toLowerCase())return
   return {source,sheet,target}
+}
+
+// No command text from the user or a model ever reaches the interpreter.
+export async function readSheets(python:string,file:string,question:string,signal:AbortSignal){
+  const before=await lstat(file,{bigint:true})
+  if(!before.isFile())throw Error("Not a regular workbook")
+  const {stdout}=await run(python,["-I","-B","-S",fileURLToPath(new URL("./xlsx.py",import.meta.url)),
+    "--sheets",file,String(before.dev),String(before.ino)],{signal,timeout:10000,maxBuffer:131072,windowsHide:true})
+  const data=JSON.parse(stdout) as {total:number;hidden:number;sheets:[number,string,string][]}
+  // Keep unrelated sheet names out of both model contexts on ordinal lookups.
+  const indexes=new Set([...question.matchAll(/(?:№\s*|#)(\d{1,4})|\b(\d{1,4})(?:-(?:го|й|ый|ой|ий)|st|nd|rd|th)(?!\p{L})/giu)].map(m=>Number(m[1]??m[2])))
+  if(indexes.size)data.sheets=data.sheets.filter(([index])=>indexes.has(index))
+  return {source:"xl/workbook.xml",mode:"read-only",...data}
 }
 
 export async function inspectXlsx(python:string,args:string[],signal:AbortSignal){

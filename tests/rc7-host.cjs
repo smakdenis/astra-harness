@@ -27,7 +27,7 @@ async function main(){
     if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
     else if(mode==='clarify')answer='Не могу подтвердить, что доделал. Пришлите файл.'
     else if(mode==='slow'){
-      await delay(7000)
+      await delay(11000)
       answer='Slow fixture completed.'
     }else if(mode==='empty'){
       answer=messages.includes('Реши исходную задачу независимо')?'{"result":[]}':'[]'
@@ -46,6 +46,10 @@ async function main(){
     else if(mode==='readOnly'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(project,'calc.py')})}
     else if(mode==='readOnly')answer=review?'{"verdict":"pass","defects":[]}':'value = 2'
     else if(mode==='resumed')answer=review?'{"verdict":"pass","defects":[]}':'Current folder checked.'
+    else if(mode==='sheet-index'||mode==='sheet-stale'){
+      if(review&&mode==='sheet-stale')await fs.appendFile(path.join(project,'Лоты и цены 2026.xlsx'),'changed')
+      answer=review?'{"verdict":"pass","defects":[]}':'Экспериментальный. Лист 2 — Сверка. Скрытых 2.'
+    }
     else if(mode==='sheet-context'){
       answer=review?'{"verdict":"pass","defects":[]}':'Реестр за 2026 год. 37 итоговых цен.'
     }else if(mode==='sheet-question')answer='Пришлите, пожалуйста, текущую таблицу или ссылку на неё.'
@@ -110,6 +114,8 @@ async function main(){
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
     await scenario('denied')
     const wrong=await prompt('На Mac папка ~/New project/app.v2. Исправь код в файле calc.py. Не меняй подпись и номер сборки.')
+    const agents=(await api('/api/agent?location[directory]='+encodeURIComponent(project))).data
+    assert.deepEqual(agents.filter(a=>a.mode==='primary'&&!a.hidden).map(a=>a.id).sort(),['astra-auto','build','plan'])
     assert.match(wrong.out,/Перенеси чат/)
     assert.equal(calls.length,0)
     const blocked=await prompt('Прочитай файл вне рабочей папки. Проведи аудит.')
@@ -163,7 +169,10 @@ async function main(){
     }finally{await reader.cancel().catch(()=>{})}
     assert(progress,'parent must receive progress before the final answer')
     assert.match((await slow).out,/^Slow fixture completed\.\n\nAstra Auto · выполнено/)
-    console.log('RC10_HOST_OK slow model sends progress to the parent while preserving the answer')
+    const streamContext=await api('/api/session/'+slowID+'/context')
+    const transcript=JSON.stringify((streamContext.data??streamContext).filter(m=>m.type==='assistant'))
+    assert.equal(transcript.split('Astra Auto · исполнение').length-1,1,'no repeated progress on the second heartbeat')
+    console.log('RC10_HOST_OK slow model sends one visible progress update per stage')
     await scenario('interrupt')
     const parent=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
     const beforeInterrupt=calls.length
@@ -226,6 +235,44 @@ async function main(){
         assert(!c.messages.includes('SHOULD-NOT-BE-SENT')&&!c.messages.includes('Astra: проверить'))
       }
       assert.doesNotMatch(repeated.out,/· выполнено/)
+      const {execFileSync}=require('node:child_process')
+      const python=process.platform==='win32'?'python':'python3'
+      execFileSync(python,['-I','-m','venv','--without-pip',path.join(config,'astra-xlsx-venv')])
+      execFileSync(python,['-I','-c',[
+        'from zipfile import ZipFile',
+        'import sys',
+        'with ZipFile(sys.argv[1],"w") as z:',
+        '  z.writestr("xl/workbook.xml",\'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="PRIVATE_TAB"/><sheet name="Сверка" state="hidden"/><sheet name="OTHER" state="veryHidden"/></sheets></workbook>\')',
+        '  z.writestr("xl/worksheets/sheet1.xml","PRIVATE_CELL")'
+      ].join('\n'),bookPath])
+      const original=await fs.readFile(bookPath)
+      mode='sheet-index'
+      const query='Дальше только проверка Excel. Какой лист я просил добавить? Проверь название 2-го листа и число скрытых. Ничего не записывай. Без сети.'
+      const checked=await prompt(query,[],thread.id)
+      assert.match(checked.out,/Astra Auto · выполнено.*структура книги проверена/)
+      const readers=calls.filter(c=>c.mode==='sheet-index')
+      assert.equal(readers.length,2)
+      assert.notEqual(readers[0].model,readers[1].model)
+      for(const c of readers){
+        assert.equal(c.tools,0)
+        assert(c.messages.includes('workbookIndex')&&c.messages.includes('xl/workbook.xml')&&c.messages.includes('Сверка')&&c.messages.includes('экспериментальный'))
+        assert.doesNotMatch(c.messages,/PRIVATE_CELL|PRIVATE_TAB/)
+      }
+      assert.deepEqual(await fs.readFile(bookPath),original)
+      mode='sheet-stale'
+      const stale=await prompt(query,[],thread.id)
+      assert.match(stale.out,/книга изменилась/)
+      assert.doesNotMatch(stale.out,/· выполнено/)
+      const beforeRetry=calls.length
+      const retry=await prompt('Astra: рецензия',[],thread.id)
+      assert.match(retry.out,/Книга изменилась/)
+      assert.doesNotMatch(retry.out,/· выполнено/)
+      assert.equal(calls.length,beforeRetry)
+      await fs.writeFile(bookPath,'not a workbook')
+      assert.match((await prompt(query,[],thread.id)).out,/прочитать не удалось/)
+      assert.equal(calls.length,beforeRetry)
+      console.log('SHEETS_OK read-only index, no cell transfer, separate review and stale workbook rejected')
+      mode='sheet-repeat'
       await prompt('Новая задача: как перевести слово door?',[],thread.id)
       assert(!calls.at(-1).messages.includes(bookName))
       console.log('CONTEXT_OK Desktop workbook, preserved period, tools, review, no file upload or false acceptance')
@@ -328,6 +375,7 @@ async function main(){
     assert.equal(await fs.readFile(path.join(project,'creative-veto.html'),'utf8'),'<h1>Orange</h1>\n')
     const checkpoint=await prompt('Astra: проверить',[],veto.id)
     assert.match(checkpoint.out,/RESULT-ORANGE/)
+    assert.match(checkpoint.out,/По журналу patch затронуты «creative-veto.html»/)
     assert.equal(calls.length-vetoStart,4)
     console.log('RC8_HOST_OK design veto preserves original worker/checkpoint, never replays write')
     mode='creative-image'

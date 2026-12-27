@@ -212,6 +212,11 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
       Object.keys(latest.agents).forEach(function(role){
         var a=latest.agents[role];
         if(globalMode)a=Object.assign({},a,{permissions:(latest.permissions||[]).concat(a.permissions||[])});
+        // Never hide an existing default agent during an additive upgrade.
+        if(original.default_agent===role && a.hidden){
+          a=Object.assign({},a);
+          delete a.hidden;
+        }
         // Preserve inheritance. Adding a missing lead model could make a custom
         // project look like the previous preset on the next upgrade.
         if(!globalMode && role==="team-lead" && !has(original.agents[role],"model")){
@@ -231,6 +236,7 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
   if(switchDefaults){
     setValue(state,["model"],latest.model);
     setValue(state,["default_agent"],latest.default_agent);
+    if(latest.agents["team-lead"].hidden)fillMissing(state,["agents","team-lead","hidden"],true);
   }
   var result=parseConfig(state.text).value;
   var standard=Object.keys(latest.agents).filter(function(k){return has(result.agents,k)}).length;

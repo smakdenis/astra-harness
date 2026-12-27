@@ -10,6 +10,24 @@ test('adaptive resources respect the explicit ceiling and reserve the last call 
   assert.throws(()=>policy({maxRequests:25}))
   assert.throws(()=>policy({maxChildSeconds:601}))
 })
+test('a complete website rebuild gets the extended budget, with the original policy ceiling',()=>{
+  const site=analyse([{text:'https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'}])
+  assert.equal(site.tools,true)
+  assert.deepEqual(resources(site,policy({maxRequests:24})),{requests:24,worker:23,timeoutMs:600000})
+  assert.equal(resources(site,policy({maxRequests:9})).worker,8)
+  assert.equal(analyse([{text:'Расскажи, сколько стоит полное обновление сайта'}]).tools,false)
+  assert.equal(resources(analyse([{text:'Исправь баг в файле calc.py'}]),policy({maxRequests:24})).requests,12)
+})
+test('metadata lookup is read-only and excludes writes, history and cell tasks',()=>{
+  const run=text=>analyse([{text:'Книга Excel\nAttached file: '+String.fromCharCode(96)+'book.xlsx'+String.fromCharCode(96)},{text:'Дальше '+text}])
+  for(const ending of ['Ничего не записывай.','Разрешаю одну локальную команду Python только для чтения.']){
+    const t=run('проверь названия листов Excel и число скрытых. '+ending)
+    assert(t.sheetIndex&&t.noWrite&&t.independent)
+  }
+  for(const text of ['добавь вкладку и проверь названия листов.','проверь названия листов и формулы. Ничего не записывай.',
+    'по истории назови количество листов. Ничего не записывай.','проверь названия листов. Без файлов, без команд, без сети.'])
+    assert.ok(!run(text).sheetIndex,text)
+})
 test('attachments survive a missing prompt hook and unsupported shapes fail closed',()=>{
   const f=promptFile({data:'YWJj',mime:'text/plain',source:{type:'inline'},name:'note.txt'})
   assert.equal(f.uri,'data:text/plain;base64,YWJj')
