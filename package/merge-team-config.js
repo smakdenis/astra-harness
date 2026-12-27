@@ -227,6 +227,14 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
       });
     }else if(k!=="compaction"||getValue(state,[k])===undefined)fillMissing(state,[k],latest[k]);
   });
+  // Refresh only the two exact, stock display strings. Never replace a
+  // custom name, model reference, variant, URL or provider settings.
+  var labels=[["agents","astra-auto","description"],["providers","astra-auto","models","auto","name"]];
+  labels.forEach(function(path){
+    var label=getValue({text:latestText},path);
+    if(typeof label==="string"&&label.indexOf("Astra Auto 2.1 RC")===0&&getValue(state,path)===label.replace("2.1 RC","2.0 RC"))
+      setValue(state,path,label);
+  });
   // Change defaults together, only by explicit opt-in on a stock project.
   var previousModel="openai/gpt-6.3-astra#high";
   var auto=getValue(state,["agents","astra-auto"]);

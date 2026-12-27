@@ -49,7 +49,8 @@ async function main(){
       const id=calls.length,inputTokens=100+id
       Object.assign(calls.at(-1),{stage,input,inputTokens})
       const reply=text=>respond(socket,id,f.model,text,inputTokens)
-      if(stage==='review')return reply('{"verdict":"pass","defects":[]}')
+      if(stage==='review')return reply(JSON.stringify({verdict:"pass",defects:[],checks:[
+        {id:1,ok:true,evidence:"WS-FIRST"},{id:2,ok:true,evidence:"WS-SECOND"}]}))
       if(stage==='synthesis')return reply('WS-JOINED')
       if(!part)return reply('UNEXPECTED')
       // Hold both response.create requests open and answer in reverse task order.

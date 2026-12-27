@@ -49,7 +49,11 @@ async function main(){
       const repo=path.resolve(__dirname,'..')
       const command=process.platform==='win32'?'powershell.exe':'bash'
       const args=process.platform==='win32'?['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(repo,'install.ps1'),'-ProjectDirectory',project,'-ConfigDirectory',configDir]:[path.join(repo,'install.sh'),'--project',project,'--config-dir',configDir]
-      const r=spawnSync(command,args,{cwd:repo,env,encoding:'utf8',timeout:60000})
+      // A standalone CLI has no background server. Install into the explicit
+      // fixture profile without contacting the user's default service.
+      const installEnv={...env}
+      delete installEnv.XDG_CONFIG_HOME
+      const r=spawnSync(command,args,{cwd:repo,env:installEnv,encoding:'utf8',timeout:60000})
       assert.equal(r.status,0,(r.stdout??'')+(r.stderr??''))
     }
     install()

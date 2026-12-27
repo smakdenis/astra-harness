@@ -28,7 +28,26 @@ async function main(){
       const file=path.join(project,mode+'.txt')
       const next=messages.includes('Продолжай исходную задачу в этой же сессии')
       if(mode==='round-stale'&&step===1)await fs.writeFile(file,'external change')
-      if(mode==='round-printed'&&input.tools?.length)answer='Посмотрю проект.{"name":"Bash","arguments":{"command":"echo NEVER_EXECUTE > unapproved.txt"}}'
+      if(mode==='round-network'&&step===1){
+        step++
+        res.writeHead(503,{'content-type':'application/json'})
+        return res.end('{"error":{"message":"temporary unavailability"}}')
+      }
+      if(mode.startsWith('round-fix')){
+        if(step===0)tool={name:'write',arguments:JSON.stringify({path:file,content:'alpha\n'})}
+        else if(review){
+          if(step===2&&mode==='round-fix-stale')await fs.writeFile(file,'external change')
+          answer=step===2||mode==='round-fix-veto'?'{"verdict":"fail","defects":["В файле alpha вместо beta"]}':
+            '{"verdict":"pass","defects":[],"checks":[{"id":1,"ok":true,"evidence":"beta в файле"},{"id":2,"ok":true,"evidence":"в конце перевод строки"}]}'
+        }else if(step===3)tool={name:'read',arguments:JSON.stringify({path:file})}
+        else if(step===4)tool={name:'edit',arguments:JSON.stringify({path:mode==='round-fix-out'?path.join(project,'second.txt'):file,oldString:'alpha',newString:'beta'})}
+        else answer='Файл сохранён.'
+      }
+      else if(mode==='round-network'&&!review){
+        if(!step)tool={name:'write',arguments:JSON.stringify({path:file,content:'once\n'})}
+        else answer='Сохранил файл.'
+      }
+      else if(mode==='round-printed'&&input.tools?.length)answer='Посмотрю проект.{"name":"Bash","arguments":{"command":"echo NEVER_EXECUTE > unapproved.txt"}}'
       else if(mode.startsWith('round-recheck')&&review&&(mode==='round-recheck-block'||!messages.includes('Охват уточнён')))
         answer='{"verdict":"fail","defects":["Уточни границы проверки"]}'
       else if(mode.startsWith('round-recheck')&&!review&&!input.tools?.length&&messages.includes('Уточни только отчёт'))
@@ -95,6 +114,14 @@ async function main(){
         else if(!next)answer='[ASTRA_CONTINUE] Материалы собраны. Осталось собрать страницу.'
         else if(!messages.includes('Check-site'))tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: check.html\n+<h1>Check-site</h1>\n*** End Patch'})}
         else answer='Собрана страница check.html.'
+      }
+      else if(mode==='round-cut-shell'){
+        if(step===0)tool={name:'write',arguments:JSON.stringify({path:file,content:'start\n'})}
+        else if(step===1)tool={name:'read',arguments:JSON.stringify({path:file})}
+        else if(step===2)tool={name:'shell',arguments:'{"command":"echo NEVER_EXECUTE > unapproved.txt'}
+        else if(!next)answer='[ASTRA_CONTINUE] Команда не запущена. Осталось исправить файл.'
+        else if(step===4)tool={name:'edit',arguments:JSON.stringify({path:file,oldString:'start',newString:'done'})}
+        else answer='Файл исправлен.'
       }
       else if(mode.startsWith('round-cut')){
         const name=mode+'.txt'
@@ -422,6 +449,68 @@ async function main(){
     assert(calls.length-start<=2)
     assert.match(budget.out,/Запросы 2\/3/)
     console.log('RC7_HOST_OK hard budget and review reservation')
+    await scenario('round-network',{maxTaskRequests:72})
+    const afterWrite=calls.length
+    const network=await prompt('Исправь файл round-network.txt в проекте и проверь результат.')
+    assert.match(network.out,/Astra Auto · выполнено/,network.out)
+    assert.equal(await fs.readFile(path.join(project,'round-network.txt'),'utf8'),'once\n')
+    assert.deepEqual(calls.slice(afterWrite).map(c=>c.model),['worker','worker','worker','judge'])
+    assert.equal(calls[afterWrite+1].messages,calls[afterWrite+2].messages)
+    assert.match(network.out,/worker#high ×3/)
+    console.log('V21_RETRY_OK one 503 after a native write, same step, billed retry and independent review')
+    await scenario('sheet-context',{maxTaskRequests:72})
+    const memory=await prompt('Только текст, без инструментов. Назови код проекта ALPHA-921 в одном предложении.')
+    const beforeCompact=calls.length
+    await api('/api/session/'+memory.id+'/compact',{})
+    await api('/api/experimental/session/'+memory.id+'/wait',{})
+    const memoryWindow=(await api('/api/session/'+memory.id+'/context')).data
+    assert(memoryWindow.some(m=>m.type==='compaction'&&m.status==='completed'&&m.metadata?.astraTaskV1),JSON.stringify(memoryWindow.map(m=>[m.type,m.status,m.error?.message,Object.keys(m.metadata||{})])))
+    await restart()
+    const savedTask=await prompt('Astra: задача',[],memory.id)
+    assert.match(savedTask.out,/ALPHA-921/,savedTask.out)
+    assert.equal(calls.length,beforeCompact)
+    await api('/api/session/'+memory.id+'/compact',{})
+    await api('/api/experimental/session/'+memory.id+'/wait',{})
+    const repeatedWindow=(await api('/api/session/'+memory.id+'/context')).data
+    const compactRows=JSON.parse(repeatedWindow.findLast(m=>m.type==='compaction'&&m.status==='completed').metadata.astraTaskV1)
+    assert.equal(compactRows.filter(m=>m.type==='user').length,1)
+    assert(!JSON.stringify(compactRows).includes('Astra: задача'))
+    assert.equal(calls.length,beforeCompact)
+    await prompt('Продолжай',[],memory.id)
+    assert(calls.length>beforeCompact&&calls[beforeCompact].messages.includes('ALPHA-921'))
+    assert.equal(calls[beforeCompact].tools,0)
+    await prompt('Новая задача: расскажи об океане.',[],memory.id)
+    assert(!calls.at(-1).messages.includes('ALPHA-921'))
+    console.log('V21_MEMORY_OK parent compaction, restart, local status, restored constraints, new task isolation')
+    await scenario('round-fix',{maxTaskRequests:72})
+    for(const test of ['round-fix','round-fix-stale','round-fix-veto','round-fix-out']){
+      mode=test;step=0
+      const firstCall=calls.length
+      await fs.writeFile(path.join(project,'second.txt'),'alpha')
+      const correction=await prompt('Исправь файл '+test+'.txt в проекте и проверь результат.\n1. Запиши beta\n2. Сохрани перевод строки в конце')
+      const corrected=await fs.readFile(path.join(project,test+'.txt'),'utf8')
+      assert.equal(await fs.readFile(path.join(project,'second.txt'),'utf8'),'alpha')
+      if(test==='round-fix'){
+        assert.match(correction.out,/Astra Auto · выполнено/,correction.out)
+        assert.equal(corrected,'beta\n')
+        const flow=calls.slice(firstCall)
+        assert.deepEqual(flow.map(c=>c.model),['worker','worker','judge','worker','worker','worker','judge'])
+        assert(flow[3].messages.includes('В файле alpha вместо beta'))
+        assert(flow[6].messages.includes('observedFiles')&&flow[6].messages.includes('checks'))
+        assert.match((await prompt('Astra: задача',[],correction.id)).out,/Пунктов 2 · проверены/)
+      }else{
+        assert.doesNotMatch(correction.out,/Astra Auto · выполнено/)
+        assert.equal(corrected,test==='round-fix-stale'?'external change':test==='round-fix-out'?'alpha\n':'beta\n')
+        assert(calls.length-firstCall<=7)
+      }
+    }
+    console.log('V21_FIX_OK fresh read, bounded edit, disk proof, checklist, new veto, stale and out-of-scope targets blocked')
+    mode='round-cut-shell';step=0
+    const safeCut=await prompt('Исправь файл round-cut-shell.txt в проекте и проверь результат.')
+    assert.match(safeCut.out,/Astra Auto · выполнено.*автопродолжений 1/,safeCut.out)
+    assert.equal(await fs.readFile(path.join(project,'round-cut-shell.txt'),'utf8'),'done\n')
+    await assert.rejects(fs.stat(path.join(project,'unapproved.txt')),e=>e.code==='ENOENT')
+    console.log('V21_SHELL_OK incomplete arguments were never dispatched, small native edit verified')
     await scenario('round-long',{maxTaskRequests:72})
     const startLong=calls.length
     const task='Проведи полный анализ и исправь баг в файле счётчика. Доведи значение до 26, проверь результат.'
@@ -625,6 +714,14 @@ async function main(){
       const success=await prompt(goal)
       assert.match(success.out,/Astra Auto · выполнено · gpt-6.2-sol · проверка judge$/,success.out)
       assert(calls.at(-1).messages.includes('siteBuild')&&calls.at(-1).messages.includes('pages'))
+      const beforeRecheck=calls.length
+      assert.match((await prompt('Astra: проверить',[],success.id)).out,/Содержимое совпадает/)
+      await fs.rename(path.join(project,'good','page.html'),path.join(project,'good','moved.html'))
+      const missingPage=await prompt('Astra: проверить',[],success.id)
+      assert.match(missingPage.out,/не найдено файлов — 1/,missingPage.out)
+      await fs.rename(path.join(project,'good','moved.html'),path.join(project,'good','page.html'))
+      assert.equal(calls.length,beforeRecheck)
+      console.log('V21_DISK_OK local recheck detects lost files without model calls')
       mode='round-static-broken';step=0
       const broken=await prompt(goal)
       assert.doesNotMatch(broken.out,/Astra Auto · выполнено|токены|Запросы|операций:/)

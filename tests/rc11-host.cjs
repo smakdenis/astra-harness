@@ -58,7 +58,11 @@ async function main(){
         return reply(call,null,{name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: result.txt\n+WRITTEN-ONCE\n*** End Patch'})})
     }
     if(!branch||stage!==branch){
-      if(stage==='review')return reply(call,mode==='veto'?'{"verdict":"fail","defects":["missing requirement"]}':'{"verdict":"pass","defects":[]}')
+      if(stage==='review'){
+        if(mode==='veto')return reply(call,'{"verdict":"fail","defects":["missing requirement"]}')
+        const checks=Array.from({length:mode==='trio'?3:2},(_,i)=>({id:i+1,ok:true,evidence:'fixture result '+(i+1)}))
+        return reply(call,JSON.stringify({verdict:'pass',defects:[],checks}))
+      }
       return reply(call,stage==='synthesis'?'JOINED-RESULT':mode==='serial'?'SERIAL-RESULT':'UNEXPECTED')
     }
     // No response starts until all distinct requests are in flight.

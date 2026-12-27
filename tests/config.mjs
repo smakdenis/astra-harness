@@ -9,6 +9,17 @@ assert.equal(Object.keys(config.agents).length,19)
 const previousModel='openai/gpt-6.3-astra#high'
 assert.equal(config.default_agent,'astra-auto')
 assert.equal(config.model,'astra-auto/auto')
+assert.equal(config.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC')
+for(const globalMode of [false,true]){
+  const old=latest.replaceAll('Astra Auto 2.1 RC','Astra Auto 2.0 RC')
+  const upgraded=parseConfig(migrateTeamConfig(old,latest,globalMode).text).value
+  assert.equal(upgraded.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC')
+  assert.match(upgraded.agents['astra-auto'].description,/2\.1 RC/)
+  const custom=old.replaceAll('Astra Auto 2.0 RC','Personal label')
+  const personal=parseConfig(migrateTeamConfig(custom,latest,globalMode).text).value
+  assert.equal(personal.providers['astra-auto'].models.auto.name,'Personal label')
+  assert.match(personal.agents['astra-auto'].description,/Personal label/)
+}
 assert.equal(config.agents['team-lead'].hidden,true)
 assert.equal(config.agents['astra-worker'].hidden,true)
 assert.ok(!config.agents['astra-auto'].hidden)
