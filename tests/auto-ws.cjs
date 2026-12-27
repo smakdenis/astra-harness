@@ -10,7 +10,7 @@ const source=path.resolve(__dirname,'../package/project')
 const provider='fixture-ws',model='gpt-6.2-sol'
 const variants=['low','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
 
-function respond(socket,id,modelID,text){
+function respond(socket,id,modelID,text,inputTokens=100){
   let sequence=0
   const send=(type,fields)=>socket.send(JSON.stringify({type,sequence_number:sequence++,...fields}))
   const response={id:'resp_'+id,object:'response',model:modelID,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
@@ -24,7 +24,7 @@ function respond(socket,id,modelID,text){
   send('response.output_text.done',{...index,text})
   send('response.content_part.done',{...index,part})
   send('response.output_item.done',{output_index:0,item})
-  const usage={input_tokens:100,output_tokens:4,total_tokens:104,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:3}}
+  const usage={input_tokens:inputTokens,output_tokens:4,total_tokens:inputTokens+4,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:3}}
   send('response.completed',{response:{...response,output:[item],status:'completed',usage}})
 }
 
@@ -37,12 +37,30 @@ async function main(){
     OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   const calls=[],httpCalls=[]
-  let answer='4',creative=false
+  let answer='4',creative=false,parallel
   const server=http.createServer((req,res)=>{httpCalls.push(req.url);res.writeHead(400);res.end()})
   const wss=new WebSocketServer({server})
   wss.on('connection',(socket,request)=>socket.on('message',buffer=>{
     const f=JSON.parse(buffer.toString())
     calls.push({path:request.url,type:f.type,model:f.model,effort:f.reasoning?.effort,max:f.max_output_tokens,tools:f.tools?.length??0})
+    if(parallel){
+      const input=JSON.stringify(f.input),part=input.match(/Astra Auto · подзадача ([12])/u)?.[1]
+      const stage=input.includes('Независимая проверка.')?'review':input.includes('Сводка подзадач')?'synthesis':part
+      const id=calls.length,inputTokens=100+id
+      Object.assign(calls.at(-1),{stage,input,inputTokens})
+      const reply=text=>respond(socket,id,f.model,text,inputTokens)
+      if(stage==='review')return reply('{"verdict":"pass","defects":[]}')
+      if(stage==='synthesis')return reply('WS-JOINED')
+      if(!part)return reply('UNEXPECTED')
+      // Hold both response.create requests open and answer in reverse task order.
+      parallel.set(part,{socket,reply})
+      if(parallel.size===2&&[...parallel.values()].every(item=>item.socket.readyState===1)){
+        parallel.get('2').reply('WS-SECOND')
+        parallel.get('1').reply('WS-FIRST')
+        parallel.clear()
+      }
+      return
+    }
     const isReview=creative&&JSON.stringify(f.input).includes('Независимая проверка.')
     respond(socket,calls.length,f.model,isReview?'{"verdict":"pass","defects":[]}':answer)
   }))
@@ -112,6 +130,30 @@ async function main(){
     assert(trace.complete&&trace.accepted&&trace.requests===2)
     assert.deepEqual(trace.attempts.map(x=>x.actual),frames.map(f=>provider+'/'+f.model+'#'+f.effort))
     console.log('RC8_WS_OK implicit architecture goal actually sent Astra max, independent Sol high, no classifier call')
+    parallel=new Map()
+    const offset=calls.length
+    await fs.writeFile(path.join(configDir,'astra-auto-policy.json'),JSON.stringify({localProviders:[provider],maxRequests:4,maxOutput:1024}))
+    env.ASTRA_BENCH_TRACE=path.join(home,'parallel.jsonl')
+    await fs.writeFile(env.ASTRA_BENCH_TRACE,'',{mode:0o600,flag:'wx'})
+    const team=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',
+      'Параллельно:\n1. Придумай концепцию фасада отеля\n2. Предложи архитектуру API каталога'],{cwd:project,env,timeout:60000})
+    assert.match(team.stdout,/WS-JOINED/)
+    assert.match(team.stdout,/Astra Auto · выполнено/)
+    const sends=calls.slice(offset)
+    assert.deepEqual(httpCalls,[])
+    assert.equal(sends.length,4)
+    assert.equal(parallel.size,0)
+    assert(sends.every(f=>f.type==='response.create'&&f.path==='/v1/responses'&&!f.tools))
+    const ordered=[...sends.slice(0,2).sort((a,b)=>a.stage.localeCompare(b.stage)),...sends.slice(2)]
+    assert.deepEqual(ordered.map(f=>[f.stage,f.model,f.effort]),[
+      ['1','gpt-6.3-astra','xhigh'],['2',model,'high'],['synthesis',model,'high'],['review','gpt-6.1-terra','high']])
+    assert.match(ordered[2].input,/WS-FIRST.*WS-SECOND/)
+    assert.match(ordered[3].input,/WS-JOINED/)
+    const ledger=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))
+    assert(ledger.complete&&ledger.accepted&&ledger.requests===4)
+    assert.deepEqual(ledger.attempts.map(a=>[a.stage,a.actual,a.requests,a.tokens.input,a.tokens.output+a.tokens.reasoning]),
+      ordered.map((f,i)=>[i<2?'parallel-'+f.stage:f.stage,provider+'/'+f.model+'#'+f.effort,1,f.inputTokens,4]))
+    console.log('RC11_WS_OK simultaneous specialist frames, synthesis and independent reviewer, all four efforts and token counts match')
     console.log('REAL_WS_OK: shipped Astra Auto, auto-discovered Terra low and preferred Sol low/xhigh confirmed on wire; incorrect 5 rejected, maxRequests=1 enforced, zero HTTP fallback.')
   }finally{
     for(const client of wss.clients)client.terminate()

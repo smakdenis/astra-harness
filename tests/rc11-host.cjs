@@ -1,0 +1,239 @@
+'use strict'
+// OpenCode serves real sessions. The only model endpoint is a loopback fixture.
+const assert=require('node:assert/strict')
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path')
+const http=require('node:http'),{once}=require('node:events'),{spawn}=require('node:child_process')
+const {randomUUID}=require('node:crypto'),{setTimeout:delay}=require('node:timers/promises')
+const bin=process.env.OPENCODE_BIN
+assert(bin&&path.isAbsolute(bin),'OPENCODE_BIN must identify the local test host')
+const source=path.resolve(__dirname,'../package/project'),plugin='.opencode/plugins/astra-auto'
+const text='Параллельно:\n1. Придумай концепцию фасада отеля\n2. Предложи архитектуру API каталога'
+const astra='gpt-6.3-astra',sol='gpt-6.2-sol',terra='gpt-6.1-terra',alternate='gpt-6.1-sol'
+async function listen(server){
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  return server.address().port
+}
+async function until(test,label){
+  for(let i=0;i<200;i++){
+    if(await test())return
+    await delay(50)
+  }
+  assert.fail(label)
+}
+function reply(call,content,tool){
+  const head={id:'fixture-'+call.stage,object:'chat.completion.chunk',created:123,model:call.model}
+  const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'tool-'+call.stage,type:'function',function:tool}]}:{role:'assistant',content}
+  const chunks=[{...head,choices:[{index:0,delta,finish_reason:null}]},
+    {...head,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':'stop'}],usage:{prompt_tokens:20,completion_tokens:2,total_tokens:22}}]
+  call.response.writeHead(200,{'content-type':'text/event-stream'})
+  call.response.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
+}
+async function main(){
+  const home=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'astra-rc11-')))
+  const project=path.join(home,'project'),config=path.join(home,'config','opencode')
+  const traceFile=path.join(home,'usage.jsonl')
+  const password=randomUUID(),env={ASTRA_BENCH_TRACE:traceFile,OPENCODE_SERVER_PASSWORD:password,PATH:process.env.PATH,HOME:home,USERPROFILE:home,
+    XDG_CONFIG_HOME:path.dirname(config),XDG_CACHE_HOME:path.join(home,'cache'),XDG_STATE_HOME:path.join(home,'state'),
+    XDG_DATA_HOME:path.join(home,'data'),OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',
+    OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
+  for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
+  const policy=(maxRequests=4,off=alternate)=>fs.writeFile(path.join(config,'astra-auto-policy.json'),
+    JSON.stringify({localProviders:['fixture'],maxRequests,maxOutput:1024,disabledModels:['fixture/'+off]}))
+  let host,base,mode,overlap
+  const calls=[]
+  const endpoint=http.createServer(async(req,res)=>{
+    let data=''
+    for await(const chunk of req)data+=chunk
+    const body=JSON.parse(data),prompt=JSON.stringify(body.messages.filter(m=>m.role==='user'))
+    const branch=prompt.match(/Astra Auto · подзадача ([123])/u)?.[1]
+    const stage=prompt.includes('Независимая проверка.')?'review':prompt.includes('Сводка подзадач')?'synthesis':branch??'other'
+    const call={stage,prompt,model:body.model,route:'fixture/'+body.model+'#'+body.reasoning_effort,
+      names:(body.tools??[]).map(t=>t.function.name),results:JSON.stringify(body.messages.filter(m=>m.role==='tool')),
+      tools:body.tools?.length??0,response:res}
+    calls.push(call)
+    if(mode==='file'){
+      if(stage==='1'&&call.results!=='[]')return reply(call,'CONE-ONE '+(call.results.includes('SOURCE-MARKER')?'READ-OK':'READ-FAILED'))
+      if(stage==='synthesis'&&call.results==='[]')
+        return reply(call,null,{name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: result.txt\n+WRITTEN-ONCE\n*** End Patch'})})
+    }
+    if(!branch||stage!==branch){
+      if(stage==='review')return reply(call,mode==='veto'?'{"verdict":"fail","defects":["missing requirement"]}':'{"verdict":"pass","defects":[]}')
+      return reply(call,stage==='synthesis'?'JOINED-RESULT':mode==='serial'?'SERIAL-RESULT':'UNEXPECTED')
+    }
+    // No response starts until all distinct requests are in flight.
+    // A serial scheduler or a disconnected first attempt cannot pass this gate.
+    const pending=(mode==='trio'?['1','2','3']:['1','2']).map(id=>calls.find(c=>c.stage===id))
+    if(pending.some(c=>!c)||mode==='interrupt')return
+    overlap=pending.every(c=>!c.response.headersSent&&!c.response.destroyed)
+    if(!overlap)return
+    if(pending[2])reply(pending[2],'CONE-THREE')
+    reply(pending[1],mode==='invalid'?'Не могу выполнить задачу.':'CONE-TWO')
+    if(mode==='invalid')return // The controller must interrupt the remaining worker.
+    if(mode==='file')return reply(pending[0],null,{name:'read',arguments:JSON.stringify({path:path.join(project,'source.txt')})})
+    reply(pending[0],'CONE-ONE')
+  })
+  async function api(route,body){
+    const res=await fetch(base+route,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(30000),
+      headers:{'content-type':'application/json',authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')},
+      body:JSON.stringify(body)})
+    const raw=await res.text()
+    assert(res.ok,route+' '+res.status+' '+raw.slice(0,200))
+    return raw?JSON.parse(raw):undefined
+  }
+  async function start(scenario,message=text){
+    mode=scenario
+    calls.length=0
+    overlap=false
+    await fs.writeFile(traceFile,'',{mode:0o600})
+    const id=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+    await api('/api/session/'+id+'/prompt',{text:message})
+    return id
+  }
+  async function checkTrace(accepted){
+    const trace=JSON.parse(await fs.readFile(traceFile,'utf8'))
+    assert.equal(trace.accepted,accepted)
+    assert.equal(trace.requests,calls.length)
+    assert.equal(trace.complete,true)
+    assert.deepEqual(trace.attempts.flatMap(a=>Array(a.requests).fill(a.actual)).sort(),calls.map(c=>c.route).sort())
+    assert.equal(trace.attempts.reduce((sum,a)=>sum+(a.tokens?.input??0),0),calls.length*20)
+    assert.equal(trace.attempts.reduce((sum,a)=>sum+(a.tokens?.output??0),0),calls.length*2)
+  }
+  async function prompt(scenario,message){
+    const id=await start(scenario,message)
+    await api('/api/experimental/session/'+id+'/wait',{})
+    const ctx=await api('/api/session/'+id+'/context')
+    const answer=(ctx.data??ctx).filter(m=>m.type==='assistant').at(-1)
+    assert(answer,'expected parent answer')
+    return answer.content.filter(p=>p.type==='text').map(p=>p.text).join('')
+  }
+  try{
+    await fs.mkdir(config,{recursive:true})
+    await fs.cp(path.join(source,plugin),path.join(project,plugin),{recursive:true})
+    const port=await listen(endpoint)
+    const variants=['low','medium','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+    const models=Object.fromEntries([astra,sol,terra,alternate].map(name=>[name,{name,variants,
+      limit:{context:96000,output:8192},capabilities:{tools:true,input:['text'],output:['text']}}]))
+    const shipped=JSON.parse(await fs.readFile(path.join(source,'opencode.jsonc'),'utf8'))
+    shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
+    shipped.providers.fixture={package:'@opencode/ai/providers/openai-compatible',models,
+      settings:{baseURL:'http://127.0.0.1:'+port+'/v1',apiKey:'mock'}}
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await policy()
+    const holder=http.createServer(),hostPort=await listen(holder)
+    await new Promise(resolve=>holder.close(resolve))
+    base='http://127.0.0.1:'+hostPort
+    host=spawn(bin,['serve','--hostname','127.0.0.1','--port',String(hostPort)],{cwd:project,env,stdio:'ignore'})
+    await until(()=>api('/api/info').then(()=>true,()=>false),'OpenCode failed to start')
+    assert.equal((await prompt('local','Вычисли: 7 × 12')).trim(),'84')
+    assert.equal(calls.length,0)
+    const plan=JSON.parse(await prompt('preview','Astra: маршрут '+text))
+    assert.equal(calls.length,0)
+    assert.equal(plan.requests,0)
+    assert.equal(plan.parallel?.enabled,true,JSON.stringify(plan))
+    assert.deepEqual(plan.stages.map(s=>s.stage),['parallel','parallel','synthesis','review'])
+    const output=await prompt('pass')
+    assert.match(output,/JOINED-RESULT/)
+    assert.match(output,/Astra Auto · выполнено/)
+    assert(overlap,'expected two simultaneously open model requests')
+    assert.equal(calls.length,4)
+    assert(calls.every(c=>!c.tools))
+    const [one,two]=calls.slice(0,2).sort((a,b)=>a.stage.localeCompare(b.stage))
+    const [,,join,judge]=calls
+    assert.deepEqual([one,two,join,judge].map(c=>c.stage),['1','2','synthesis','review'])
+    assert.deepEqual([one,two,join,judge].map(c=>c.route),plan.stages.map(s=>s.route))
+    assert.deepEqual([one,two,join].map(c=>c.route),['fixture/'+astra+'#xhigh','fixture/'+sol+'#high','fixture/'+sol+'#high'])
+    assert(![one,two,join].some(c=>c.model===judge.model),'reviewer must be independent of all authors when possible')
+    assert.match(one.prompt,/фасада отеля/)
+    assert.doesNotMatch(one.prompt,/API каталога/)
+    assert.match(two.prompt,/API каталога/)
+    assert.doesNotMatch(two.prompt,/фасада отеля/)
+    assert.match(join.prompt,/CONE-ONE/)
+    assert.match(join.prompt,/CONE-TWO/)
+    assert(join.prompt.indexOf('CONE-ONE')<join.prompt.indexOf('CONE-TWO'))
+    assert.match(judge.prompt,/JOINED-RESULT/)
+    await checkTrace(true)
+    console.log('RC11_HOST_OK local and preview free, two concurrent workers, synthesis and independent review',plan.stages.map(s=>s.route))
+    await policy(4,sol)
+    assert.match(await prompt('reroute',text.slice(text.indexOf('\n')+1)),/Astra Auto · выполнено/)
+    assert(overlap)
+    assert.equal(calls.length,4)
+    assert(calls.every(c=>c.model!==sol))
+    assert.equal(calls.find(c=>c.stage==='2')?.model,alternate)
+    await checkTrace(true)
+    console.log('RC11_HOST_OK automatic split, disabled Sol excluded and alternate selected for API')
+    await policy(5)
+    const trio=await prompt('trio',text+'\n3. Придумай слоган туроператора')
+    assert.match(trio,/Astra Auto · выполнено/)
+    assert(overlap)
+    assert.equal(calls.length,5)
+    assert.equal(calls.find(c=>c.stage==='1')?.route,'fixture/'+astra+'#xhigh')
+    assert.equal(calls.find(c=>c.stage==='3')?.route,'fixture/'+astra+'#high')
+    assert.match(calls[3].prompt,/CONE-ONE.*CONE-TWO.*CONE-THREE/)
+    assert.equal(calls[4].stage,'review')
+    await checkTrace(true)
+    console.log('RC11_HOST_OK three concurrent specialists, separate efforts on the same model and ordered results')
+    await policy(3)
+    const limited=JSON.parse(await prompt('limited','Astra: маршрут '+text))
+    assert.equal(calls.length,0)
+    assert.equal(limited.parallel?.enabled,false)
+    assert.equal(limited.parallel.reason,'budget')
+    assert.match(await prompt('serial'),/SERIAL-RESULT/)
+    assert(calls.length<=3&&!calls.some(c=>['1','2','synthesis'].includes(c.stage)))
+    assert.match(calls[0].prompt,/фасада отеля/)
+    assert.match(calls[0].prompt,/API каталога/)
+    await checkTrace(true)
+    console.log('RC11_HOST_OK smaller budget keeps the full task on a serial route')
+    await policy(9)
+    await fs.writeFile(path.join(project,'source.txt'),'SOURCE-MARKER\n')
+    const written=await prompt('file','Параллельно:\n1. Прочитай файл source.txt и опиши его содержание\n2. Создай файл result.txt с кратким описанием проекта')
+    assert.match(written,/Astra Auto · выполнено/)
+    assert(overlap)
+    assert.equal(calls.length,6)
+    assert(calls.slice(0,3).every(c=>c.names.every(n=>['read','grep','glob','list'].includes(n))))
+    assert.match(calls[3].prompt,/CONE-ONE READ-OK/)
+    assert(calls[3].names.includes('patch'))
+    assert.equal(calls[4].stage,'synthesis')
+    assert.equal(calls[5].stage,'review')
+    assert.equal(calls[5].tools,0)
+    assert.match(calls[5].prompt,/observedFiles.*WRITTEN-ONCE/)
+    assert.equal(await fs.readFile(path.join(project,'result.txt'),'utf8'),'WRITTEN-ONCE\n')
+    await checkTrace(true)
+    console.log('RC11_HOST_OK read-only specialist, native patch by sole writer, independent disk readback')
+    await policy()
+    assert.match(await prompt('invalid'),/НЕ ПРИНЯТО.*подзадача 2/)
+    assert(overlap)
+    await until(()=>calls.every(c=>c.response.destroyed),'failed member left a running peer')
+    assert.deepEqual(calls.map(c=>c.stage).sort(),['1','2'])
+    const partial=JSON.parse(await fs.readFile(traceFile,'utf8'))
+    assert.equal(partial.requests,2)
+    assert.equal(partial.complete,false)
+    assert.equal(partial.accepted,false)
+    const rejected=await prompt('veto')
+    assert.match(rejected,/НЕ ПРИНЯТО/)
+    assert.doesNotMatch(rejected,/Astra Auto · выполнено/)
+    assert.equal(calls.length,4)
+    assert.equal(calls.at(-1).stage,'review')
+    await checkTrace(false)
+    console.log('RC11_HOST_OK incomplete branch blocks synthesis, reviewer veto blocks acceptance without replay')
+    const parent=await start('interrupt')
+    await until(()=>calls.length>=2,'parallel requests did not start')
+    assert.deepEqual(calls.map(c=>c.stage).sort(),['1','2'])
+    assert(calls.every(c=>!c.response.destroyed))
+    assert.equal((await api('/api/session/'+parent+'/interrupt',{})).interrupted,true)
+    await until(()=>calls.every(c=>c.response.destroyed),'parent cancellation left a running request')
+    await api('/api/experimental/session/'+parent+'/wait',{})
+    assert.equal(calls.length,2)
+    console.log('RC11_HOST_OK parent interrupt closes both model streams without retries')
+  }finally{
+    if(host&&host.exitCode===null&&host.signalCode===null){
+      const done=once(host,'exit')
+      host.kill()
+      await done
+    }
+    endpoint.closeAllConnections()
+    endpoint.close()
+    await fs.rm(home,{recursive:true,force:true})
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

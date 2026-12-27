@@ -19,7 +19,7 @@ function inspect(db,c){
   const legacy=err?.message==='Astra Auto: denied route, cancellation, or request budget'
   const model=last?.model||parse(c.model)
   const phase=parse(c.metadata)?.astraStage
-  return {id:safeID(c.id),role:['concept','implementation','design-review'].includes(phase)?phase:c.review?'review':'execution',archived:Boolean(c.time_archived),
+  return {id:safeID(c.id),role:['parallel','synthesis','concept','implementation','design-review'].includes(phase)?phase:c.review?'review':'execution',archived:Boolean(c.time_archived),
     model:model?safeRef(model.providerID+'/'+model.id+(model.variant?'#'+model.variant:'')):null,
     outcome:['succeeded','failed','interrupted','cancelled'].includes(c.idle_outcome)?c.idle_outcome:null,
     status,local,legacy,toolTurns:messages.filter(m=>m.finish==='tool-calls').length,
