@@ -1,7 +1,69 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const {DatabaseSync}=require('node:sqlite')
 const {diagnose}=require('../tools/astra-diagnose.cjs')
-const {taskLimit,roundStatus,policy,resources,promptFile,analyse}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+const {printedTool,contextMissing,resumeRequest,missingWorkbookLibrary,incomplete,taskLimit,roundStatus,policy,resources,promptFile,analyse}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+test('a request to keep working retains the Excel task, prior permissions and route through multiple follow-ups',()=>{
+  const text='Дальше ищи итоговые цены. Отдельный лист сделай экспериментальный.\nAttached file: '+String.fromCharCode(96)+'book.xlsx'+String.fromCharCode(96)
+  const lost='Принято — буду делать до полного завершения и проверять результат. Но сейчас в чате нет задачи или списка правок. Пришли ТЗ, план, issue или ссылку на нужные файлы — и я начну.'
+  assert(contextMissing(lost))
+  assert.equal(incomplete(lost),'требуется уточнение')
+  assert.equal(incomplete('Пришлите ТЗ для продолжения.'),'требуется уточнение')
+  assert(!contextMissing('Контрольный список правок сохранён.'))
+  for(const request of ['делай пока не доделаем все что нужно','Делай, пока не закончишь!','Доделай всё до конца','Продолжай с того места, где остановился','не останавливайся','keep going until done']){
+    assert(resumeRequest(request),request)
+    const t=analyse([{text},{text:request},{text:'Продолжай',previousReply:lost}])
+    assert.equal(t.startIndex,0)
+    assert.equal(t.goal,text)
+    assert.equal(t.kind,'spreadsheet')
+    assert(t.tools&&t.independent&&!t.noWrite)
+    const locked=analyse([{text:'Прочитай файл report.txt. Ничего не записывай, без сети.'},{text:request}])
+    assert(locked.noWrite&&locked.noNetwork&&locked.tools)
+  }
+  for(const text of ['Делай логотип','Новая задача: продолжай','Продолжай без записи','Что осталось?','Продолжай?','Не делай','Доделай другой файл output.xlsx'])
+    assert(!resumeRequest(text),text)
+  assert.equal(analyse([{text},{text:'Новая задача: напиши слоган'}]).startIndex,1)
+  assert.equal(analyse([{text},{text:'Что осталось?'}]).statusOnly,true)
+})
+test('feedback and delegation stay on the creative task without authorizing unrelated writes',()=>{
+  const text='https://example.org/ делаем полное обновление сайта. Со всей информацией о заводе.'
+  const comments=['сайт неплохой. но можно лучше','делай на своё усмотрение','мне хочется более премиального. и чтобы оформление с точки зрения расположения было лучше']
+  const history=[{text},{text:'Продолжай'}]
+  for(const comment of comments){
+    history.push({text:comment})
+    const t=analyse(history)
+    assert.equal(t.startIndex,0)
+    assert.equal(t.kind,'creative')
+    assert(t.tools&&t.independent&&!t.noWrite,comment)
+  }
+  assert(resumeRequest(comments[1]))
+  assert.equal(analyse([{text},{text:'Другая задача. Переведи на английский слово яблоко.'}]).startIndex,1)
+  assert.equal(analyse([{text},{text:'Новая задача: сделай презентацию'}]).startIndex,1)
+  assert.equal(analyse([{text},{text:'Сайт неплохой. Что можно улучшить?'}]).tools,false)
+  for(const comment of ['Сайт хороший.','Сайт неплохой. Что можно улучшить?','Что можно улучшить?']){
+    const t=analyse([...history,{text:comment}])
+    assert(t.startIndex===0&&!t.tools,comment)
+  }
+  for(const comment of ['Переставь карточки справа налево','Первый экран сделай компактнее','Подними логотип над меню']){
+    const t=analyse([{text},{text:comment}])
+    assert(t.startIndex===0&&t.tools&&t.creative&&!t.noWrite,comment)
+    assert.equal(analyse([{text},{text:'Новая задача: '+comment}]).startIndex,1)
+  }
+  assert.equal(analyse([{text:'Прочитай файл report.txt, без записи.'},{text:comments[1]}]).noWrite,true)
+  assert.equal(incomplete('Хорошо, действую на своё усмотрение. Но нужна исходная задача: что сделать?'),'требуется уточнение')
+  assert(printedTool('Посмотрю страницу.{"name":"Bash","arguments":{"command":"ls"}}'))
+  assert(!printedTool('Сайт собран.'))
+})
+test('only the confirmed first-import error qualifies for workbook recovery',()=>{
+  const content=[{type:'text',text:'Traceback (most recent call last):\n  File "<stdin>", line 1, in <module>\nModuleNotFoundError: No module named \'openpyxl\'\n'},{type:'text',text:'Exit code: 1'}]
+  const input={command:"python3 - <<'PY'\nimport openpyxl,glob,collections\nPY"}
+  const check=state=>missingWorkbookLibrary({name:'shell',state:{status:'completed',metadata:{exit:1},content,input,...state}})
+  assert(check({}))
+  assert(!check({metadata:{}}))
+  assert(!check({status:'error'}))
+  assert(!check({input:{command:"python3 - <<'PY'\nprint(1)\nimport openpyxl\nPY"}}))
+  assert(!check({content:[{type:'text',text:'ModuleNotFoundError'}]}))
+  assert(!check({content:[...content,{type:'text',text:'other output'}]}))
+})
 test('adaptive resources respect the explicit ceiling and reserve the last call for independent review',()=>{
   const text=analyse([{text:'Hello'}]),hard=analyse([{text:'Исправь баг в файле. Полный анализ и несколько шагов.'}])
   assert.deepEqual(resources(text,policy({maxRequests:24})),{requests:8,worker:8,timeoutMs:120000})
@@ -19,7 +81,11 @@ test('automatic continuation has an opt-in task ceiling and never escalates a re
   assert.equal(taskLimit({...task,risk:true},enabled),24)
   assert.equal(taskLimit(analyse([{text:'Переведи: привет'}]),enabled),8)
   assert.equal(taskLimit(analyse([{text:'Создай файл one.txt с точным содержимым:\nOK'}]),enabled),8)
-  assert.throws(()=>policy({maxTaskRequests:73}))
+  const extended=policy({maxRequests:24,maxTaskRequests:120})
+  assert.equal(taskLimit(task,extended),120)
+  assert.equal(taskLimit({...task,risk:true},extended),24)
+  assert.throws(()=>policy({maxTaskRequests:121}))
+  assert.throws(()=>policy({detailedReports:"yes"}))
   assert.throws(()=>policy({maxTaskRequests:'72'}))
   assert.equal(roundStatus('Готово.'),'final')
   assert.equal(roundStatus('Осталось проверить сборку.',true),'more')

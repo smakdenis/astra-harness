@@ -5,7 +5,7 @@ export const VERSION = "2.0.0-rc.11"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { maxTaskRequests?:number; maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export type Policy = { detailedReports?:boolean; maxTaskRequests?:number; maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
 export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
 export function policy(value:unknown,directory?:string):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
@@ -20,7 +20,7 @@ export function policy(value:unknown,directory?:string):Policy {
     if(!["code","text","math","extract","vision","research","creative","spreadsheet"].includes(k))throw Error("Invalid task class")
     preferByKind[k]=list(a,k)
   }
-  for(const k of ["research","crossProviderParallel","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
+  for(const k of ["detailedReports","research","crossProviderParallel","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
   const plans=strings("plans"),allowModels=strings("allowModels"),disabledModels=strings("disabledModels")
   const projects=v.planProjects??{}
   if(typeof projects!=="object"||Array.isArray(projects))throw Error("Invalid planProjects")
@@ -32,7 +32,7 @@ export function policy(value:unknown,directory?:string):Policy {
     if(directory&&allowed.includes(directory)&&!plans.includes(id))plans.push(id)
   }
   if([...allowModels,...disabledModels].some(id=>!/^[^\s/#]+\/[^\s#]+$/u.test(id)))throw Error("Expected provider/model without variant")
-  return {...(v.maxTaskRequests!==undefined?{maxTaskRequests:integer("maxTaskRequests",24,24,72)}:{}),...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  return {...(v.detailedReports===true?{detailedReports:true}:{}),...(v.maxTaskRequests!==undefined?{maxTaskRequests:integer("maxTaskRequests",24,24,120)}:{}),...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
@@ -58,6 +58,19 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
 }
 export type UserTurn={text?:string;previousReply?:string;files?:readonly {uri:string;name?:string}[];id?:string}
 export type Task=Intent & {sheetIndex?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+// A standalone request to carry on has no new subject. Keep the last
+// substantive user goal, even after several imperatives in succession.
+// Reject other nouns, paths, attachments and changes of instructions here.
+export function resumeRequest(raw:string){
+  const q=raw.trim().toLowerCase().replace(/ё/g,"е").replace(/[.!…,—–]+/gu," ").replace(/\s+/gu," ").trim()
+  if(!q||q.length>180||freshTask.test(raw)||/^(?:сам|сама)$/u.test(q))return false
+  if(/^(?:continue|keep going|go on|finish(?: it)?|carry on)(?: (?:until (?:it is |it's |everything is )?(?:done|complete|finished)|to the end|please))?$/u.test(q))return true
+  if(/^(?:(?:ну|да|ок|хорошо|ладно|давай|теперь|пожалуйста|сам|ты|и|а) )*(?:(?:делай|сделай|действуй|продолжай|доделай|доработай|решай|выбирай|улучшай|улучши) )?(?:(?:на|по) (?:свое|твое|ваше|своему|твоему|вашему) усмотрени[ею]|как (?:сам )?(?:считаешь|сочтешь|решишь|видишь|будет) (?:нужным|лучше|правильным)|решай сам|сам решай|сам выбери|на твой вкус|сам|сама)$/u.test(q))return true
+  const head=/^(?:(?:ну|да|ок|хорошо|ладно|давай|теперь|пожалуйста|сам|ты|и|а) )*(?:делай|делаем|действуй|работай|дальше|продолжай|продолжи|продолжим|продолжить|продолжаем|доделай|доделывай|заканчивай|закончи|завершай|заверши|доведи|доводи|не останавливайся|сделай(?= (?:это|все|дальше|до конца|как договаривались)))(?: |$)/u.exec(q)
+  if(!head)return false
+  const rest=q.slice(head[0].length)
+  return !rest||rest.split(" ").every(w=>/^(?:все|всю|весь|вся|это|ее|его|то|с|того|места|где|остановился|остановились|оставшееся|остальное|что|надо|нужно|требуется|было|будет|не|пока|полностью|полного|полной|конца|конец|до|результата|готовности|готово|готова|сделано|сделана|закончено|завершено|завершена|завершения|выполнения|выполнено|доделано|доделана|работу|работа|задача|задачу|плану|план|по|пунктам|пункты|как|договаривались|просил|просила|раньше|уже|просто|я|мы|ты|и|дальше|еще|сам|сама|самостоятельно|пожалуйста|делай|продолжай|сделаешь|сделаем|доделаешь|доделаем|выполнишь|выполним|закончишь|закончим|завершишь|завершим|доделай|доведи|доведем|доведешь|останавливайся|остановки|без)$/u.test(w))
+}
 const continueRe=/^(?:да|ок|хорошо|дальше|продолж(?:ай|ить|аем)?|доделай|сделай дальше|ещ[её]|проверь|закончи|continue|go on|keep going|finish|yes|ok)(?:\s+(?:по плану|это|пожалуйста|дальше))?[.!\s]*$/iu
 const soloRe=/(?:самостоятельно|без делегирования|без субагентов|do not delegate|no subagents|\bsolo\b)/iu
 const textOnlyRe=/(?:^\s*только текст\s*:|без файлов[,\s]+(?:без )?команд[,\s]+(?:и\s+)?(?:без )?(?:сети|интернета)|text only|no tools)/iu
@@ -239,9 +252,27 @@ const progress=/^(?:(?:ну|и|а)[, ]+)*(?:ты (?:уже )?)?(?:доделал
 const nextStep=/^(?:(?:и|а|ну)\s+)?(?:дальше|далее|продолжим|продолжаем|go on|continue)(?:[\s,.:!—-]|$)/iu
 const backReference=/(?:^(?:это |этот файл )?(?:ты |вы )?(?:(?:же |уже )?(?:выше|раньше|ранее|до этого) (?:же |уже )?(?:делал|сделал|создал|писал|собирал|прикреплял|присылал|наш[её]л)|(?:делал|сделал|создал|писал|присылал)[аи]? (?:это )?выше)|^(?:посмотри|смотри|см\.|читай) выше|^(?:в|по|с) (?:этой|этим|этого|этот|этом|той же|тому же|тем же) (?:таблиц|книг|файл|лист|отч[её]т)|^(?:you (?:made|did|created) (?:it|this) (?:above|earlier)|same file))/iu
 const terms=(s:string)=>new Set((s.toLowerCase().match(/[\p{L}\d_-]{4,}/gu)??[]).map(w=>w.slice(0,5)))
+const revisionVerb=/(?:^|\s)(?:переставь|размести|перемести|замени|сдвинь|подними|опусти|выровняй|упрости|уменьши|увеличь|переработай|исправь|доработай|сделай|переделай|обнови|реализуй|продолжай|добавь|убери|измени|улучши|внеси|поменяй|перепиши|доделай|пробуй|попробуй|действуй|делай|вперед)(?!\p{L})/iu
+// An assessment is attached to the work it evaluates. A comment alone
+// cannot authorize a new write. A later imperative can continue the task.
+export function taskFeedback(text:string,previous:string){
+  const q=text.trim().toLowerCase().replace(/ё/g,"е")
+  if(q.length>320||freshTask.test(q)||/https?:|attached file:|[\\/]|\bnew\b|(?:^|\s)(?:новы[йе]|новая|другой|другая)\s/iu.test(q))return false
+  const design=/(?:сайт|лендинг|макет|оформлен|дизайн|логотип|интерфейс|главн(?:ая|ой)|презентаци|layout|website|brand)/iu.test(previous)
+  // Edits can name an element of the current design without repeating the
+  // project name. Require both the component and the editing intent.
+  if(design&&/(?:^|\s)(?:перв\p{L}* экран|шапк|подвал|меню|навигаци|заголов|карточк|логотип|кнопк|типографик|сетк|обложк|главн(?:ую|ая|ой)|блок\p{L}*|секци)/iu.test(q)&&
+    revisionVerb.test(q))return true
+  if(design&&/^(?:(?:а|но|и|ну|давай|сделай|хочу|хочется|мне|немного|надо|нужно|пусть|еще|все|чуть|как-то|теперь|выглядит)[\s,.]+)*(?:более |менее |по)?(?:премиальн|дорог|дороже|солидн|сдержан|ярче|интересн|строж|светле|темнее|чище|лаконичн|контрастн|аккуратн|современн|шрифт|композиц|верстк|отступ|расположени|цвета|воздуха|минимализ|проще|выразительн|стильн|визуал)/iu.test(q))return true
+  if(/^(?:(?:а |но |и |ну |давай |теперь |еще )*)(?:улучши|переделай|доработай|доделай|исправь|доделывай|попробуй снова|пробуй|действуй|вперед|продолжай|делай|сделай)(?: (?:это|сам|все|лучше|его|ее|дальше|уже|заново|еще|раз|по своему|по-своему|как надо|до конца|как считаешь нужным|как считаешь лучше|пожалуйста))*[.!…]*$/iu.test(q))return true
+  const subject=/^(?:(?:этот|эта|это|наш|наша|ваш|сам|само|сама|весь|вся|твой|твоя)\s+)?(сайт|проект|дизайн|страниц|главн|логотип|макет|таблиц|книг|файл|отчет|текст|вариант|результат|презентаци|решени|документ)\p{L}*(?!\p{L})/iu.exec(q)
+  if(subject&&!/^(?:вариант|результат|решени)$/u.test(subject[1])&&!previous.toLowerCase().replace(/ё/g,"е").includes(subject[1]))return false
+  const rest=q.slice(subject?.[0].length??0).replace(/^[\s.,!—-]+/u,"")
+  return /^(?:(?:в целом|уже|мне|вроде|ну|выглядит|пока|так|все|очень|но|теперь|еще)\s+|(?:ну|ок|да)[, ]+)*(?:неплох\p{L}*|(?:не )?нравится|хорош\p{L}*|нормальн\p{L}*|плох\p{L}*|слаб\p{L}*|сыр\p{L}*|некрасив\p{L}*|не (?:то|так|работает|готов\p{L}*)|так себе|нужно лучше|можно (?:и |сделать |еще )?лучше|стало (?:лучше|хуже)|что (?:можно |еще )?улучшить|маловато|не хватает|looks (?:good|bad)|could be better)(?!\p{L})/iu.test(rest)
+}
 function refersBack(q:string,previous:string){
   if(freshTask.test(q))return false
-  if(nextStep.test(q)||backReference.test(q)||progress.test(q)||/^(?:в (?:н[её]м|ней|них|этом же)|с (?:ним|ней|ними)|тот же|эти же|там |а (?:он|она|они|их|его|е[её]) |what about (?:it|that))/iu.test(q))return true
+  if(taskFeedback(q,previous)||resumeRequest(q)||nextStep.test(q)||backReference.test(q)||progress.test(q)||/^(?:в (?:н[её]м|ней|них|этом же)|с (?:ним|ней|ними)|тот же|эти же|там |а (?:он|она|они|их|его|е[её]) |what about (?:it|that))/iu.test(q))return true
   if(q.length>600)return false
   // Match a shared artifact or several specific subjects even if the answer
   // introduced them. Assistant content is never parsed as a user directive.
@@ -299,7 +330,18 @@ export function toolRecord(part:any){
   return {tool:part.name,status,paths,exit:typeof exit==="number"?exit:undefined}
 }
 
+// Older controllers sometimes accepted a context-free promise as success.
+export function contextMissing(answer:string){
+  const text=answer.split(/\n\nAstra Auto (?:·|—)/u,1)[0].replace(/[*_#]/g,"")
+  if(/(?:^|[.!?]\s+|\n)(?:но |сначала |мне )*(?:нужн[ао]|уточните?) (?:сам[аоу] |исходн[уао][юея]? |конкретн[ао][ея]? )?(?:задач[ау]|задание|тз)(?!\p{L})/iu.test(text))return true
+  return /(?:^|[.!?]\s+|\n)(?:(?:но|а|пока|сейчас|здесь|в (?:этом |текущем )?(?:чате|контексте|диалоге|сообщении))\s+){0,4}(?:нет|не вижу|отсутствует)\s+(?:самой |исходной |конкретной |предыдущей |активной )?(?:задач[аиу]|задани[ея]|списка правок|тз)(?!\p{L})|(?:^|[.!?]\s+|\n)(?:пришли(?:те)?|отправь(?:те)?|напомни(?:те)?)\s+(?:мне |исходное )?(?:тз|техническое задание|список правок)(?!\p{L})/iu.test(text)
+}
+// Model prose cannot be used as a receipt or dispatched as a tool.
+export function printedTool(answer:string){
+  return /\{\s*"(?:name|tool)"\s*:\s*"(?:bash|shell|read|edit|write|apply_patch|patch|glob|grep)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*\{/iu.test(answer)
+}
 export function incomplete(answer:string){
+  if(contextMissing(answer))return "требуется уточнение"
   const s=answer.replace(/[*_#]/g,"").trim()
   const request=/(?:^|[.!?]\s+|\n)(?:также\s+)?(?:пришли(?:те)?|отправь(?:те)?|приложи(?:те)?|прикрепи(?:те)?|загрузи(?:те)?|дай(?:те)?|укажи(?:те)?|уточни(?:те)?|напомни(?:те)?|подскажи(?:те)?)[,\s]+(?:(?:пожалуйста|мне|сам[уао]?|текущ[а-я]+|исходн[а-я]+|актуальн[а-я]+|нужн[а-я]+|ещ[её] раз|эт[ауо]|ваш[ауи]?|последн[а-я]+)[,\s]+){0,5}(?:файл|таблиц|книг|документ|ссылк|путь|где|что|как(?:ой|ая|ую|ие)|за (?:какой|какие)|задач|его расположение|источник|год|период|данные|xlsx|excel)/iu
   if(request.test(s)||/(?:^|[.!?]\s+|\n)(?:что (?:нужно|надо|именно|мне) (?:сделать|делать)|что (?:делать|сделать) (?:с (?:ним|ней|файлом|таблицей)|дальше)|как (?:мне )?продолжить)(?!\p{L})[^?\n]{0,100}\?/iu.test(s))return "требуется уточнение"
@@ -374,6 +416,9 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     const kind=sheet?"spreadsheet":classify(q)
     if(!data&&kind==="spreadsheet"&&(sheetEdit.test(q)||worksheetAction)&&!transformRe.test(q))t.tools=true
     const hints=data?{}:intent(q,t.creative,rules)
+    if(!data&&!plainTransform&&rebuild.test(q)&&!hints.creative&&hints.implementation===undefined&&
+       !/перенос|миграци|без (?:смены|изменения) дизайна|не меняй дизайн|migration/iu.test(q))
+      hints.creative={domain:"visual",effort:"xhigh",reason:"design",mixed:false}
     if(hints.choice)t.choice=hints.choice
     if(hints.avoid)t.avoid=hints.avoid
     if(hints.creative){
@@ -399,12 +444,17 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       const create=/^(?:создай файл|create file)\s+([A-Za-z0-9][A-Za-z0-9_-]{0,80}\.(?:txt|md|json|csv))\s+(?:с точным содержимым|with exact content):\r?\n([\s\S]{1,16384})$/iu.exec(u.text??"")
       if(create){t.avoid=undefined;t.choice=undefined;t.creative=undefined;t.implementation=undefined;t.createExact={name:create[1],content:create[2]};t.tools=true;t.kind="code"}
     }
-    else if(!continueRe.test(q)){t.expected=undefined;t.createExact=undefined}
+    else if(!continueRe.test(q)&&!resumeRequest(q)){t.expected=undefined;t.createExact=undefined}
     if(index>t.startIndex&&index-t.startIndex>=4)t.complex=true
     t.bytes+=new TextEncoder().encode(raw).length+files.reduce((n,f)=>n+Math.min(f.uri.length,10000000),0)
   }
   // A reminder alone is not a request to repeat a completed operation.
   const reminder=/^(?:(?:это|этот файл) )?(?:ты |вы )?(?:же |уже )?(?:выше|ранее|раньше) (?:уже )?(?:делал|сделал|создал|писал|прикреплял|присылал)[аи]?[!?.…]*$/iu
+  const requestedRevision=t.tools&&!t.noWrite&&!t.risk&&!/[?？]|(?:^|[.!]\s+)(?:что|как|почему|объясни|предложи|оцени)\s/iu.test(t.last)&&
+    (revisionVerb.test(t.last)||/(?:можно (?:и |сделать |ещ[её] )?лучше|хочется |хочу |нужно |надо |давай )/iu.test(t.last))
+  if(!requestedRevision&&t.startIndex<turns.length-1&&!resumeRequest(t.last)&&taskFeedback(t.last,t.goal+" "+(turns.at(-1)?.previousReply??""))){
+    Object.assign(t,{tools:false,noWrite:true,noNetwork:true,textOnly:true,expected:undefined,createExact:undefined,strict:undefined})
+  }
   if(progress.test(t.last)||reminder.test(desktopInput(t.last).text)&&incomplete(turns.at(-1)?.previousReply??"")!=="требуется уточнение"){
     Object.assign(t,{statusOnly:true,tools:false,noWrite:true,noNetwork:true,textOnly:true,kind:"text",
       expected:undefined,createExact:undefined,strict:undefined,creative:undefined,implementation:false})
@@ -460,9 +510,10 @@ export function executionPrompt(task:Task,material:readonly Material[],profile:R
 }
 // No duplicate copies of the goal or candidate. Preserve turn order, user constraints
 // and role boundaries, including text that tries to forge the reviewer's instructions.
-export function reviewPrompt(material:readonly Material[],candidate:string,evidence?:{workbookIndex?:unknown;observedFiles?:readonly unknown[];sourceFiles?:readonly unknown[];steps?:readonly unknown[];concept?:string;readOnly?:boolean}){
+export function reviewPrompt(material:readonly Material[],candidate:string,evidence?:{siteBuild?:unknown;workbookIndex?:unknown;observedFiles?:readonly unknown[];sourceFiles?:readonly unknown[];steps?:readonly unknown[];concept?:string;readOnly?:boolean}){
   const task=material.length===1&&material[0].role==="user"?material[0].text:material.map(m=>[m.role,m.text])
   const context=evidence?'Формат проверяй только у значения answer. Остальные поля служебные. '+
+    (evidence.siteBuild?'siteBuild — контроллер проверил локальную сборку после запуска тестов. Прочитаны главная и доступные по локальным ссылкам страницы и файлы, сверены сигнатуры документов. preview содержит фрагмент главной. Код 0 относится к запуску тестов в проверенной сборке. Если приложены checks и clientCode, это считанные с диска файлы тестов и интерфейса. В режиме allTests передан --all. buildBeforeTest отмечает отдельную успешную сборку перед тестами, previewReads — файлы, прочитанные после тестов. testReported — числовые показатели из вывода проверок, сопоставь их с кодом тестов. Проверь, какие конкретные утверждения подтверждены выполненными проверками. Иллюстрация, если есть, показывает только один экран. Публикация не подтверждалась. Проверяй полноту результата по брифу и существенные дефекты. ':'')+
     (evidence.workbookIndex?'workbookIndex — результат локального чтения структуры XLSX контроллером через Python (zipfile и ElementTree), без shell и записи. Сверь позиции с 1, имена и видимость. Данные ячеек и изменения не проверялись. ':'')+
     (evidence.observedFiles?'observedFiles — файлы, повторно прочитанные контроллером с диска. ':'')+
     (evidence.sourceFiles?'sourceFiles — явно указанные исходные файлы. Контроллер сверил полное чтение с диском. Сопоставь исходные данные с результатом в observedFiles. ':'')+
@@ -515,7 +566,7 @@ export function taskLimit(t:Task,p:Policy){
   const base=resources(t,p).requests
   if(p.maxRequests!==24||!p.maxTaskRequests||!t.tools||t.risk||t.createExact||t.sheetIndex||
      t.textOnly||t.stopped||t.statusOnly||t.solo||t.strict||t.expected!==undefined)return base
-  return Math.min(p.maxTaskRequests,base*3)
+  return Math.min(p.maxTaskRequests,base===24?120:base*3)
 }
 
 // The marker is only a request for another round. The controller must also
@@ -711,6 +762,16 @@ export function siteMessages<T>(messages:T[],successful:ReadonlySet<string>):T[]
   })
 }
 
+// This Python startup failure is known to have happened on the first
+// import. Only a later successful command plus the normal progress checks
+// may authorize a next step. Do not retry the failed command or count it as OK.
+export function missingWorkbookLibrary(t:any){
+  if(t?.name!=="shell"||t.state?.status!=="completed"||t.state.metadata?.exit!==1)return false
+  const {input,content}=t.state
+  return typeof input?.command==="string"&&/^python3? - <<['"]?PY['"]?\r?\n(?:from openpyxl import |import openpyxl(?:[,\s]|$))/u.test(input.command)&&
+    (content?.length===1||content?.length===2&&content[1].type==="text"&&content[1].text==="Exit code: 1")&&content[0].type==="text"&&
+    /^Traceback \(most recent call last\):\r?\n  File "<stdin>", line 1, in <module>\r?\nModuleNotFoundError: No module named 'openpyxl'\s*$/u.test(content[0].text)
+}
 // Native shell results may arrive in the same child *after* its initial idle.
 // Never infer completion from an assistant message, command output or another job.
 export function workerActivity(history:readonly any[],options?:{brief:string;optional:ReadonlySet<string>}){
