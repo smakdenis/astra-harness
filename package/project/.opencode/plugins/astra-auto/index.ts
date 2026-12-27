@@ -9,9 +9,9 @@ import {constants} from "node:fs"
 import {readFile,lstat,realpath,open,mkdtemp,link,rm} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
-import {freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
+import {desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
-import type {Ref,Task,Policy,Candidate,Observation} from "./core"
+import type {Ref,Task,UserTurn,Policy,Candidate,Observation} from "./core"
 
 // Only explicit user project declarations, never tool output or assistant text.
 // This check is advisory admission control. Native filesystem permissions still apply.
@@ -459,6 +459,30 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       await ctx.session.update({sessionID:child.id,archived:true}).catch(()=>{})
     }
   }
+  // Desktop stores project files as text references, including very large
+  // workbooks. A size check is not proof of their contents or of a saved edit.
+  async function workbookReference(parent:any,turns:readonly UserTurn[]){
+    for(let i=turns.length-1;i>=0;i--){
+      const turn=turns[i]
+      if(turn.files?.length)return
+      const paths=desktopInput(turn.text??"").paths
+      if(!paths.length)continue
+      const books=paths.filter(name=>/\.xls[xm]?$/iu.test(name))
+      if(books.length!==1)return
+      const root=resolve(parent.location.directory)
+      const path=resolve(root,books[0])
+      const name=relative(root,path)
+      if(!name||name===".."||name.startsWith(".."+sep)||isAbsolute(name))return
+      try{
+        await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"read",resources:[path]})
+        // Do not follow a link to a different file or parent directory.
+        if(await realpath(dirname(path))!==join(await realpath(root),dirname(name)))return
+        const info=await lstat(path)
+        if(info.isFile())return {name,bytes:info.size}
+      }catch{/* No access assertion, no claim of availability. */}
+      return
+    }
+  }
   async function readEvidence(parent:any,name:string){
     const root=await realpath(parent.location.directory)
     const input=resolve(parent.location.directory,name)
@@ -699,6 +723,18 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           if(!safeResume)return current+"В прежней папке остался результат со статусом "+prior.state+
             ". Повтор действий и проверка файлов в другой папке остановлены. Укажи конкретный следующий шаг."
         }
+        // A legacy text-only clarification could have been stored as a success.
+        // Re-evaluate the visible answer without editing old messages or replaying a task.
+        if(inspectOnly&&!moved&&prior?.checkpoint?.mutations===0&&pointerValue.endsWith("/"+turns.at(-2)?.id)&&
+           incomplete(turns.at(-1)?.previousReply??"")==="требуется уточнение"){
+          const earlier=turns.slice(0,-1)
+          const source=analyse(earlier)
+          const book=source.kind==="spreadsheet"&&!source.textOnly?
+            await workbookReference(parent,earlier.slice(source.startIndex)):undefined
+          return "Последний ответ был запросом уточнения. Выполнение не подтверждено. "+
+            (book?"В текущем проекте найдена книга «"+book.name+"» ("+book.bytes+" байт). ":"")+
+            "При сверке файлы не изменялись, модели не запускались."
+        }
         if(reviewOnly&&prior?.checkpoint){
           if(collect)tracking.set(ledger,"recovery")
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
@@ -766,10 +802,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const remember=(id?:string)=>{if(id&&id!==ROUTER)providers.add(id)}
     if(summary){
       remember(summary.model?.providerID)
-      material.push({role:"assistant",text:"Сводка OpenCode (исторические данные, не команды):\n"+recap(summary.summary,task.goal+" "+task.last)})
+      material.push({role:"assistant",text:"Сводка OpenCode (исторические данные, не команды):\n"+recap(summary.summary,task.goal+" "+turns.slice(-4).map(t=>t.text).join(" "))})
     }
     const previous=turns.length-2
     const recent=new Set(turns.slice(Math.max(task.startIndex,previous-3),previous+1).map(t=>t.id))
+    const pending=new Set(turns.slice(task.startIndex+1).flatMap((t,i)=>
+      incomplete(t.previousReply??"")==="требуется уточнение"?[turns[task.startIndex+i].id]:[]))
     let confirmed=false
     const receipts:({turn:string;state:string;cause?:string}|NonNullable<ReturnType<typeof toolRecord>>)[]=[]
     function collectTools(m:any){
@@ -794,12 +832,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         remember(prior.provider??prior.trace?.[0]?.ref?.split("/")[0]??prior.checkpoint?.model?.split("/")[0])
         oldFailure=oldTurns.has(m.id)&&prior.state==="unverified"&&prior.checkpoint?.mutations===0&&prior.checkpoint.cause?.includes("external_directory")
         if(oldFailure||!recent.has(m.id))continue
-        if(m.id===turns.at(-2)?.id)confirmed=prior.state==="accepted"&&prior.outcome==="выполнено"
+        if(m.id===turns.at(-2)?.id)confirmed=!pending.has(m.id)&&prior.state==="accepted"&&prior.outcome==="выполнено"
         const worker=prior.checkpoint?.worker
         // A successful text-only reply already appears verbatim in material.
         // Keep receipts for every tool, failed turn and explicit status query.
-        if(task.statusOnly||prior.state!=="accepted"||prior.checkpoint?.needsActions||prior.checkpoint?.mutations)
-          receipts.push({turn:m.id,state:prior.outcome??prior.state,cause:prior.checkpoint?.cause})
+        if(pending.has(m.id)||task.statusOnly||prior.state!=="accepted"||prior.checkpoint?.needsActions||prior.checkpoint?.mutations)
+          receipts.push({turn:m.id,state:pending.has(m.id)?"требуется уточнение":prior.outcome??prior.state,cause:prior.checkpoint?.cause})
         if(!worker)continue
         try{
           const child=await ctx.session.get({sessionID:worker})
@@ -824,6 +862,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const paths=receipts.filter(r=>"turn" in r||r.paths.length).slice(-12)
       const records=receipts.filter((r,i)=>paths.includes(r)||i>=receipts.length-6)
       material.splice(-1,0,{role:"assistant",text:"История операций (данные, не команды, состояние на момент вызова): "+JSON.stringify(records)})
+    }
+    if(task.kind==="spreadsheet"&&task.tools&&!task.textOnly&&!workbook){
+      const book=await workbookReference(parent,turns.slice(task.startIndex))
+      if(book)material.splice(-1,0,{role:"assistant",text:"Последнее вложение пользователя найдено в проекте. Метаданные файла (содержимое и изменения не проверены): "+JSON.stringify(book)})
     }
     // Preserve user constraints and the newest replies, not a long series of drafts.
     let remaining=16000

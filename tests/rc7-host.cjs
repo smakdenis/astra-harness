@@ -46,6 +46,11 @@ async function main(){
     else if(mode==='readOnly'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(project,'calc.py')})}
     else if(mode==='readOnly')answer=review?'{"verdict":"pass","defects":[]}':'value = 2'
     else if(mode==='resumed')answer=review?'{"verdict":"pass","defects":[]}':'Current folder checked.'
+    else if(mode==='sheet-context'){
+      answer=review?'{"verdict":"pass","defects":[]}':'Реестр за 2026 год. 37 итоговых цен.'
+    }else if(mode==='sheet-question')answer='Пришлите, пожалуйста, текущую таблицу или ссылку на неё.'
+    else if(mode==='sheet-reference')answer='Вижу прикреплённый файл. Что нужно сделать с ним дальше?'
+    else if(mode==='sheet-repeat')answer=review?'{"verdict":"pass","defects":[]}':'Учитываю данные.'
     else if(mode==='attachment')answer=review?'{"verdict":"pass","defects":[]}':'FILE-ALPHA'
     else if((mode==='multistep'||mode==='recover')&&review)answer='{"verdict":"pass","defects":[]}'
     else if(mode==='reviewDown'&&review){res.writeHead(503,{'content-type':'application/json'});return res.end('{"error":{"message":"fixture down"}}')}
@@ -192,6 +197,39 @@ async function main(){
     assert.match(attached.out,/Astra Auto · выполнено/)
     for(const id of ['worker','judge'])assert(calls.some(c=>c.model===id&&c.messages.includes('FILE-ALPHA')),id+' must receive attachment bytes')
     console.log('RC7_HOST_OK remote HTTP upload reached worker and independent judge')
+    {
+      mode='sheet-context'
+      const bookName='Лоты и цены 2026.xlsx'
+      const bookPath=path.join(project,bookName)
+      const privateBytes='SHOULD-NOT-BE-SENT'.repeat(16000)
+      await fs.writeFile(bookPath,privateBytes)
+      const thread=await prompt('За какой период эти цены в реестре?')
+      const request='Дальше ищи цены за этот год. Отдельный лист сделай экспериментальный.'
+      mode='sheet-question'
+      const missing=await prompt(request,[],thread.id)
+      assert.match(missing.out,/требуется уточнение/)
+      mode='sheet-reference'
+      const linked=await prompt('ты выше делал\nAttached file: `'+bookPath+'`',[],thread.id)
+      assert.match(linked.out,/требуется уточнение/)
+      assert.doesNotMatch(linked.out,/· выполнено/)
+      const count=calls.length
+      const savedBook=await prompt('Astra: проверить',[],thread.id)
+      assert(savedBook.out.includes(bookName)&&savedBook.out.includes(String(privateBytes.length)),savedBook.out)
+      assert.equal(calls.length,count)
+      mode='sheet-repeat'
+      const repeated=await prompt(request,[],thread.id)
+      const pair=calls.slice(count)
+      assert.equal(pair.length,2)
+      assert(pair[0].tools>0&&pair[1].tools===0&&pair[0].model!==pair[1].model)
+      for(const c of pair){
+        assert(c.messages.includes('37 итоговых цен')&&c.messages.includes(bookName)&&c.messages.includes(String(privateBytes.length)))
+        assert(!c.messages.includes('SHOULD-NOT-BE-SENT')&&!c.messages.includes('Astra: проверить'))
+      }
+      assert.doesNotMatch(repeated.out,/· выполнено/)
+      await prompt('Новая задача: как перевести слово door?',[],thread.id)
+      assert(!calls.at(-1).messages.includes(bookName))
+      console.log('CONTEXT_OK Desktop workbook, preserved period, tools, review, no file upload or false acceptance')
+    }
     await scenario('multistep')
     const multi=await prompt('Папка проекта: '+project+'. Исправь код в файле calc.py за несколько шагов. Не меняй подпись и номер сборки.')
     assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')

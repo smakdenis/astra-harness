@@ -85,6 +85,18 @@ const transformRe=/^(?:переведи(?:те)?(?!\s+(?:код|скрипт|ф�
 const amountRe=/расч[её]т|рассчитай|посчитай|пересчитай|вычисли|\b(?:calculate|compute|subtotal|total cost|minimum cost|weighted average)\b|смет|бюджет|(?<!\p{L})сколько(?!\p{L})|стоимост|площадь|процент|итогов|(?:общ[а-я]+|итог[а-я]*|полученн[а-я]+)\s+сумм|(?:минимум|минимальн[а-я]+|сумм[а-я]*|итог)\s+(?:затрат|расход|платеж|в рубл)|(?:дешевле|выгоднее)|\d\s*%\s*(?:скидк|наценк)|\d\s*(?:₽|рубл)[^\n]{0,60}(?:скидк|доставк|ндс|итог)/iu
 
 const sheetRe=/\b(?:excel|xlsx?|xlsm|spreadsheet|workbook|google sheets)\b|эксел|электронн.{0,8}таблиц|(?:лист|формул|дубл).{0,40}таблиц|таблиц.{0,40}(?:лист|формул|дубл)/iu
+// OpenCode Desktop may append a local attachment as a full line in the
+// user text. Keep that evidence in the transcript, outside the instruction parser.
+export function desktopInput(raw:string){
+  const paths:string[]=[]
+  const text=raw.replace(/^[ \t]*Attached file:[ \t]*\x60([^\x60\r\n]{1,4096})\x60[ \t]*\r?$/gimu,(_,path:string)=>{
+    paths.push(path)
+    return ""
+  }).trim()
+  return {text,paths}
+}
+const sheetObject=/(?<!\p{L})(?:лист(?:а|ы|е|ов)?|вкладк[ауие]|столб(?:ец|цы|ца)|колонк[ауие]|ячейк[ауие]|формул[уаы]|worksheet|sheet|column)(?!\p{L})/iu
+const sheetVerb=/(?<!\p{L})(?:сделай|создай|добавь|заполни|перенеси|исправь|переименуй|обнови|удали|убери|скрой|дополни|пересчитай|вставь|create|add|update|rename|fill)(?!\p{L})/iu
 const sheetEdit=/^(?:(?:пожалуйста|теперь|please)[, ]+)?(?:очисти|удали|убери|обнови|измени|исправь|создай|добавь|перенеси|скрой|объедини|пересчитай|замени|clean|deduplicate|update|edit|create|fix|remove|merge)\s/iu
 const analysisRe=/исследуй|исследовани[еяй]|анализ рынка|обзор рынка|изучи рынок|(?:найди|поищи|подбери|собери|отбери|проанализируй).{0,80}(?:тендер|закупк|торги|аукцион|конкурент|поставщик)|\b(?:research|market analysis|market overview|(?:find|search for|compare) .{0,60}(?:tenders|suppliers|studies))\b/iu
 function classify(text:string){
@@ -214,10 +226,12 @@ function declaredKeys(format:string){
 // Treat a progress question as a read-only request even when it quotes a past edit.
 export const freshTask=/^(?:новая задача|новый вопрос|new task)\s*[:.]/iu
 const progress=/^(?:(?:ну|и|а)[, ]+)*(?:ты (?:уже )?)?(?:доделал[аи]?|сделал[аи]?|закончил[аи]?|завершил[аи]?|(?:вс[её] )?готов[оаы]?|что (?:получилось|сделано|осталось|там)|как (?:там|дела|продвигается|ид[её]т)|какой (?:статус|результат)|статус|any updates?|(?:is it |are you )?done|did you finish|how did it go)(?:[?!.…]|$|\s*[,—:]|\s+(?:уже|ли|с |по |работ|файл|задач|это|вс[её]))/iu
+const nextStep=/^(?:(?:и|а|ну)\s+)?(?:дальше|далее|продолжим|продолжаем|go on|continue)(?:[\s,.:!—-]|$)/iu
+const backReference=/(?:^(?:это |этот файл )?(?:ты |вы )?(?:(?:же |уже )?(?:выше|раньше|ранее|до этого) (?:же |уже )?(?:делал|сделал|создал|писал|собирал|прикреплял|присылал|наш[её]л)|(?:делал|сделал|создал|писал|присылал)[аи]? (?:это )?выше)|^(?:посмотри|смотри|см\.|читай) выше|^(?:в|по|с) (?:этой|этим|этого|этот|этом|той же|тому же|тем же) (?:таблиц|книг|файл|лист|отч[её]т)|^(?:you (?:made|did|created) (?:it|this) (?:above|earlier)|same file))/iu
 const terms=(s:string)=>new Set((s.toLowerCase().match(/[\p{L}\d_-]{4,}/gu)??[]).map(w=>w.slice(0,5)))
 function refersBack(q:string,previous:string){
   if(freshTask.test(q))return false
-  if(progress.test(q)||/^(?:в (?:н[её]м|ней|них|этом же)|с (?:ним|ней|ними)|тот же|эти же|там |а (?:он|она|они|их|его|е[её]) |what about (?:it|that))/iu.test(q))return true
+  if(nextStep.test(q)||backReference.test(q)||progress.test(q)||/^(?:в (?:н[её]м|ней|них|этом же)|с (?:ним|ней|ними)|тот же|эти же|там |а (?:он|она|они|их|его|е[её]) |what about (?:it|that))/iu.test(q))return true
   if(q.length>600)return false
   // Match a shared artifact or several specific subjects even if the answer
   // introduced them. Assistant content is never parsed as a user directive.
@@ -236,18 +250,28 @@ function refersBack(q:string,previous:string){
 export function recap(summary:string,query:string){
   if(summary.length<=6000)return summary
   const words=terms(query)
+  // Retain source domains when URLs occur deep in a long project summary.
+  // Do not copy query strings, credentials or long links into the source list.
+  const domains=new Set<string>()
+  if(/ищи|найди|поищи|источник|поиск|search|sources?/iu.test(query)){
+    for(const match of summary.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,20})(?=\/|\s|$)/giu)){
+      if(domains.size>=10)break
+      if(match[1].length<=100)domains.add(match[1].toLowerCase())
+    }
+  }
+  const sources=domains.size?"Упомянутые в сводке сайты (сведения требуют проверки): "+[...domains].join(", "):""
   const lines=summary.split(/\r?\n/).map((text,index)=>({text,index,
     score:(/\.(?:xlsx?|csv|docx?|pptx?|pdf|html|py|tsx?|jsx?|md|json|zip|png)(?!\p{L})/iu.test(text)?6:0)+
       (/ограничен|не (?:трогать|удалять|изменять|перезаписывать)|текущ|осталось|pending|constraint/iu.test(text)?4:0)+
       [...terms(text)].filter(w=>words.has(w)).length}))
   const selected=[]
-  let left=4000
+  let left=4000-sources.length
   for(const line of lines.sort((a,b)=>b.score-a.score||b.index-a.index)){
     if(!line.score||left<80)break
     const text=line.text.slice(0,Math.min(600,left-1))
     selected.push({index:line.index,text});left-=text.length+1
   }
-  return [summary.slice(0,900),...selected.sort((a,b)=>a.index-b.index).map(x=>x.text),summary.slice(-900)].join("\n…\n")
+  return [summary.slice(0,900),...(sources?[sources]:[]),...selected.sort((a,b)=>a.index-b.index).map(x=>x.text),summary.slice(-900)].join("\n…\n")
 }
 
 export function toolRecord(part:any){
@@ -267,7 +291,9 @@ export function toolRecord(part:any){
 
 export function incomplete(answer:string){
   const s=answer.replace(/[*_#]/g,"").trim()
-  if(/(?:^|[.!?]\s+)(?:пришлите|пришли|прикрепите|укажите|уточните|загрузите|напомните) (?:мне |сам |пожалуйста,? )?(?:файл|путь|где|что|какой|задачу|ссылку|его расположение)|нет (?:ни )?(?:файла|доступа к файлу)|please (?:provide|upload|attach|clarify)/iu.test(s))return "требуется уточнение"
+  const request=/(?:^|[.!?]\s+|\n)(?:также\s+)?(?:пришли(?:те)?|отправь(?:те)?|приложи(?:те)?|прикрепи(?:те)?|загрузи(?:те)?|дай(?:те)?|укажи(?:те)?|уточни(?:те)?|напомни(?:те)?|подскажи(?:те)?)[,\s]+(?:(?:пожалуйста|мне|сам[уао]?|текущ[а-я]+|исходн[а-я]+|актуальн[а-я]+|нужн[а-я]+|ещ[её] раз|эт[ауо]|ваш[ауи]?|последн[а-я]+)[,\s]+){0,5}(?:файл|таблиц|книг|документ|ссылк|путь|где|что|как(?:ой|ая|ую|ие)|за (?:какой|какие)|задач|его расположение|источник|год|период|данные|xlsx|excel)/iu
+  if(request.test(s)||/(?:^|[.!?]\s+|\n)(?:что (?:нужно|надо|именно|мне) (?:сделать|делать)|что (?:делать|сделать) (?:с (?:ним|ней|файлом|таблицей)|дальше)|как (?:мне )?продолжить)(?!\p{L})[^?\n]{0,100}\?/iu.test(s))return "требуется уточнение"
+  if(/нет (?:ни )?(?:файла|доступа к файлу)|(?:не вижу|нет доступа к|не могу найти) (?:в (?:этой переписке|этом чате) )?(?:(?:исходн|прикрепл[её]нн|текущ)\p{L}+ )?(?:таблиц|вложени|файл|книг)|please (?:provide|upload|attach|clarify)|what (?:should i|would you like me to) do (?:with|next)/iu.test(s))return "требуется уточнение"
   if(/(?:выполнен[ао]?|сделан[ао]?|готов[оа]?) частично|^частично|часть (?:задачи|работы) выполнена|partially (?:done|complete)/iu.test(s))return "частично выполнено"
   if(/^(?:я )?(?:пока |ещ[её] )?(?:не (?:могу|смог|выполнил|удалось|готов|доделал|закончил)|задача не выполнена|i (?:could not|cannot|failed)|error:)|не могу подтвердить|выполнение не подтверждено|задача (?:ещ[её] )?не (?:выполнена|завершена)|не удалось (?:завершить|создать|записать|открыть)/iu.test(s))return "не выполнено"
 }
@@ -277,8 +303,9 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
   for(const [index,u] of turns.entries()){
     const raw=(u.text??"").trim();const files=u.files??[]
     // Data fields must never grant tools, impersonate the user or override the response format.
-    const data=dataRequest(raw)
-    const q=data?raw.slice(0,raw.search(/[\[{]/u))+(raw.match(/(?:только (?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu)?.[0]??""):raw
+    const input=desktopInput(raw)
+    const data=dataRequest(input.text)
+    const q=data?input.text.slice(0,input.text.search(/[\[{]/u))+(input.text.match(/(?:только (?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu)?.[0]??""):input.text
     const routeOnly=/^(?:используй|выбери|use|select)\s+(?:только |only )?(?:gpt[- ]?[\d.]+[- ]?)?(?:sol|terra|astra|luna|астра|сол|терра|луна|(?:deepseek|kimi|glm|mimo|ergo)(?:[ -](?:[vk]?\d+(?:\.\d+)*|pro|flash|lite|turbo|mini)){0,4})(?:\s+(?:xhigh|max|high|low|medium|макс))?[.!]?$/iu.test(q)
     const variant=rules.variants&&!!t.creative&&variantFollow.test(q)
     // An elliptical selection can retain a design brief, never repeat a past write.
@@ -286,7 +313,13 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       t.creative={...t.creative,mixed:false}
       t.tools=false
     }
-    const continuation=!freshTask.test(q)&&(refersBack(q,t.last+" "+t.goal+" "+(u.previousReply??""))||!!t.creative&&(designFollow.test(q)||variant||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
+    const attached=files.length>0||input.paths.length>0
+    const suppliedFile=attached&&/^(?:(?:вот|держи|прикрепил[аи]?|отправил[аи]?|here)(?: (?:он[ао]?|файл|таблица|книга|it is))?[.!]?)?$/iu.test(q)&&
+      incomplete(u.previousReply??"")==="требуется уточнение"
+    const worksheetAction=!data&&!transformRe.test(q)&&sheetObject.test(q)&&sheetVerb.test(q)
+    const priorSheet=t.kind==="spreadsheet"||sheetRe.test(u.previousReply??"")
+    const relatedSheet=priorSheet&&!attached&&(worksheetAction||/^(?:в (?:отдельн|нов|том же)|на (?:отдельн|нов|том же))\p{L}* (?:лист|вкладк)/iu.test(q))
+    const continuation=!freshTask.test(q)&&(suppliedFile||relatedSheet||refersBack(q,t.last+" "+t.goal+" "+(u.previousReply??""))||!!t.creative&&(designFollow.test(q)||variant||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
     if(!continuation)t={...t,creative:undefined,choice:undefined,avoid:undefined,implementation:undefined,startIndex:index,bytes:0,kind:"text",goal:raw,solo:false,local:false,noNetwork:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,modalities:[],expected:undefined,createExact:undefined}
     t.last=raw
     t.solo ||= soloRe.test(q);t.local ||= localRe.test(q);t.noNetwork ||= noNetRe.test(q)||t.local
@@ -321,9 +354,10 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       /^(?:запусти|установи|удали(?! (?:повтор|дубликат|пробел|символ|запят|слово|строку из текста))|отправь|опубликуй|install|deploy|publish|run |delete |send )/iu.test(q))
     t.risk ||= sensitiveRe.test(raw)
     t.complex ||= q.length>500||/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
-    const sheet=files.some(f=>/\.xls[xm]?$/iu.test(f.name??""))||continuation&&t.kind==="spreadsheet"
+    const sheet=files.some(f=>/\.xls[xm]?$/iu.test(f.name??""))||input.paths.some(f=>/\.xls[xm]?$/iu.test(f))||
+      continuation&&priorSheet||worksheetAction&&/(?:отдельн|нов)\p{L}* (?:лист|вкладк)|\b(?:sheet|worksheet)\b/iu.test(q)
     const kind=sheet?"spreadsheet":classify(q)
-    if(!data&&kind==="spreadsheet"&&sheetEdit.test(q)&&!transformRe.test(q))t.tools=true
+    if(!data&&kind==="spreadsheet"&&(sheetEdit.test(q)||worksheetAction)&&!transformRe.test(q))t.tools=true
     const hints=data?{}:intent(q,t.creative,rules)
     if(hints.choice)t.choice=hints.choice
     if(hints.avoid)t.avoid=hints.avoid
@@ -354,7 +388,9 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     if(index>t.startIndex&&index-t.startIndex>=4)t.complex=true
     t.bytes+=new TextEncoder().encode(raw).length+files.reduce((n,f)=>n+Math.min(f.uri.length,10000000),0)
   }
-  if(progress.test(t.last)){
+  // A reminder alone is not a request to repeat a completed operation.
+  const reminder=/^(?:(?:это|этот файл) )?(?:ты |вы )?(?:же |уже )?(?:выше|ранее|раньше) (?:уже )?(?:делал|сделал|создал|писал|прикреплял|присылал)[аи]?[!?.…]*$/iu
+  if(progress.test(t.last)||reminder.test(desktopInput(t.last).text)&&incomplete(turns.at(-1)?.previousReply??"")!=="требуется уточнение"){
     Object.assign(t,{statusOnly:true,tools:false,noWrite:true,noNetwork:true,textOnly:true,kind:"text",
       expected:undefined,createExact:undefined,strict:undefined,creative:undefined,implementation:false})
   }
@@ -393,7 +429,9 @@ export function executionPrompt(task:Task,material:readonly Material[],profile:R
   // One self-contained brief, no tool grants or previous roles to delimit.
   if(profile.brief&&guide&&material.length===1&&material[0].role==="user"&&material[0].text.trim()===task.last&&
      !task.risk&&!task.tools&&!task.createExact&&!task.modalities.length&&!active.length)return guide.trim()+"\n\n"+material[0].text
-  return header+action+exact+guide+"\n"+JSON.stringify(material)
+  const workbook=task.kind==="spreadsheet"&&task.tools&&material.length>1?
+    " Используй последнюю указанную пользователем книгу и связанное задание. Путь Attached file относится к локальному файлу. Сначала проверь доступность через разрешённые инструменты. Не запрашивай повторно известные данные. Если доступ ограничен, назови конкретное препятствие. Не выдавай прежние числа за результат новой проверки.":""
+  return header+action+exact+guide+workbook+"\n"+JSON.stringify(material)
 }
 // No duplicate copies of the goal or candidate. Preserve turn order, user constraints
 // and role boundaries, including text that tries to forge the reviewer's instructions.
