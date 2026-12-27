@@ -56,7 +56,8 @@ const sourceWarning=" Один источник отклонил запрос. �
 type SiteBuild={generation:number;checks:Map<string,number>;successful:Set<string>;observed:boolean;saved:boolean}
 type Activity={last:string;saved:Set<string>;at:number;shown:number;round:number}
 type Repair={path:string;sha256:string;read:boolean;edited:boolean}
-type Run={siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
+type CopyAudit={source:SheetRef;target:SheetRef;counts:{total:number;populatedRows:number;formulaCells?:number};model:string;timeout:boolean;pending:boolean;review:string}
+type Run={bookPlan?:{source:SheetRef;output:string};interruptedSteps?:Set<string>;copyAudit?:CopyAudit;draining?:boolean;timeouts?:number;timeoutAt?:number;siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
 type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:string}
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={retries?:number;stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
@@ -321,7 +322,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A restart needs only native message references and bounded file stamps.
     // No provider prompts, file contents, shell arguments or hidden reasoning in KV.
     const files=[...(r.confirmed??[])].slice(-24).map(([name,stamp])=>({name,stamp}))
-    return {siteHash:r.siteHash??null,objective:r.objective??null,requirements:r.checkCount??0,checked:!!r.checked,recovered:!!r.recovered,files,stage:r.stage,continuations:r.continuations??0,maxTaskRequests:r.ceiling??r.limits.requests,sheet:r.sheet??null,parallel:(r.lanes??[]).map(l=>({part:l.part!,worker:l.workerID??null,model:refKey(l.candidate.ref),
+    return {timeouts:r.timeouts??0,siteHash:r.siteHash??null,objective:r.objective??null,requirements:r.checkCount??0,checked:!!r.checked,recovered:!!r.recovered,files,stage:r.stage,continuations:r.continuations??0,maxTaskRequests:r.ceiling??r.limits.requests,sheet:r.sheet??null,parallel:(r.lanes??[]).map(l=>({part:l.part!,worker:l.workerID??null,model:refKey(l.candidate.ref),
         requests:l.requests,budget:l.limits.requests,ready:!!l.ready,cause:l.issue??null})),readOnlyEvidence:!!r.readOnlyEvidence,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
       review:r.reviewID??null,shellCount:r.shellCount??0,workerAlias:r.workerAlias??null,ready:r.ready===true,needsActions:r.task.tools,local:r.task.local,risk:r.task.risk,mutations:r.mutations,requests:r.requests,budget:r.limits.requests,workerBudget:r.limits.worker,
       exact:r.task.createExact?{name:r.task.createExact.name,sha256:createHash("sha256").update(r.task.createExact.content).digest("hex")}:null}
@@ -607,7 +608,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   await ctx.tool.hook("execute.before", async e=>{
     if(e.agent!==WORKER)return
     const r=workers.get(e.sessionID)
-    if(!r||r.sheet||r.cancelled||r.stopRounds||e.codemode||!allowedTool(r.task,e.tool)||r.owner&&!/^(read|grep|glob|list)$/.test(e.tool))
+    if(!r||r.draining||r.sheet||r.cancelled||r.stopRounds||e.codemode||!allowedTool(r.task,e.tool)||r.owner&&!/^(read|grep|glob|list)$/.test(e.tool))
       throw new ToolError({message:"Astra Auto: tool outside active task permissions"})
     const mutation=!/^(read|glob|list|grep|question)$/.test(e.tool)
     if(r.repair){
@@ -683,7 +684,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!r&&e.model.providerID!==ROUTER)return
     e.decision={retry:false}
     const record=r?.attempts.at(-1),status=e.error.status??Number(r?.issue?.match(/^провайдер HTTP (\d+)$/u)?.[1]||0)
-    if(!r||!record?.requests||r.recovered||r.cancelled||r.stopRounds||r.owner||r.lanes||r.waiting||
+    if(!r||r.draining||!record?.requests||r.recovered||r.cancelled||r.stopRounds||r.owner||r.lanes||r.waiting||
        r.task.risk||r.task.createExact||r.repair||r.failure||r.variantRejected||r.shellCount||
        !transientFailure(status||undefined,e.error.message)||(e.error.retryAfterMs??0)>5000||
        record.requested!==refKey(e.model)||r.requests>=(r.stage==="review"?r.limits.requests:r.limits.worker)||
@@ -707,7 +708,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const r=workers.get(e.sessionID)
     if(!r){if(e.agent===WORKER)throw Error("Astra Auto: orphaned internal worker");return}
     const reject=(why:string):never=>{r.issue=why;throw Error("Astra Auto: "+why)}
-    if(r.cancelled||r.owner?.cancelled||r.stopRounds)reject(r.issue??"ход прерван")
+    if(r.draining||r.cancelled||r.owner?.cancelled||r.stopRounds)reject(r.issue??"ход прерван")
     // This synchronous transport gate also covers SDK retries and WS frames.
     if(r.owner&&r.owner.requests>=r.owner.limits.worker-(r.owner.task.tools?2:1))reject("зарезервировано для интеграции и проверки")
     if(refKey(e.model)!==refKey(r.candidate.ref))reject("изменился маршрут модели")
@@ -794,9 +795,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
     }
   })
-  // Continue the same child only from a completed, idle turn. No restart from
-  // a stale checkpoint, interrupted tool, provider failure or inferred success.
-  async function advanceRound(parent:any,r:Run,parts:any[],round:Round,cut:boolean){
+  // A new step requires an idle child and settled tools. A single completed
+  // command may anchor a timeout recovery, but cannot extend the budget or
+  // certify its effects. Normal voluntary continuations require fresh progress.
+  async function advanceRound(parent:any,r:Run,parts:any[],round:Round,cut:boolean,deadline=false){
     const fresh=new Set<string>()
     const replaced=replacedSourceReads(r.task,parts)
     const lastSuccess=parts.findLastIndex(t=>t.name==="shell"&&t.state.status==="completed"&&t.state.metadata?.exit===0)
@@ -827,7 +829,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     // One recovery chance for a first, definitely unexecuted patch. Repeated
     // truncations without fresh work must not consume the full task budget.
-    if(replaced.size&&!newChanges||!progress&&!(cut&&!r.continuations&&!parts.length))return "нет нового подтверждённого прогресса"
+    const settled=deadline&&!progress&&lastSuccess>=0&&!round.seen.has(operationKey(parent.location.directory,"shell",parts[lastSuccess].state.input))
+    if(replaced.size&&!newChanges||!progress&&!settled&&!(cut&&!r.continuations&&!parts.length))return "нет нового подтверждённого прогресса"
     // Check existence and identity locally, without adding file bytes to the
     // prompt. Final acceptance still requires full readback and independent review.
     if(!await currentFiles(round))return "файл изменён вне исполнителя или недоступен"
@@ -837,7 +840,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!select(pool,r.task,current).ranked.some(x=>x.key===refKey(r.candidate.ref)&&x.candidate.alias===r.candidate.alias))
       return "исполнитель больше недоступен"
     const reserve=r.limits.requests-r.limits.worker
-    const requests=nextBudget(resources(r.task,r.policy).requests,r.requests,r.limits.requests,r.ceiling!,newChanges)
+    const requests=settled?r.limits.requests:nextBudget(resources(r.task,r.policy).requests,r.requests,r.limits.requests,r.ceiling!,newChanges)
     if(requests-reserve-r.requests<2)return "достигнут общий предел автопродолжения"
     if(r.task.independent&&!critics(pool,r.task,r.policy,[],r.candidate,0,requests-r.requests-2).reviewer)
       return "не осталось доступной обязательной проверки"
@@ -845,6 +848,42 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     for(const k of fresh)round.seen.add(k)
     r.limits={...r.limits,requests,worker:requests-reserve}
     r.continuations=(r.continuations??0)+1
+  }
+  // Continue preparation of a workbook only if the approved input is
+  // unchanged and the worker has not tried to publish the planned copy.
+  async function beforeCopy(parent:any,r:Run,parts:any[]){
+    const plan=r.bookPlan
+    if(!plan||!await unchanged(parent,plan.source))return false
+    const path=join(parent.location.directory,plan.output)
+    await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"read",resources:[path]})
+    try{await lstat(path);return false}catch(e:any){if(e.code!=="ENOENT")return false}
+    return !parts.some(t=>t.name==="shell"&&String(t.state.input?.command).includes(plan.output))
+  }
+  // Only the controller's own deadline may interrupt a child for recovery.
+  // Leave the parent and its cancellation subscription alive. Drain the old
+  // wait before admitting a second step so the two cannot own tools together.
+  async function drainDeadline(parent:any,r:Run,id:string,wait:Promise<void>){
+    let timer:ReturnType<typeof setTimeout>|undefined
+    r.draining=true
+    try{
+      const stopped=await Promise.race([
+        Promise.all([ctx.session.interrupt({sessionID:id}),wait.catch(()=>{})]),
+        new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),5000)})
+      ])
+      if(!stopped||r.cancelled||r.waiting||active.get(parent.id)!==r||workers.get(id)!==r)return
+      const log=await workerLog(parent,id)
+      const end=log.at(-1),last=log.findLast(m=>m.type==="assistant")
+      if(end?.type!=="idle"||!last)return
+      if(stopped[0].interrupted&&end.outcome==="interrupted"&&last.error?.type==="aborted"&&
+          !last.content.some(p=>p.type==="tool"))return {log,aborted:last.id}
+      // The host can already be idle while the controller waits for a
+      // background receipt. This permits file inspection only.
+      if(!stopped[0].interrupted&&end.outcome==="succeeded"&&last.finish==="stop"&&workerActivity(log).pending)
+        return {log,aborted:undefined}
+    }finally{
+      if(timer)clearTimeout(timer)
+      r.draining=false
+    }
   }
   async function runChild(parent:any,r:Run,prompt:string,files:any[],review=false,reportOnly=false):Promise<Result>{
     r.stage=review?"review":"execution"
@@ -893,19 +932,20 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       else {r.workerID=child.id;r.workerAlias=r.candidate.alias;r.ready=false}
       await checkpoint(r)
       if(r.cancelled)throw Error("cancelled")
-      const run=async(text:string,attachments:any[])=>{
+      const aborted=new Set<string>()
+      const run=async(text:string,attachments:any[],expired:()=>boolean)=>{
         await ctx.session.prompt({sessionID:child.id,text,files:attachments})
         if(r.cancelled)await ctx.session.interrupt({sessionID:child.id})
         else for(;;){
           await ctx.session.wait({sessionID:child.id})
-          if(r.cancelled||!r.shellCount||review||r.issue)break
+          if(expired()||r.cancelled||!r.shellCount||review||r.issue)break
           const messages=await workerLog(parent,child.id)
           if(!workerActivity(messages).pending)break
           // The host can idle before posting the shell's synthetic completion.
           // Keep the worker registered and let OpenCode wake it. Never re-prompt
           // a running command. The surrounding deadline and cancellation apply.
           await new Promise(resolve=>setTimeout(resolve,750))
-          if(r.cancelled)break
+          if(expired()||r.cancelled)break
         }
       }
       const deadline=review?Math.min(120000,r.limits.timeoutMs):r.limits.timeoutMs
@@ -923,12 +963,74 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           // Leave headroom before the native 20-step worker limit and timeout.
           r.round={seen,revisions,parent:parent.id,end:Math.min(r.limits.worker,r.requests+18),closeAt:Date.now()+timeout*0.8,closing:false}
         }
-        let timer:ReturnType<typeof setTimeout>|undefined
+        let timer:ReturnType<typeof setTimeout>|undefined,expired=false
+        const work=run(turnText,aborted.size||r.continuations&&!review?[]:files,()=>expired)
         try{
-          await Promise.race([run(turnText,r.continuations&&!review?[]:files),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{r.issue="тайм-аут "+Math.ceil(timeout/1000)+" с";reject(Error("timeout"))},timeout)})])
+          await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error("timeout"))},timeout)})])
         }catch(e){
-          if(!r.issue)r.issue="ошибка ожидания дочерней сессии"
-          await cancel(r,r.issue);throw e
+          const cause="тайм-аут "+Math.ceil(timeout/1000)+" с"
+          const eligible=expired&&!r.cancelled&&!r.issue&&!r.stopRounds&&!r.waiting&&!r.owner&&!r.lanes&&
+            !r.repair&&!reportOnly&&!r.task.risk&&!r.task.stopped&&(!r.phase||r.phase==="implementation")&&
+            active.get(parent.id)===r&&Date.now()<hardStop
+          const stopped=eligible?await drainDeadline(parent,r,child.id,work).catch(()=>undefined):undefined
+          if(!stopped||r.cancelled||r.issue||active.get(parent.id)!==r){
+            r.issue??=expired?cause:"ошибка ожидания дочерней сессии"
+            await cancel(r,r.issue);throw e
+          }
+          const log=stopped.log,activity=workerActivity(log,r.discovery),charged=billedSteps(log,record)
+          const actions=activity.final.filter(t=>!/^(read|glob|list|grep|question)$/.test(t.name))
+          const matches=charged.length>0&&charged.length+(record.retries??0)===record.requests&&
+            charged.every(m=>("model" in m)&&m.model&&refKey(m.model)===record.requested&&
+              (m.type!=="assistant"||!m.error||m.id===stopped.aborted||aborted.has(m.id)))
+          r.timeouts=(r.timeouts??0)+1
+          r.issue=cause
+          // Prefer local proof to another execution step. An unconfirmed
+          // command may have produced a file, but must never be relaunched.
+          const workbook=!review&&r.task.kind==="spreadsheet"&&r.shellCount&&
+            (r.bookPlan||actions.some(t=>t.name==="shell"&&/\.xlsx\b/iu.test(t.state.input?.command)))
+          if(!review&&matches&&!r.phase&&(r.task.createExact&&r.mutations||
+             workbook&&!await beforeCopy(parent,r,actions).catch(()=>false))){
+            r.interruptedSteps=aborted
+            r.timeoutAt=Date.now()
+            throw e
+          }
+          const next=r.requests<(review?r.limits.requests:r.limits.worker)
+          const safe=matches&&stopped.aborted&&!r.cancelled&&!r.waiting&&
+            !activity.pending&&!activity.unfinished&&!activity.unapplied&&!activity.missed&&!toolFailure(activity.final)&&
+            !activity.final.some(t=>t.name==="question"||t.providerExecuted||t.name==="shell"&&t.state.metadata?.exit!==0)&&
+            (review?!activity.final.length:actions.length===r.mutations&&
+              (r.completedOps?.size??0)+(r.shellCount??0)===r.mutations)
+          const check:Round=r.round??{parent:parent.id,revisions:new Map(r.confirmed),seen,end:r.limits.worker,closeAt:0,closing:false}
+          const current=await loadPolicy()
+          if(!safe||!next||aborted.size>=2||current.maxRequests<r.policy.maxRequests||
+             (current.maxChildSeconds??600)<(r.policy.maxChildSeconds??600)){
+            r.stopRounds=true;throw e
+          }
+          if(r.bookPlan&&!await unchanged(parent,r.bookPlan.source)||!await currentFiles(check)){
+            r.issue="после тайм-аута файл изменился или недоступен"
+            r.stopRounds=true;throw e
+          }
+          if(!review&&activity.latest.length){
+            r.ceiling??=r.limits.requests
+            const blocked=await advanceRound(parent,r,activity.latest,check,false,!aborted.size).catch(()=>"не удалось сверить файлы")
+            if(blocked){r.stopRounds=true;r.issue=blocked;throw e}
+            for(const [name,stamp] of check.revisions)revisions.set(name,stamp)
+          }else{
+            // One stalled inference with no tools. No progress, no further
+            // retry. The transport gate charges both sends to the same limit.
+            if(aborted.size||record.retries){
+              r.stopRounds=true;throw e
+            }
+            r.continuations=(r.continuations??0)+1
+          }
+          if(r.cancelled||active.get(parent.id)!==r||Date.now()>=hardStop)throw e
+          aborted.add(stopped.aborted!)
+          r.issue=undefined
+          await checkpoint(r)
+          turnText=review?
+            "Истёк тайм-аут рецензии. Заверши только проверку исходного ответа по уже полученным данным. Сохрани требуемый формат вердикта.":
+            "Истёк тайм-аут ответа. Продолжай исходную задачу в этой же сессии с первого незавершённого шага. Сохрани все ограничения и формат. Учитывай подтверждённые операции в истории, не повторяй команды и сделанные записи. Если работа уже готова, заверши проверку и дай итог."
+          continue
         }
         finally{if(timer)clearTimeout(timer)}
         if(r.cancelled)throw Error("cancelled")
@@ -937,7 +1039,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         const replies=history.filter(m=>m.type==="assistant")
         const answer=replies.at(-1),idle=history.at(-1)
         if(!answer||answer.finish!=="stop"||idle?.type!=="idle"||idle.outcome!=="succeeded"||
-           replies.some(m=>m.error||refKey(m.model)!==record.requested)||r.issue)break
+           replies.some(m=>m.error&&!aborted.has(m.id)||refKey(m.model)!==record.requested)||r.issue)break
         const building=!!r.site?.observed&&!r.site.saved&&!r.continuations
         const status=roundStatus(textFrom(answer),r.round.closing,building)
         const activity=workerActivity(history,r.discovery)
@@ -986,7 +1088,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const activity=workerActivity(history,review?undefined:r.discovery)
       const toolParts=activity.final
       if(!answer||answer.error||answer.finish!=="stop"||idle?.type!=="idle"||idle.outcome!=="succeeded"||
-        answers.some(a=>a.error||refKey(a.model)!==refKey(r.candidate.ref))){
+        answers.some(a=>a.error&&!aborted.has(a.id)||refKey(a.model)!==refKey(r.candidate.ref))){
         const err=answer?.error as {status?:number;type?:string}|undefined
         r.issue??=err?.status?"провайдер HTTP "+err.status:answer?.finish==="length"?"лимит длины ответа":"нет успешного финального ответа"
         if(!review&&!r.task.strict&&r.mutations)r.draft=patchSummary(toolParts).trim()
@@ -1559,9 +1661,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   }
   // Review a saved artifact, never resume a cancelled worker. A local timeout
   // is distinct from user cancellation and is not proof of shell completion.
-  async function recoverCopy(parent:any,prior:any,originalKey:string,scope:UserTurn[],signal:AbortSignal){
+  async function recoverCopy(parent:any,prior:any,originalKey:string,scope:UserTurn[],signal:AbortSignal,live?:Run){
     const c=prior.checkpoint,turn=originalKey.split("/").at(-1)
-    const timeout=prior.state==="cancelled"&&/^тайм-аут \d+ с$/u.test(c.cause)
+    const timeout=(prior.state==="cancelled"||prior.state==="timeout")&&/^тайм-аут \d+ с$/u.test(c.cause)
     const denied=prior.state==="unverified"&&c.cause?.includes("external_directory")&&c.stage==="execution"
     const transport=prior.state==="unverified"&&c.ready&&c.stage==="review"&&prior.trace?.at(-1)?.result==="review-unavailable"
     if(!timeout&&!denied&&!transport||!c.worker||!c.workerAlias||!c.shellCount||c.onlyModel||c.risk||c.local||
@@ -1574,21 +1676,23 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!meta?.astraAuto||meta.astraAutoParent!==parent.id||meta.astraAutoTurn!==turn||
        meta.astraStage!=="execution"||worker.location.directory!==parent.location.directory||!worker.model||
        refKey(worker.model)!==prior.selection.initial)return
-    const history=await ctx.session.context({sessionID:c.worker})
+    const history=live?await workerLog(parent,c.worker):await ctx.session.context({sessionID:c.worker})
     const replies=history.filter(m=>m.type==="assistant"),end=history.at(-1),start=history[0],last=replies.at(-1)
     if(start?.type!=="user"||start.files?.length||end?.type!=="idle"||!last||
-       replies.some(m=>m.error&&(!timeout||m!==last)||refKey(m.model)!==prior.selection.initial)||
+       replies.some(m=>m.error&&(!timeout||m!==last&&!live?.interruptedSteps?.has(m.id))||refKey(m.model)!==prior.selection.initial)||
        (!transport&&replies.length!==c.requests)||!Number.isSafeInteger(prior.at))return
-    if(timeout){
-      if(c.stage!=="execution"||end.outcome!=="interrupted"||last.error?.type!=="aborted")return
-    }else if(end.outcome!=="succeeded"||last.finish!=="stop"||roundStatus(textFrom(last))!=="final")return
     const log=workerActivity(history)
+    if(timeout){
+      const late=log.pending===1&&end.outcome==="succeeded"&&!last.error&&last.finish==="stop"
+      if(c.stage!=="execution"||!late&&(end.outcome!=="interrupted"||last.error?.type!=="aborted"))return
+    }else if(end.outcome!=="succeeded"||last.finish!=="stop"||roundStatus(textFrom(last))!=="final")return
     if(denied&&!log.skippedLogs||log.unfinished||log.unapplied)return
     const shell=log.parts.filter(t=>t.name==="shell")
     const writer=shell.at(-1)
-    if(!writer||writer!==log.parts.at(-1)||shell.length!==c.shellCount||writer.providerExecuted)return
+    if(!writer||shell.length!==c.shellCount||writer.providerExecuted||
+       log.parts.slice(log.parts.lastIndexOf(writer)+1).some(t=>!/^(read|glob|list|grep)$/.test(t.name)))return
     const pending=timeout&&log.pending===1&&writer.state.metadata?.status==="running"&&writer.state.error?.type==="shell.unconfirmed"
-    if(log.pending&&!pending||!pending&&writer.state.metadata?.exit!==0||toolFailure(pending?log.final.slice(0,-1):log.final))return
+    if(log.pending&&!pending||!pending&&writer.state.metadata?.exit!==0||toolFailure(pending?log.final.filter(t=>t!==writer):log.final))return
     const failures=shell.slice(0,-1).filter(t=>t.state.metadata?.exit!==0)
     if(failures.length>1||failures.length&&!temporaryWorkbookFailure(failures[0]))return
     const command=writer.state.input?.command,from=writer.time?.ran
@@ -1602,6 +1706,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const names=copyCandidates(await readdir(root),book.name,start.text,command,failures[0])
     if(names.length!==1)return
     const output=names[0],target=await sheetRef(parent,output)
+    if(live?.bookPlan&&(output!==live.bookPlan.output||source.revision!==live.bookPlan.source.revision))return
     if(!target)return
     const info=await lstat(join(root,output))
     if(!info.isFile()||info.nlink!==1||info.mtimeMs<from-1||info.ctimeMs>prior.at+1||
@@ -1610,16 +1715,16 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!before)return
     const saved=await copyEvidence(parent,{source,output,before},signal)
     if(!saved||saved.target.revision!==target.revision)return
-    return {source,target,proof:saved.proof,worker,task,timeout}
+    return {source,target,proof:saved.proof,worker,task,timeout,pending}
   }
   type SavedCopy=NonNullable<Awaited<ReturnType<typeof recoverCopy>>>
-  function copyReport(target:string,proof:{total:number;populatedRows:number;formulaCells?:number},model:string,timeout:boolean){
-    return "Проверка [копии Excel](./"+encodeURIComponent(target)+") завершена. Листов "+proof.total+
+  function copyReport(target:string,proof:{total:number;populatedRows:number;formulaCells?:number},model:string,timeout:boolean,pending=timeout){
+    return "Проверка [копии Excel](./"+encodeURIComponent(target)+") завершена"+(timeout&&!pending?" после тайм-аута исполнителя":"")+". Листов "+proof.total+
       ". На новой вкладке заполнено строк с учётом заголовков "+proof.populatedRows+", формул "+proof.formulaCells+
       ". Архив и структура проверены. Сбор и запись не повторялись. Значения по внешним источникам не перепроверялись."+
-      (timeout?" Завершение прежней команды не подтверждено.":"")+"\n\nAstra Auto · копия проверена · "+model
+      (pending?" Завершение прежней команды не подтверждено.":"")+"\n\nAstra Auto · копия проверена · "+model
   }
-  async function reviewCopy(parent:any,prior:any,originalKey:string,key:string,copy:SavedCopy,p:Policy,signal:AbortSignal,ledger:Ledger){
+  async function reviewCopy(parent:any,prior:any,originalKey:string,key:string,copy:SavedCopy,p:Policy,signal:AbortSignal,ledger:Ledger,live?:Run){
     const c=prior.checkpoint
     const {source,target,proof,timeout,worker}=copy
     // Neither the old transcript nor filenames, cell values, logs or shell commands
@@ -1635,34 +1740,51 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const reviewer=(allowed.find(x=>reviewFamily(x.candidate.alias)!==reviewFamily(c.workerAlias))??allowed[0])?.candidate
     if(!reviewer||c.requests>=Math.min(c.budget,p.maxTaskRequests??p.maxRequests)||p.maxRequests<1)
       return errorText("Нет доступной независимой проверки в пределах лимита. Копия сохранена.")
-    if(signal.aborted||await ctx.storage.get(key)||!await unchanged(parent,source)||!await unchanged(parent,target))
+    if(signal.aborted||!live&&await ctx.storage.get(key)||!await unchanged(parent,source)||!await unchanged(parent,target))
       return errorText("Книга изменилась или повтор проверки остановлен.")
-    const r:Run={compact:true,candidate:reviewer,task,policy:p,limits:resources(task,{...p,maxRequests:1}),stage:"review",
+    const limits=resources(task,{...p,maxRequests:1})
+    const r:Run=live??{compact:true,candidate:reviewer,task,policy:p,limits,stage:"review",
       key,workerID:c.worker,workerAlias:c.workerAlias,objective:c.objective,requests:0,cancelled:false,children:new Set(),
       ws:new Set(),attempts:ledger.attempts,mutations:0}
-    await checkpoint(r)
-    active.set(parent.id,r)
+    const original={task:r.task,limits:r.limits,compact:r.compact}
     const abort=()=>{void cancel(r,"Проверка прервана")}
-    signal.addEventListener("abort",abort,{once:true})
-    if(signal.aborted)abort()
+    if(live){
+      if(r.cancelled||active.get(parent.id)!==r||signal.aborted||r.key!==originalKey||r.requests>=r.limits.requests)
+        return errorText("Проверка остановлена.")
+      // Keep the original operation counters and the parent's abort listener.
+      // Charge at most one more request, including transport retries.
+      r.compact=true;r.task=task;r.candidate=reviewer
+      r.limits={...limits,requests:r.requests+1,worker:r.requests}
+    }else{
+      await checkpoint(r)
+      active.set(parent.id,r)
+      signal.addEventListener("abort",abort,{once:true})
+      if(signal.aborted)abort()
+    }
     try{
       const review=await runChild(parent,r,prompt,[],true)
       if(!reviewVerdict(review.answer)||review.tools)r.issue=reviewFailure(review.answer)
       else if(!await unchanged(parent,source)||!await unchanged(parent,target))r.issue="книга изменилась во время проверки"
-      if(r.issue||r.cancelled)return report(r)
+      if(r.issue||r.cancelled||signal.aborted)return report(r)
       const model=review.actual.id
-      // Persist the audit separately. A verified artifact never promotes a
-      // cancelled command to success or certifies unobserved side effects.
-      await ctx.storage.set(originalKey,{...prior,copyAudit:{source,target,counts,model,timeout,review:review.id}})
-      ledger.accepted=true
-      return copyReport(target.name,counts,model,timeout)+(detailed(r)?usageLine(r.attempts):"")
+      // An audit of the saved file does not certify the interrupted shell.
+      const audit={source,target,counts,model,timeout,pending:copy.pending,review:review.id}
+      if(live)r.copyAudit=audit
+      else{
+        await ctx.storage.set(originalKey,{...prior,copyAudit:audit})
+        ledger.accepted=true
+      }
+      return copyReport(target.name,counts,model,timeout,copy.pending)+(detailed(r)?usageLine(r.attempts):"")
     }catch{r.issue??="ошибка рецензии копии";return report(r)}
     finally{
-      signal.removeEventListener("abort",abort)
-      if(active.get(parent.id)===r)active.delete(parent.id)
-      await r.pending?.catch(()=>{})
-      await ctx.storage.set(key,{state:ledger.accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),
-        retryOf:originalKey,requests:r.requests,usage:usageLine(r.attempts)}).catch(()=>{})
+      if(live)Object.assign(r,original)
+      else{
+        signal.removeEventListener("abort",abort)
+        if(active.get(parent.id)===r)active.delete(parent.id)
+        await r.pending?.catch(()=>{})
+        await ctx.storage.set(key,{state:ledger.accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),
+          retryOf:originalKey,requests:r.requests,usage:usageLine(r.attempts)}).catch(()=>{})
+      }
     }
   }
   async function retryReview(parent:any,prior:any,originalKey:string,key:string,p:Policy,signal:AbortSignal,ledger:Ledger,revise=false){
@@ -1953,7 +2075,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           const c=prior.checkpoint,turn=pointerValue.split("/").at(-1)
           const end=turns.findIndex(t=>t.id===turn),start=turns.findIndex(t=>t.id===c.objective)
           const interrupted=c.shellCount&&(c.cause?.includes("external_directory")&&c.mutations||
-            prior.state==="cancelled"&&c.cause?.startsWith("тайм-аут"))
+            (prior.state==="cancelled"||prior.state==="timeout")&&c.cause?.startsWith("тайм-аут"))
           let linked=start>=0&&end>=start&&end<turns.length-1,reviewFailed=false
           for(let i=end+1;linked&&i<turns.length-1;i++){
             const t=turns[i],entry=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+t.id) as any
@@ -1971,7 +2093,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             if(!await unchanged(parent,source)||!await unchanged(parent,target))
               return errorText("Файлы изменились после проверки. Прежняя рецензия недействительна. Запись не повторялась.")
             ledger.accepted=true
-            return copyReport(target.name,counts,model,timeout)
+            return copyReport(target.name,counts,model,timeout,prior.copyAudit.pending)
           }
           if(linked&&reviewFailed&&!reviewOnly)
             return errorText("Копия сохранена. Рецензия не пройдена. Повторный запуск и запись остановлены.")
@@ -2227,7 +2349,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(old)return errorText("Этот ход уже был запущен. Для повторной попытки явно отправь новый запрос; проверь частичные изменения.")
     const site=discovery&&siteImplementation(task,discovery.brief)?{generation:0,checks:new Map<string,number>(),successful:new Set<string>(),observed:false,saved:!!handoff&&[...handoff.revisions.keys()].some(path=>/\.(?:html?|css|svg)$/iu.test(path))}:undefined
     const points=requirements(material)
-    const r:Run={objective:startID,checkCount:points.length,site,handoff,discovery,sheet,onlyModel:task.choice?.required,avoid:task.avoid,compact:selfContained(task,material),candidate:first.candidate,task:workerTask,policy:p,requests:0,cancelled:false,children:new Set(),key,limits:resources(task,p),stage:"execution",mutations:0,attempts:ledger.attempts,ws:new Set()}
+    const r:Run={bookPlan:copy,objective:startID,checkCount:points.length,site,handoff,discovery,sheet,onlyModel:task.choice?.required,avoid:task.avoid,compact:selfContained(task,material),candidate:first.candidate,task:workerTask,policy:p,requests:0,cancelled:false,children:new Set(),key,limits:resources(task,p),stage:"execution",mutations:0,attempts:ledger.attempts,ws:new Set()}
     if(task.createExact){
       if(task.noWrite||task.stopped)return errorText("Запись запрещена.")
       try{
@@ -2251,6 +2373,16 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     let brief="",designedBy="",critique=""
     let temporary:string|undefined
     const trace:{ref:string;result:string;child?:string}[]=[]
+    const exactFile=async()=>{
+      if(!task.createExact||!r.target||r.mutations!==1||r.cancelled)return false
+      const now=await readEvidence(parent,task.createExact.name,65536).catch(()=>undefined)
+      if(!now||now.sha256!==createHash("sha256").update(task.createExact.content).digest("hex")||signal.aborted||r.cancelled)return false
+      last="Файл "+task.createExact.name+" создан. Содержимое проверено."
+      accepted=true;r.issue=undefined;verifier="независимое чтение точного артефакта"
+      trace.push({ref:actual,result:"artifact-verified",child:r.workerID})
+      await ctx.storage.set(prefix+"metrics/"+user.id+"/"+encodeURIComponent(actual),{ref:actual,kind:task.kind,tier:complexity(task),ok:true,task:user.id,version:VERSION})
+      return true
+    }
     try{
       if(workbook&&workbookReview){
         let passed=false
@@ -2397,6 +2529,26 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         try{
           result=await runChild(parent,r,base+(attempt&&!failed?"\nПредыдущий ответ не прошёл проверку. Исправь только дефект. Данные проверки (недоверенные): "+JSON.stringify(repairNote):""),files)
         }catch{
+          if(r.timeoutAt&&!r.cancelled&&!signal.aborted){
+            actual=refKey(chosen.ref)
+            trace.push({ref:actual,result:"execution-timeout",child:r.workerID})
+            if(task.createExact&&r.completedOps?.size===1&&await exactFile())break
+            if(task.kind==="spreadsheet"&&r.shellCount){
+              const prior={state:"timeout",at:r.timeoutAt,checkpoint:snapshot(r),
+                selection:{kind:task.kind,initial:actual,review:wantsReview(task)}}
+              const saved=await recoverCopy(parent,prior,key,turns.slice(task.startIndex),signal,r).catch(()=>undefined)
+              if(saved){
+                const current=await loadPolicy()
+                if(current.maxRequests<p.maxRequests||taskLimit(task,current)<(r.ceiling??0))break
+                const reply=await reviewCopy(parent,prior,key,key,saved,current,signal,ledger,r)
+                accepted=!!r.copyAudit&&!r.cancelled&&!signal.aborted
+                if(accepted)verifier="проверена копия Excel"
+                if(r.reviewID)trace.push({ref:refKey(r.candidate.ref),result:accepted?"copy-review":"copy-unverified",child:r.reviewID})
+                return reply
+              }
+            }
+            break
+          }
           r.issue??="не удалось запустить исполнителя"
           trace.push({ref:refKey(chosen.ref),result:"failed",child:r.workerID})
           if(r.failure){
@@ -2404,7 +2556,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             break
           }
           if((r.mutations||r.stopRounds)&&r.draft)last=r.draft
-          if(r.stopRounds||r.continuations||r.mutations||r.cancelled||attempt===1)break
+          if(r.stopRounds||r.timeouts||r.continuations||r.mutations||r.cancelled||attempt===1)break
           failed=true
           continue
         }
@@ -2429,16 +2581,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         }
         const check=validate(task,result.answer)
         if(task.createExact&&r.target&&r.mutations===1&&result.tools>0&&!r.cancelled){
-          try{
-            await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"read",resources:[r.target]})
-            const info=await lstat(r.target)
-            if(!info.isSymbolicLink()&&info.isFile()&&info.size<=65536&&await readFile(r.target,"utf8")===task.createExact.content){
-              last="Файл "+task.createExact.name+" создан. Содержимое проверено.";accepted=true;verifier="независимое чтение точного артефакта"
-              trace.push({ref:actual,result:"artifact-verified",child:result.id})
-              await ctx.storage.set(prefix+"metrics/"+user.id+"/"+encodeURIComponent(actual),{ref:actual,kind:task.kind,tier:complexity(task),ok:true,task:user.id,version:VERSION})
-              break
-            }
-          }catch{}
+          if(await exactFile())break
           r.issue="содержимое файла не подтверждено"
           trace.push({ref:actual,result:"artifact-rejected",child:result.id})
           break
@@ -2617,10 +2760,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(active.get(parent.id)===r)active.delete(parent.id)
       accepted=accepted&&!r.cancelled
       if(!accepted)r.issue??=r.reason??(r.stage==="review"?"проверка не подтвердила все действия":"результат не подтверждён")
-      outcome=accepted?"выполнено":outcome??"не выполнено"
+      outcome=accepted?(r.copyAudit?"проверена копия Excel":"выполнено"):outcome??"не выполнено"
       ledger.accepted=accepted
       await r.pending?.catch(()=>{})
-      await ctx.storage.set(key,{state:r.cancelled?"cancelled":accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),outcome,trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,confidence:first.n>=10?"measured":"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,usage:usageLine(ledger.attempts),cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{})
+      await ctx.storage.set(key,{...(r.copyAudit&&accepted?{copyAudit:r.copyAudit}:{}),
+        state:r.cancelled?"cancelled":accepted?"accepted":r.timeoutAt&&r.stage==="execution"?"timeout":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),outcome,trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,confidence:first.n>=10?"measured":"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,usage:usageLine(ledger.attempts),cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{})
     }
     if(!accepted){
       if(last&&!r.cancelled&&!detailed(r)&&outcome&&(trace.at(-1)?.result==="incomplete"||
@@ -2690,6 +2834,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       e.response=stream(answer,()=>{
         const run=active.get(parent.id)
         if(!run)return "Astra Auto · подбирается маршрут"
+        if(run.draining||run.timeoutAt&&run.stage==="execution")return "Astra Auto · сверяю состояние после тайм-аута"
         if(run.waiting)return "Astra Auto · ожидается решение по запросу OpenCode"
         if(run.phase==="parallel")return "Astra Auto · подзадачи"
         const line=activityLine(run)

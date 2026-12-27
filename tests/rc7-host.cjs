@@ -58,9 +58,30 @@ async function main(){
         answer='{"verdict":"fail","defects":["Уточни границы проверки"]}'
       else if(mode.startsWith('round-recheck')&&!review&&!input.tools?.length&&messages.includes('Уточни только отчёт'))
         answer='Охват уточнён. Проверена локальная сборка.'
+      else if(mode.startsWith('round-deadline')){
+        const create={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+mode+'.txt\n+first\n*** End Patch'})}
+        if(review){
+          if(mode==='round-deadline-review'&&step===2){step++;return}
+          answer='{"verdict":"pass","defects":[]}'
+        }else if(!step)tool=create
+        else if(mode==='round-deadline-review')answer='Файл сохранён.'
+        else if(step===1){
+          if(mode==='round-deadline-stale')await fs.writeFile(file,'external change')
+          step++;return
+        }else if(step===2)tool=mode==='round-deadline-replay'?create:
+          {name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: '+mode+'.txt\n@@\n-first\n+second\n*** End Patch'})}
+        else answer='Файл обновлён.'
+      }
+      else if(mode==='round-stall'){step++;return}
       else if(mode.startsWith('round-book-timeout')){
         if(review)answer='{"verdict":"pass","defects":[]}'
-        else if(step)return
+        else if(mode==='round-book-timeout-mid'&&step===0)
+          tool={name:'shell',arguments:JSON.stringify({command:'python3 -I -c "print(42)"',workdir:project})}
+        else if(step&&!(step===2&&mode==='round-book-timeout-mid')){
+          if(mode==='round-book-timeout-offline')
+            await fs.writeFile(path.join(config,'astra-auto-policy.json'),JSON.stringify({...policy,disabledModels:['fixture/judge'],maxChildSeconds:2,maxTaskRequests:72}))
+          step++;return
+        }
         else{
           const output=messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)?.[0]
           assert(output)
@@ -465,8 +486,14 @@ async function main(){
       await scenario(fault,fault==='timeout'?{maxChildSeconds:2}:{})
       const start=calls.length
       const failed=await prompt('Создай файл scratch.txt с точным содержимым:\nsaved\n')
-      assert.match(failed.out,fault==='timeout'?/тайм-аут 2 с/:/провайдер HTTP 500/)
-      assert.match(failed.out,/операций: 1/)
+      if(fault==='timeout'){
+        assert.match(failed.out,/Содержимое проверено/,failed.out)
+        assert.match(failed.out,/Astra Auto · выполнено/)
+        assert.doesNotMatch(failed.out,/Astra: проверить|Продолжай/)
+      }else{
+        assert.match(failed.out,/провайдер HTTP 500/)
+        assert.match(failed.out,/операций: 1/)
+      }
       assert.equal(await fs.readFile(path.join(project,'scratch.txt'),'utf8'),'saved\n')
       const at=calls.length;assert.equal(at-start,2)
       await restart()
@@ -754,21 +781,52 @@ async function main(){
         assert.doesNotMatch(audit.out,/Astra Auto · выполнено/)
       }
       console.log('V213_COPY_OK added worksheet checked, no private values, empty and stale copies rejected')
+      await scenario('round-deadline',{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      const taskFor=()=> 'Исправь файл '+mode+'.txt в проекте и проверь результат.'
+      const currentCalls=()=>calls.filter(c=>c.mode===mode)
+      const resumedJob=await prompt(taskFor())
+      assert.match(resumedJob.out,/Astra Auto · выполнено/,resumedJob.out)
+      assert.equal((await api('/api/session/'+resumedJob.id+'/context')).data.filter(m=>m.type==='user').length,1)
+      assert.deepEqual(currentCalls().map(c=>c.model),['gpt-6.2-sol','gpt-6.2-sol','gpt-6.2-sol','gpt-6.2-sol','judge'])
+      assert.match(currentCalls()[2].messages,/first/)
+      assert.match(currentCalls()[2].messages,/тайм-аут/iu)
+      assert.match(currentCalls().at(-1).messages,/observedFiles.*second/)
+      assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'second\n')
+      mode='round-deadline-stale';step=0
+      const changed=await prompt(taskFor())
+      assert.equal(currentCalls().length,2,changed.out)
+      assert.match(changed.out,/файл изменился или недоступен/)
+      assert.doesNotMatch(changed.out,/· выполнено/)
+      assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'external change')
+      mode='round-deadline-replay';step=0
+      const replayed=await prompt(taskFor())
+      assert.doesNotMatch(replayed.out,/· выполнено/)
+      assert.equal(currentCalls().length,3,replayed.out)
+      assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'first\n')
+      mode='round-deadline-review';step=0
+      const judged=await prompt(taskFor())
+      assert.match(judged.out,/Astra Auto · выполнено/,judged.out)
+      assert.deepEqual(currentCalls().map(c=>c.model),['gpt-6.2-sol','gpt-6.2-sol','judge','judge'])
+      assert(currentCalls().slice(2).every(c=>!c.tools&&/observedFiles/.test(c.messages)))
+      mode='round-stall';step=0
+      const stalled=await prompt(taskFor())
+      assert.match(stalled.out,/тайм-аут/u,stalled.out)
+      assert.equal(currentCalls().length,2)
+      console.log('V215_DEADLINE_OK same child after timeout, one parent turn, stale and duplicate writes blocked, review only, stall bounded')
       await scenario('round-book-timeout',{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const goalCopy='Проанализируй Excel, создай новый лист с итогами.\nAttached file: '+String.fromCharCode(96)+path.join(project,'input.xlsx')+String.fromCharCode(96)
-      const paused=await prompt(goalCopy)
-      assert.match(paused.out,/тайм-аут 2 с/,paused.out)
+      const reviewed=await prompt(goalCopy)
       const bookCalls=()=>calls.filter(c=>c.mode==='round-book-timeout')
-      assert.equal(bookCalls().length,2)
+      assert.match(reviewed.out,/копия проверена/,reviewed.out)
+      assert.match(reviewed.out,/после тайм-аута исполнителя/)
+      assert.doesNotMatch(reviewed.out,/Продолжай|Astra: проверить/)
+      assert.equal(bookCalls().length,3)
+      assert.equal((await api('/api/session/'+reviewed.id+'/context')).data.filter(m=>m.type==='user').length,1)
       const copyPath=path.join(project,bookCalls()[0].messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)[0])
       const before=await fs.stat(copyPath)
       await restart()
-      const checkCopy=await prompt('Astra: проверить',[],paused.id)
-      assert.match(checkCopy.out,/Копия Excel найдена/,checkCopy.out)
-      assert.equal(bookCalls().length,2)
-      const reviewed=await prompt('продолжай',[],paused.id)
-      assert.match(reviewed.out,/копия проверена/,reviewed.out)
-      assert.match(reviewed.out,/прежней команды не подтверждено/)
+      const checkCopy=await prompt('Astra: проверить',[],reviewed.id)
+      assert.match(checkCopy.out,/копия проверена/,checkCopy.out)
       assert.equal(bookCalls().length,3)
       assert.equal(bookCalls()[2].model,'judge')
       assert.equal(bookCalls()[2].tools,0)
@@ -776,11 +834,31 @@ async function main(){
       assert.doesNotMatch(bookCalls()[2].messages,/PRIVATE_TAB|PRIVATE_CELL|input.xlsx|Результат-|make_copy/)
       assert.equal((await fs.stat(copyPath)).mtimeMs,before.mtimeMs)
       assert.deepEqual(await fs.readFile(path.join(project,'input.xlsx')),bookBase)
-      assert.match((await prompt('продолжай',[],paused.id)).out,/копия проверена/)
+      assert.match((await prompt('продолжай',[],reviewed.id)).out,/копия проверена/)
       await fs.appendFile(copyPath,'changed')
-      assert.match((await prompt('продолжай',[],paused.id)).out,/изменились после проверки/)
+      assert.match((await prompt('продолжай',[],reviewed.id)).out,/изменились после проверки/)
       assert.equal(bookCalls().length,3)
-      console.log('V214_RECOVERY_OK timeout, restart, one blind read-only reviewer, no write or replay, stale copy blocked')
+      mode='round-book-timeout-mid';step=0
+      const early=await prompt(goalCopy)
+      assert.match(early.out,/копия проверена/,early.out)
+      assert.equal(currentCalls().length,5,early.out)
+      assert.equal(currentCalls().filter(c=>c.model==='judge').length,1)
+      assert.match(currentCalls()[2].messages,/тайм-аут/iu)
+      assert.equal(currentCalls()[4].tools,0)
+      assert.deepEqual(await fs.readFile(path.join(project,'input.xlsx')),bookBase)
+      // If the reviewer disappeared, a later explicit check can still
+      // recover the old file after restart, without repeating the writer.
+      mode='round-book-timeout-offline';step=0
+      const offline=await prompt(goalCopy)
+      assert.match(offline.out,/Нет доступной независимой проверки/,offline.out)
+      assert.equal(currentCalls().length,2)
+      await scenario(mode,{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      assert.match((await prompt('Astra: проверить',[],offline.id)).out,/Копия Excel найдена/)
+      assert.equal(currentCalls().length,2)
+      assert.match((await prompt('продолжай',[],offline.id)).out,/копия проверена/)
+      assert.equal(currentCalls().length,3)
+      assert.equal(currentCalls().at(-1).model,'judge')
+      console.log('V215_RECOVERY_OK automatic review, timeout, restart, one blind read-only reviewer, no write or replay, stale copy blocked')
       const from=calls.length
       await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'
