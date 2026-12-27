@@ -1,5 +1,5 @@
 import {compoundSource,planTeam,teamPreview,findingsValid,joinFindings,teamReviewer} from "./parallel"
-import {spreadsheetCopy,inspectXlsx,readSheets} from "./xlsx"
+import {spreadsheetCopy,inspectXlsx,readSheets,copyCandidates,temporaryWorkbookFailure} from "./xlsx"
 import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
 import {inspect,passRequest} from "./catalog"
@@ -486,8 +486,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     for(const k of Object.keys(e.tools)){
       if(r.sheet||r.repair&&(r.repair.edited||k!==(r.repair.read?"edit":"read"))||!allowedTool(r.task,k)||r.owner&&!/^(read|grep|glob|list)$/.test(k))delete e.tools[k]
     }
+    if(r.stage==="execution"&&e.tools.shell)
+      e.system.push({type:"text",text:"Для фоновой команды дождись автоматического результата OpenCode. Не открывай служебный файл вывода .out, не опрашивай процесс и не перезапускай команду. Если зависимые действия пока недоступны, заверши шаг и дождись уведомления."})
     if(r.task.kind==="spreadsheet"&&r.stage==="execution"&&e.tools.shell){
-      e.system.push({type:"text",text:"Для длинных обработок сохраняй небольшие части скрипта в проекте, до 800 токенов за вызов. Сначала проверь формат входного файла и сжатие. Сверяй число строк и листов. Старайся не выводить данные ячеек в чат."})
+      e.system.push({type:"text",text:"Для длинных обработок сохраняй небольшие части скрипта в проекте, до 800 токенов за вызов. Сначала проверь формат входного файла и сжатие. Для временной книги используй расширение .xlsx, например .partial.xlsx. Сверяй число строк и листов. Старайся не выводить данные ячеек в чат."})
       e.system=[...e.system,{type:"text",text:"Для Excel используй Python из окружения OpenCode "+JSON.stringify(python)+" с -I для openpyxl, если он доступен. Не устанавливай пакеты. Не меняй оригинал книги без явного поручения."}]
     }
     if(r.site&&r.stage==="execution"&&r.round){
@@ -896,7 +898,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(r.cancelled)await ctx.session.interrupt({sessionID:child.id})
         else for(;;){
           await ctx.session.wait({sessionID:child.id})
-          if(r.cancelled||!r.shellCount||!r.round||r.issue)break
+          if(r.cancelled||!r.shellCount||review||r.issue)break
           const messages=await workerLog(parent,child.id)
           if(!workerActivity(messages).pending)break
           // The host can idle before posting the shell's synthetic completion.
@@ -1001,7 +1003,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       // Never resolve a model-supplied path, URL or media handle for review.
       const images=toolParts.flatMap(t=>t.state.status==="completed"?t.state.content.flatMap((f:any)=>
         f.type==="file"&&/^data:image\/(?:png|jpeg|webp);base64,/i.test(f.uri)&&f.uri.length<120000?[{uri:f.uri}]:[]):[]).slice(-1)
-      return {images,answer:textFrom(answer),actual:answer.model,tools:toolParts.length+activity.missed+activity.skipped,id:child.id}
+      return {images,answer:textFrom(answer),actual:answer.model,tools:toolParts.length+activity.missed+activity.skipped+activity.skippedLogs,id:child.id}
     }finally{
       r.round=undefined
       workers.delete(child.id);r.children.delete(child.id);r.ws.delete(child.id)
@@ -1078,9 +1080,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const kept=after.sheets.filter(s=>names.has(s[1]))
     if(kept.length!==before.total||kept.some((s,i)=>s[1]!==before.sheets[i][1]||s[2]!==before.sheets[i][2]))return
     const data=await readSheets(python,join(await realpath(parent.location.directory),output),"",signal,added[0][0])
-    if(!data.populatedRows||!await unchanged(parent,target)||!await unchanged(parent,source))return
+    if(!data.archiveChecked||data.errorCells!==0||!data.populatedRows||!await unchanged(parent,target)||!await unchanged(parent,source))return
     return {target,proof:{file:output,originalUnchanged:true,preservedSheetNamesOrderVisibility:before.total,
-      total:after.total,addedSheet:added[0][1],populatedRows:data.populatedRows}}
+      total:after.total,addedSheet:added[0][1],populatedRows:data.populatedRows,
+      formulaCells:data.formulaCells,errorCells:data.errorCells,archiveChecked:data.archiveChecked}}
   }
   async function readEvidence(parent:any,name:string,limit=16384){
     const root=await realpath(parent.location.directory)
@@ -1554,6 +1557,114 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       return {id:corrected.id,answer:corrected.answer,defects}
     }finally{r.task=task;r.candidate=candidate}
   }
+  // Review a saved artifact, never resume a cancelled worker. A local timeout
+  // is distinct from user cancellation and is not proof of shell completion.
+  async function recoverCopy(parent:any,prior:any,originalKey:string,scope:UserTurn[],signal:AbortSignal){
+    const c=prior.checkpoint,turn=originalKey.split("/").at(-1)
+    const timeout=prior.state==="cancelled"&&/^тайм-аут \d+ с$/u.test(c.cause)
+    const denied=prior.state==="unverified"&&c.cause?.includes("external_directory")&&c.stage==="execution"
+    const transport=prior.state==="unverified"&&c.ready&&c.stage==="review"&&prior.trace?.at(-1)?.result==="review-unavailable"
+    if(!timeout&&!denied&&!transport||!c.worker||!c.workerAlias||!c.shellCount||c.onlyModel||c.risk||c.local||
+       c.phase||c.parallel?.length||c.requirements||!c.needsActions||prior.selection?.kind!=="spreadsheet"||
+       !prior.selection?.review||scope.some(m=>m.files?.length)||!Number.isInteger(c.requests)||c.requests<1)return
+    const task=analyse(scope)
+    if(task.kind!=="spreadsheet"||task.risk||task.noWrite||task.noNetwork||task.strict||task.textOnly||
+       !scope.some(t=>/(?:отдельн|нов)\p{L}* (?:лист|вкладк)|\b(?:new|separate) (?:work)?sheet\b/iu.test(t.text??"")))return
+    const worker=await ctx.session.get({sessionID:c.worker}),meta=worker.metadata as any
+    if(!meta?.astraAuto||meta.astraAutoParent!==parent.id||meta.astraAutoTurn!==turn||
+       meta.astraStage!=="execution"||worker.location.directory!==parent.location.directory||!worker.model||
+       refKey(worker.model)!==prior.selection.initial)return
+    const history=await ctx.session.context({sessionID:c.worker})
+    const replies=history.filter(m=>m.type==="assistant"),end=history.at(-1),start=history[0],last=replies.at(-1)
+    if(start?.type!=="user"||start.files?.length||end?.type!=="idle"||!last||
+       replies.some(m=>m.error&&(!timeout||m!==last)||refKey(m.model)!==prior.selection.initial)||
+       (!transport&&replies.length!==c.requests)||!Number.isSafeInteger(prior.at))return
+    if(timeout){
+      if(c.stage!=="execution"||end.outcome!=="interrupted"||last.error?.type!=="aborted")return
+    }else if(end.outcome!=="succeeded"||last.finish!=="stop"||roundStatus(textFrom(last))!=="final")return
+    const log=workerActivity(history)
+    if(denied&&!log.skippedLogs||log.unfinished||log.unapplied)return
+    const shell=log.parts.filter(t=>t.name==="shell")
+    const writer=shell.at(-1)
+    if(!writer||writer!==log.parts.at(-1)||shell.length!==c.shellCount||writer.providerExecuted)return
+    const pending=timeout&&log.pending===1&&writer.state.metadata?.status==="running"&&writer.state.error?.type==="shell.unconfirmed"
+    if(log.pending&&!pending||!pending&&writer.state.metadata?.exit!==0||toolFailure(pending?log.final.slice(0,-1):log.final))return
+    const failures=shell.slice(0,-1).filter(t=>t.state.metadata?.exit!==0)
+    if(failures.length>1||failures.length&&!temporaryWorkbookFailure(failures[0]))return
+    const command=writer.state.input?.command,from=writer.time?.ran
+    if(typeof command!=="string"||!Number.isSafeInteger(from)||from<start.time.created||from>prior.at)return
+    const book=await workbookReference(parent,scope)
+    if(!book||!book.name.toLowerCase().endsWith(".xlsx"))return
+    const source=await sheetRef(parent,book.name)
+    if(!source||Number(source.revision.split(":")[4])/1e6>start.time.created)return
+    const root=await realpath(parent.location.directory)
+    await ctx.permission.assert({sessionID:parent.id,agent:AUTO_AGENT as any,action:"read",resources:[root]})
+    const names=copyCandidates(await readdir(root),book.name,start.text,command,failures[0])
+    if(names.length!==1)return
+    const output=names[0],target=await sheetRef(parent,output)
+    if(!target)return
+    const info=await lstat(join(root,output))
+    if(!info.isFile()||info.nlink!==1||info.mtimeMs<from-1||info.ctimeMs>prior.at+1||
+       info.birthtimeMs>0&&info.birthtimeMs<from-1||info.mtimeMs>prior.at+1)return
+    const before=await workbookIndex(parent,source,"",signal)
+    if(!before)return
+    const saved=await copyEvidence(parent,{source,output,before},signal)
+    if(!saved||saved.target.revision!==target.revision)return
+    return {source,target,proof:saved.proof,worker,task,timeout}
+  }
+  type SavedCopy=NonNullable<Awaited<ReturnType<typeof recoverCopy>>>
+  function copyReport(target:string,proof:{total:number;populatedRows:number;formulaCells?:number},model:string,timeout:boolean){
+    return "Проверка [копии Excel](./"+encodeURIComponent(target)+") завершена. Листов "+proof.total+
+      ". На новой вкладке заполнено строк с учётом заголовков "+proof.populatedRows+", формул "+proof.formulaCells+
+      ". Архив и структура проверены. Сбор и запись не повторялись. Значения по внешним источникам не перепроверялись."+
+      (timeout?" Завершение прежней команды не подтверждено.":"")+"\n\nAstra Auto · копия проверена · "+model
+  }
+  async function reviewCopy(parent:any,prior:any,originalKey:string,key:string,copy:SavedCopy,p:Policy,signal:AbortSignal,ledger:Ledger){
+    const c=prior.checkpoint
+    const {source,target,proof,timeout,worker}=copy
+    // Neither the old transcript nor filenames, cell values, logs or shell commands
+    // are sent. The reviewer can certify only the local inspection, not research.
+    const counts={originalSheets:proof.preservedSheetNamesOrderVisibility,total:proof.total,
+      populatedRows:proof.populatedRows,formulaCells:proof.formulaCells,errorCells:proof.errorCells,
+      archiveChecked:proof.archiveChecked,priorNamesOrderVisibilityMatch:true,newSheetVisible:true,sourceUnchangedDuringAudit:true}
+    const prompt="Проверь только согласованность локальной проверки копии Excel. Нужен один новый видимый непустой лист, сохранение имён, порядка и видимости прежних листов, неизменность источника при сверке, целый архив и отсутствие ячеек ошибок на новой вкладке. Число формул может быть нулевым. Цены, внешние факты и запуск команд вне проверки. Верни только JSON {\"verdict\":\"pass\",\"defects\":[]} или fail с причинами.\n"+JSON.stringify(counts)
+    const task:Task={...reviewTask(copy.task,0),choice:undefined,tools:false,noWrite:true,textOnly:true,noNetwork:true,bytes:Buffer.byteLength(prompt)}
+    if(c.avoid)task.avoid=JSON.parse(c.avoid)
+    const allowed=select(await candidates(p),task,p).ranked.filter(x=>x.candidate.ref.providerID===worker.model!.providerID&&
+      x.candidate.alias!==c.workerAlias&&x.candidate.ref.id!==worker.model!.id)
+    const reviewer=(allowed.find(x=>reviewFamily(x.candidate.alias)!==reviewFamily(c.workerAlias))??allowed[0])?.candidate
+    if(!reviewer||c.requests>=Math.min(c.budget,p.maxTaskRequests??p.maxRequests)||p.maxRequests<1)
+      return errorText("Нет доступной независимой проверки в пределах лимита. Копия сохранена.")
+    if(signal.aborted||await ctx.storage.get(key)||!await unchanged(parent,source)||!await unchanged(parent,target))
+      return errorText("Книга изменилась или повтор проверки остановлен.")
+    const r:Run={compact:true,candidate:reviewer,task,policy:p,limits:resources(task,{...p,maxRequests:1}),stage:"review",
+      key,workerID:c.worker,workerAlias:c.workerAlias,objective:c.objective,requests:0,cancelled:false,children:new Set(),
+      ws:new Set(),attempts:ledger.attempts,mutations:0}
+    await checkpoint(r)
+    active.set(parent.id,r)
+    const abort=()=>{void cancel(r,"Проверка прервана")}
+    signal.addEventListener("abort",abort,{once:true})
+    if(signal.aborted)abort()
+    try{
+      const review=await runChild(parent,r,prompt,[],true)
+      if(!reviewVerdict(review.answer)||review.tools)r.issue=reviewFailure(review.answer)
+      else if(!await unchanged(parent,source)||!await unchanged(parent,target))r.issue="книга изменилась во время проверки"
+      if(r.issue||r.cancelled)return report(r)
+      const model=review.actual.id
+      // Persist the audit separately. A verified artifact never promotes a
+      // cancelled command to success or certifies unobserved side effects.
+      await ctx.storage.set(originalKey,{...prior,copyAudit:{source,target,counts,model,timeout,review:review.id}})
+      ledger.accepted=true
+      return copyReport(target.name,counts,model,timeout)+(detailed(r)?usageLine(r.attempts):"")
+    }catch{r.issue??="ошибка рецензии копии";return report(r)}
+    finally{
+      signal.removeEventListener("abort",abort)
+      if(active.get(parent.id)===r)active.delete(parent.id)
+      await r.pending?.catch(()=>{})
+      await ctx.storage.set(key,{state:ledger.accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),
+        retryOf:originalKey,requests:r.requests,usage:usageLine(r.attempts)}).catch(()=>{})
+    }
+  }
   async function retryReview(parent:any,prior:any,originalKey:string,key:string,p:Policy,signal:AbortSignal,ledger:Ledger,revise=false){
     const c=prior.checkpoint
     if(c.onlyModel)return errorText("Указана единственная модель. Запуск другой модели для проверки запрещён.")
@@ -1785,7 +1896,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         ?"":desktopInput(raw).text.replace(/\s+/gu," ").trim().slice(0,180)
       const original=summary(scope[0]?.text)
       const current=summary(scope.findLast(t=>t.text&&!resumeRequest(t.text)&&desktopInput(t.text).text.trim())?.text)
-      const status=prior.state==="running"?"прервано, требуется сверка":prior.outcome??prior.state
+      const status=prior.copyAudit?"проверена копия Excel":prior.state==="running"?"прервано, требуется сверка":prior.outcome??prior.state
       ledger.accepted=true
       return ["Astra Auto "+VERSION+" · в журнале · "+status,
         current?"Задача · "+current:"",
@@ -1835,6 +1946,44 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           const proof=await recoverProject(parent,prior,previous.id,resume,p).catch(()=>undefined)
           if(proof?.intermediate)return "Проверка началась до завершения работы. Сверено файлов: "+proof.revisions.size+
             ". Продолжение доступно с сохранённого этапа. Команды не повторялись. После доработки потребуется новая проверка."
+        }
+        // A short status question can follow an interrupted task. Do not let
+        // it start another writer, replace the objective or hide an existing audit.
+        if(!moved&&prior?.checkpoint?.worker&&prior.selection?.kind==="spreadsheet"){
+          const c=prior.checkpoint,turn=pointerValue.split("/").at(-1)
+          const end=turns.findIndex(t=>t.id===turn),start=turns.findIndex(t=>t.id===c.objective)
+          const interrupted=c.shellCount&&(c.cause?.includes("external_directory")&&c.mutations||
+            prior.state==="cancelled"&&c.cause?.startsWith("тайм-аут"))
+          let linked=start>=0&&end>=start&&end<turns.length-1,reviewFailed=false
+          for(let i=end+1;linked&&i<turns.length-1;i++){
+            const t=turns[i],entry=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+t.id) as any
+            if(!t.files?.length&&entry?.copyReceiptOf===pointerValue&&resumeRequest(t.text))continue
+            if(entry?.retryOf===pointerValue&&entry.state!=="accepted")reviewFailed=true
+            linked=!t.files?.length&&!!entry&&entry.state!=="running"&&entry.checkpoint?.mutations===0&&
+              (entry.retryOf===pointerValue||entry.checkpoint.objective===c.objective&&!entry.checkpoint.needsActions&&
+                !!analyse(turns.slice(start,i+1)).statusOnly)
+          }
+          if(!linked&&(prior.copyAudit||interrupted))
+            return errorText("Не удалось связать продолжение с прежней книгой. Сбор и запись не повторялись.")
+          if(linked&&prior.copyAudit){
+            if(continuing)await ctx.storage.set(key,{copyReceiptOf:pointerValue,version:VERSION,at:Date.now()})
+            const {source,target,counts,model,timeout}=prior.copyAudit
+            if(!await unchanged(parent,source)||!await unchanged(parent,target))
+              return errorText("Файлы изменились после проверки. Прежняя рецензия недействительна. Запись не повторялась.")
+            ledger.accepted=true
+            return copyReport(target.name,counts,model,timeout)
+          }
+          if(linked&&reviewFailed&&!reviewOnly)
+            return errorText("Копия сохранена. Рецензия не пройдена. Повторный запуск и запись остановлены.")
+          if(linked){
+            const saved=await recoverCopy(parent,prior,pointerValue,turns.slice(start,end+1),signal).catch(()=>undefined)
+            if(saved){
+              if(inspectOnly)return "Копия Excel найдена и проверена локально. Для рецензии без повторной записи отправь «Продолжай»."
+              return reviewCopy(parent,prior,pointerValue,key,saved,p,signal,ledger)
+            }
+            if(interrupted)
+              return errorText("Не удалось однозначно сверить сохранённую копию Excel. Повторный запуск и запись остановлены.")
+          }
         }
         if(reviewOnly&&prior?.checkpoint){
           if(collect)tracking.set(ledger,"recovery")

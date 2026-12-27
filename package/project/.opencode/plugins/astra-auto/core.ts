@@ -1,7 +1,7 @@
 import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.3"
+export const VERSION = "2.1.0-rc.4"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -874,10 +874,35 @@ export function replacedSourceReads(task:Task,parts:readonly any[]){
   return found
 }
 // Native shell results may arrive in the same child *after* its initial idle.
+// Only a host-generated "running" receipt can identify a private output file.
+// Never open the path, infer the file from a command, or trust assistant text.
+function pendingLog(part:any){
+  const state=part?.state,meta=state?.metadata,id=meta?.shellID
+  if(part?.type!=="tool"||part.name!=="shell"||part.providerExecuted||state?.status!=="completed"||
+     meta?.status!=="running"||meta.exit!==undefined||typeof id!=="string"||!/^sh_[a-z0-9]+$/iu.test(id)||
+     !Number.isSafeInteger(meta.pid)||state.content?.[0]?.type!=="text")return
+  const head="Command moved to the background (shell ID: "+id+").\nPID: "+meta.pid+"\nOutput is streaming to: "
+  const raw=state.content[0].text
+  if(typeof raw!=="string"||!raw.startsWith(head))return
+  const path=raw.slice(head.length).split("\n",1)[0].trimEnd()
+  const file=path.replaceAll("\\","/")
+  if(!/^(?:[a-z]:)?\/(?:[^/\n]+\/)*opencode\/shell\/[a-f0-9]{40}\/sh_[a-z0-9]+\.out$/iu.test(file)||
+    /\/\.\.?\//u.test(file)||!file.endsWith("/"+id+".out"))return
+  return path
+}
 // Never infer completion from an assistant message, command output or another job.
 export function workerActivity(history:readonly any[],options?:{brief:string;optional:ReadonlySet<string>}){
   const events=new Map<string,{index:number;exit?:number}>()
+  const logs=new Map<string,{start:number;id:string}>(),jobs=new Set<string>(),duplicate=new Set<string>()
   for(const [index,m] of history.entries()){
+    if(m.type==="assistant")for(const part of m.content){
+      const id=part?.state?.metadata?.shellID
+      if(part.name!=="shell"||!id)continue
+      if(jobs.has(id))duplicate.add(id)
+      jobs.add(id)
+      const path=pendingLog(part)
+      if(path)logs.set(path,{start:index,id})
+    }
     const data=m.type==="synthetic"?m.metadata:undefined
     if(data?.source!=="shell"||typeof data.shellID!=="string"||!data.shellID)continue
     const id=data.shellID
@@ -887,7 +912,7 @@ export function workerActivity(history:readonly any[],options?:{brief:string;opt
   const last=history.findLastIndex(m=>m.type==="user")
   const parts:any[]=[],latest:any[]=[],unapplied=new Map<any,Set<string>>()
   const pending=new Set<string>()
-  let missed=0,skipped=0,cut=false,truncatedShell=0
+  let missed=0,skipped=0,skippedLogs=0,cut=false,truncatedShell=0
   const unfinished:any[]=[]
   for(const [index,m] of history.entries()){
     if(m.type!=="assistant")continue
@@ -911,6 +936,16 @@ export function workerActivity(history:readonly any[],options?:{brief:string;opt
         if(meta?.status==="running"&&event&&event.index>index&&event.exit!==undefined){
           result={...part,state:{...state,metadata:{...meta,status:"completed",exit:event.exit}}}
         }else result={...part,state:{...state,status:"error",error:{type:"shell.unconfirmed"}}}
+      }
+      // The command result supersedes a premature poll of its own private log.
+      // Keep the denied read in native history. It proves nothing about files.
+      if(name==="read"&&status==="error"&&error?.type==="permission.rejected"&&
+          error.message==="Permission denied: external_directory"&&!part.providerExecuted){
+        const log=logs.get(input?.path),event=log&&events.get(log.id)
+        if(log&&event&&log.start<index&&index<event.index&&event.exit===0&&!duplicate.has(log.id)){
+          skippedLogs++
+          continue
+        }
       }
       if(options&&name==="read"&&status==="error"){
         const path=input?.path??input?.filePath
@@ -958,7 +993,7 @@ export function workerActivity(history:readonly any[],options?:{brief:string;opt
       if(index>last)latest.push(result)
     }
   }
-  return {parts,latest,final:[...parts,...unapplied.keys(),...unfinished],truncatedShell,unfinished:unfinished.length,pending:pending.size,missed,skipped,cut,unapplied:unapplied.size}
+  return {parts,latest,final:[...parts,...unapplied.keys(),...unfinished],truncatedShell,unfinished:unfinished.length,pending:pending.size,missed,skipped,skippedLogs,cut,unapplied:unapplied.size}
 }
 
 type ToolOutcome={name:string;state:{status:string;error?:{type?:string;message?:string}}}

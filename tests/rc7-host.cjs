@@ -58,6 +58,15 @@ async function main(){
         answer='{"verdict":"fail","defects":["Уточни границы проверки"]}'
       else if(mode.startsWith('round-recheck')&&!review&&!input.tools?.length&&messages.includes('Уточни только отчёт'))
         answer='Охват уточнён. Проверена локальная сборка.'
+      else if(mode.startsWith('round-book-timeout')){
+        if(review)answer='{"verdict":"pass","defects":[]}'
+        else if(step)return
+        else{
+          const output=messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)?.[0]
+          assert(output)
+          tool={name:'shell',arguments:JSON.stringify({command:'python3 -I make_copy.py '+output+' '+mode,workdir:project})}
+        }
+      }
       else if(mode.startsWith('round-book')){
         const output=messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)?.[0]
         if(!output)answer='Нет задания для копии.'
@@ -745,6 +754,33 @@ async function main(){
         assert.doesNotMatch(audit.out,/Astra Auto · выполнено/)
       }
       console.log('V213_COPY_OK added worksheet checked, no private values, empty and stale copies rejected')
+      await scenario('round-book-timeout',{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      const goalCopy='Проанализируй Excel, создай новый лист с итогами.\nAttached file: '+String.fromCharCode(96)+path.join(project,'input.xlsx')+String.fromCharCode(96)
+      const paused=await prompt(goalCopy)
+      assert.match(paused.out,/тайм-аут 2 с/,paused.out)
+      const bookCalls=()=>calls.filter(c=>c.mode==='round-book-timeout')
+      assert.equal(bookCalls().length,2)
+      const copyPath=path.join(project,bookCalls()[0].messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)[0])
+      const before=await fs.stat(copyPath)
+      await restart()
+      const checkCopy=await prompt('Astra: проверить',[],paused.id)
+      assert.match(checkCopy.out,/Копия Excel найдена/,checkCopy.out)
+      assert.equal(bookCalls().length,2)
+      const reviewed=await prompt('продолжай',[],paused.id)
+      assert.match(reviewed.out,/копия проверена/,reviewed.out)
+      assert.match(reviewed.out,/прежней команды не подтверждено/)
+      assert.equal(bookCalls().length,3)
+      assert.equal(bookCalls()[2].model,'judge')
+      assert.equal(bookCalls()[2].tools,0)
+      assert.match(bookCalls()[2].messages,/archiveChecked/)
+      assert.doesNotMatch(bookCalls()[2].messages,/PRIVATE_TAB|PRIVATE_CELL|input.xlsx|Результат-|make_copy/)
+      assert.equal((await fs.stat(copyPath)).mtimeMs,before.mtimeMs)
+      assert.deepEqual(await fs.readFile(path.join(project,'input.xlsx')),bookBase)
+      assert.match((await prompt('продолжай',[],paused.id)).out,/копия проверена/)
+      await fs.appendFile(copyPath,'changed')
+      assert.match((await prompt('продолжай',[],paused.id)).out,/изменились после проверки/)
+      assert.equal(bookCalls().length,3)
+      console.log('V214_RECOVERY_OK timeout, restart, one blind read-only reviewer, no write or replay, stale copy blocked')
       const from=calls.length
       await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'

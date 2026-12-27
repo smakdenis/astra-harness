@@ -111,3 +111,46 @@ test('a blocked GET remains failed but a subsequent successful download can let 
   for(const extra of [{kind:'code'},{noNetwork:true},{local:true},{risk:true},{noWrite:true}])
     assert.equal(replacedSourceReads({...task,...extra},[failed,ok]).size,0)
 })
+
+test('only the exact denied spool read is superseded by a matching native shell success',()=>{
+  const {workerActivity,toolFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const id='sh_7b90example',file='/data/opencode/shell/'+'a'.repeat(40)+'/'+id+'.out'
+  const msg=(name,state)=>({type:'assistant',content:[{type:'tool',name,state}]})
+  const shell=msg('shell',{status:'completed',metadata:{status:'running',shellID:id,pid:42},content:[{type:'text',
+    text:'Command moved to the background (shell ID: '+id+').\nPID: 42\nOutput is streaming to: '+file+'\n\nWaiting'}]})
+  const read=(path=file,type='permission.rejected')=>msg('read',{status:'error',input:{path,limit:25},error:{type,message:'Permission denied: external_directory'}})
+  const done={type:'synthetic',metadata:{source:'shell',state:'completed',shellID:id,jobID:id,exit:0}}
+  const denied=read(),history=[shell,denied,done],ok=workerActivity(history)
+  assert.equal(toolFailure(ok.final),undefined)
+  assert.equal(ok.skippedLogs,1)
+  assert.equal(ok.final.length,1)
+  assert.equal(denied.content[0].state.status,'error')
+  assert.equal(ok.final[0].state.metadata.exit,0)
+  for(const rows of [[shell,denied],[shell,denied,{...done,metadata:{...done.metadata,exit:1}}],
+    [shell,denied,{...done,metadata:{...done.metadata,jobID:'sh_2'}}],[shell,denied,done,done],
+    [shell,shell,denied,done],[denied,shell,done],[shell,done,denied],[shell,read(file+'x'),done],
+    [shell,read('/other/'+id+'.out'),done],[shell,read(file,'aborted'),done],
+    [shell,read(file.replace(id,'sh_other')),done],[shell,denied,read('/outside/private.xlsx'),done],
+    [shell,denied,{type:'assistant',metadata:done.metadata,content:[]}]]){
+    assert(toolFailure(workerActivity(rows).final))
+  }
+})
+
+test('saved workbook recovery binds the output to the worker and rejects unsafe candidates',()=>{
+  const {copyCandidates,temporaryWorkbookFailure}=require('../package/project/.opencode/plugins/astra-auto/xlsx.ts')
+  const source='input.xlsx',target='Пример 1.xlsx',output='Результат-abcd1234.xlsx'
+  const planned='Для проверки сохрани новую копию в корне проекта под именем '+output+'.'
+  const cmd="out=Path('"+target+"'); tmp=out.with_suffix('.partial.xlsx')"
+  const failed={name:'shell',state:{status:'completed',metadata:{exit:1},input:{command:cmd.replace('.partial.xlsx','.partial')},
+    content:[{text:'Traceback\nopenpyxl.utils.exceptions.InvalidFileException: openpyxl does not support .partial file format, check file format\n'}]}}
+  assert(temporaryWorkbookFailure(failed))
+  assert.deepEqual(copyCandidates([source,target,output],source,planned,cmd),[output])
+  assert.deepEqual(copyCandidates([target],source,planned,cmd),[])
+  assert.deepEqual(copyCandidates([target],source,'',cmd,failed),[target])
+  assert.deepEqual(copyCandidates([target],source,'',cmd.replace('.partial.xlsx','.partial'),failed),[])
+  assert.deepEqual(copyCandidates([output],source,'',cmd.replace(target,output),failed),[])
+  for(const name of [source,'../out.xlsx','/x.xlsx','~x.xlsx','x.tmp.xlsx','x.partial.xlsx','x.xlsx.exe'])
+    assert.deepEqual(copyCandidates([name],source,'',"'"+name+"'"),[])
+  assert.equal(temporaryWorkbookFailure({...failed,state:{...failed.state,metadata:{exit:1,truncated:true}}}),false)
+  assert.equal(temporaryWorkbookFailure({...failed,state:{...failed.state,content:[{text:'write failed'}]}}),false)
+})

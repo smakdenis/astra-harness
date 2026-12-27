@@ -75,6 +75,14 @@ def sheet_index(filename, device, inode, added=None):
                 require(all(archive.namelist().count(path) == 1 for path in targets.values()))
                 tab = xml_part(archive, targets[ids[int(added)-1]], 16_000_000)
                 require(tab.tag == ns+"worksheet" and len(tab.findall(ns+"sheetData")) == 1)
+                # Validate the archive without loading large original worksheets.
+                # Keep the size and time bounds even on a hostile compressed file.
+                require(sum(item.file_size for item in archive.infolist()) <= 2 * 1024**3)
+                require(len(set(archive.namelist())) == len(archive.infolist()))
+                require(archive.testzip() is None)
+                result["archiveChecked"] = True
+                result["formulaCells"] = sum(1 for _ in tab.iter(ns+"f"))
+                result["errorCells"] = sum(1 for cell in tab.iter(ns+"c") if cell.get("t") == "e")
                 result["populatedRows"] = sum(
                     any(v.tag in (ns+"v", ns+"t", ns+"f") and (v.text or "").strip() for v in row.iter())
                     for row in tab.find(ns+"sheetData").findall(ns+"row"))
