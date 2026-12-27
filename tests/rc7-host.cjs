@@ -460,6 +460,10 @@ async function main(){
     console.log('V21_RETRY_OK one 503 after a native write, same step, billed retry and independent review')
     await scenario('sheet-context',{maxTaskRequests:72})
     const memory=await prompt('Только текст, без инструментов. Назови код проекта ALPHA-921 в одном предложении.')
+    // Only the first answer mentions this subject. A three-reply tail
+    // loses that link on the next compaction and drops ALPHA-921.
+    await prompt('Какой период у реестра итоговых цен?',[],memory.id)
+    for(let i=0;i<3;i++)await prompt('Продолжай',[],memory.id)
     const beforeCompact=calls.length
     await api('/api/session/'+memory.id+'/compact',{})
     await api('/api/experimental/session/'+memory.id+'/wait',{})
@@ -473,7 +477,8 @@ async function main(){
     await api('/api/experimental/session/'+memory.id+'/wait',{})
     const repeatedWindow=(await api('/api/session/'+memory.id+'/context')).data
     const compactRows=JSON.parse(repeatedWindow.findLast(m=>m.type==='compaction'&&m.status==='completed').metadata.astraTaskV1)
-    assert.equal(compactRows.filter(m=>m.type==='user').length,1)
+    assert.equal(compactRows.filter(m=>m.type==='user').length,5)
+    assert(compactRows.find(m=>m.type==='user').text.includes('ALPHA-921'))
     assert(!JSON.stringify(compactRows).includes('Astra: задача'))
     assert.equal(calls.length,beforeCompact)
     await prompt('Продолжай',[],memory.id)

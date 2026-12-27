@@ -444,8 +444,21 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         throw Error("Astra Auto: недоступна исходная сводка текущего чата.")
       relevant.unshift({type:"compaction",id:prior.id,status:"completed",summary:prior.summary,model:{providerID:prior.model.providerID}})
     }
-    const recent=new Set(relevant.filter(m=>m.type==="assistant").slice(-3))
-    const data=JSON.stringify(relevant.map(m=>m.type==="assistant"&&!recent.has(m)?{...m,content:[]}:m))
+    // A follow-up can refer to an amount, project or name introduced in
+    // the immediately preceding reply. Dropping that reply can shift the
+    // task boundary on the next analyse() and silently lose the objective.
+    // Keep exactly the bounded reply used for each turn, plus the latest.
+    const keep=new Set<any>()
+    let reply
+    for(const row of relevant){
+      if(row.type==="assistant"&&textFrom(row))reply=row
+      if(row.type==="user"){
+        if(reply)keep.add(reply)
+        reply=undefined
+      }
+    }
+    if(reply)keep.add(reply)
+    const data=JSON.stringify(relevant.map(m=>m.type==="assistant"&&!keep.has(m)?{...m,content:[]}:m))
     if(Buffer.byteLength(data)>96000)throw Error("Astra Auto: условия задачи слишком велики для локальной сводки.")
     await ctx.storage.set(memoryKey(id,data),true)
     return {summary:"Astra Auto · сохранены условия текущей задачи. Сообщений пользователя "+turns.slice(task.startIndex).length+".",metadata:{astraTaskV1:data}}
