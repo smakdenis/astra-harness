@@ -5,7 +5,7 @@ export const VERSION = "2.0.0-rc.11"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export type Policy = { maxTaskRequests?:number; maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxOutput:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
 export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
 export function policy(value:unknown,directory?:string):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
@@ -32,7 +32,7 @@ export function policy(value:unknown,directory?:string):Policy {
     if(directory&&allowed.includes(directory)&&!plans.includes(id))plans.push(id)
   }
   if([...allowModels,...disabledModels].some(id=>!/^[^\s/#]+\/[^\s#]+$/u.test(id)))throw Error("Expected provider/model without variant")
-  return {...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  return {...(v.maxTaskRequests!==undefined?{maxTaskRequests:integer("maxTaskRequests",24,24,72)}:{}),...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),maxOutput:integer("maxOutput",4096,256,16384),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
@@ -499,6 +499,28 @@ export function resources(t:Task,p:Policy){
   return {requests,worker:requests-reserve,timeoutMs:Math.min((p.maxChildSeconds??600)*1000,extended?(tier===3?600000:300000):120000)}
 }
 
+// Extending the normal transport budget is opt-in. A lower explicit request
+// ceiling always wins, including benchmark limits. No unattended risky work.
+export function taskLimit(t:Task,p:Policy){
+  const base=resources(t,p).requests
+  if(p.maxRequests!==24||!p.maxTaskRequests||!t.tools||t.risk||t.createExact||t.sheetIndex||
+     t.textOnly||t.stopped||t.statusOnly||t.solo||t.strict||t.expected!==undefined)return base
+  return Math.min(p.maxTaskRequests,base*3)
+}
+
+// The marker is only a request for another round. The controller must also
+// verify completed tools, current permissions, file state, progress and budget.
+export function roundStatus(answer:string,closing=false){
+  const text=answer.trim()
+  const marked=/^\[ASTRA_CONTINUE\](?:\s|$)/u.test(text)
+  const detail=text.replace(/^\[ASTRA_CONTINUE\]\s*/u,"")
+  const status=incomplete(detail)
+  if(status==="требуется уточнение"||/permission denied|external_directory|нуж(?:ен|н[оыа]?) (?:разрешение|подтверждение|доступ)|нет доступа|ожидаю (?:ответ|подтверждени)|requires? (?:approval|permission)/iu.test(detail))
+    return marked?"blocked":"final"
+  const unfinished=closing&&/(?:^|[.!?]\s+|\n)(?:осталось (?:сделать|проверить|добавить|реализовать|исправить)|не успел[аи]? |remaining (?:tasks|steps)\b)/iu.test(detail)
+  return marked||unfinished||status==="частично выполнено"?"more":"final"
+}
+
 export function promptFile(f:any):{uri:string;name?:string}{
   if(typeof f?.uri==="string")return {uri:f.uri,name:f.name}
   // Stored inline bytes are a snapshot. A historical file URI can point at a later revision.
@@ -718,7 +740,7 @@ export function preview(catalog:Candidate[],source:Task,p:Policy,obs:Observation
     ...(reviewer?[{stage:"review",route:refKey(reviewer.ref)}]:[])]
   return {version:VERSION,mode:"preview",requests:0,reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:source.creative??null,
     requested:source.choice??null,substitution:!!source.choice&&!!first&&!matchesRequest(source,first.candidate),
-    budget,stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
+    budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
 }
 
 // Admit evidence only for simple add/update patches with a matching native receipt.

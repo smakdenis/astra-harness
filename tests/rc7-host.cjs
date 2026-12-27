@@ -24,7 +24,29 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
+    if(mode.startsWith('round-')){
+      const file=path.join(project,mode+'.txt')
+      const next=messages.includes('Продолжай исходную задачу в этой же сессии')
+      if(mode==='round-stale'&&step===1)await fs.writeFile(file,'external change')
+      if(review)answer='{"verdict":"pass","defects":[]}'
+      else if(mode==='round-loop')answer='[ASTRA_CONTINUE] Ещё один этап.'
+      else if(mode==='round-patch'&&step===0)
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: round-patch.txt\n+step 1\n*** End Patch'})}
+      else if(mode==='round-length'&&step===1)answer='Проверяю'
+      else if(step===0||mode==='round-replay'&&next)
+        tool={name:'write',arguments:JSON.stringify({path:file,content:'step 1\n'})}
+      else if(!input.tools?.length||!['round-long','round-cap'].includes(mode)&&!next)
+        answer='[ASTRA_CONTINUE] Начало готово. Осталось обновить счётчик.'
+      else if(mode==='round-patch'&&!messages.includes('step 26'))
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: round-patch.txt\n@@\n-step 1\n+step 26\n*** End Patch'})}
+      else if(mode==='round-length'&&!messages.includes('step 26'))
+        tool={name:'edit',arguments:JSON.stringify({path:file,oldString:'step 1',newString:'step 26'})}
+      else if(['round-long','round-cap'].includes(mode)&&step<27){
+        const prev=step-(next?1:0)
+        tool={name:'edit',arguments:JSON.stringify({path:file,oldString:'step '+prev,newString:'step '+(prev+1)})}
+      }else answer='Готово. Значение 26.'
+    }
+    else if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
     else if(mode==='clarify')answer='Не могу подтвердить, что доделал. Пришлите файл.'
     else if(mode==='slow'){
       await delay(11000)
@@ -69,7 +91,7 @@ async function main(){
     step++
     const prefix={id:'fixture-'+step,object:'chat.completion.chunk',created:123,model:input.model}
     const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call-'+step,type:'function',function:tool}]}:{role:'assistant',content:answer}
-    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
+    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
     res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
   })
   async function api(route,body){
@@ -323,6 +345,59 @@ async function main(){
     assert(calls.length-start<=2)
     assert.match(budget.out,/Запросы 2\/3/)
     console.log('RC7_HOST_OK hard budget and review reservation')
+    await scenario('round-long',{maxTaskRequests:72})
+    const startLong=calls.length
+    const task='Проведи полный анализ и исправь баг в файле счётчика. Доведи значение до 26, проверь результат.'
+    const long=await prompt(task)
+    const turns=calls.slice(startLong)
+    assert.match(long.out,/Astra Auto · выполнено.*автопродолжений 1/,long.out)
+    assert.equal(turns.length,29)
+    assert.equal(turns[17].tools,0)
+    assert(turns[17].messages.includes('ASTRA_CONTINUE'))
+    assert(turns[18].tools>0&&turns[18].messages.includes(task)&&turns[18].messages.includes('Начало готово.'))
+    assert.equal(turns.at(-1).model,'judge')
+    assert(turns.at(-1).messages.includes('observedFiles')&&turns.at(-1).messages.includes('step 26'))
+    assert.equal(await fs.readFile(path.join(project,'round-long.txt'),'utf8'),'step 26\n')
+    assert.match(long.out,/worker#high ×28.*judge#high ×1.*вход 58, выход 58/)
+    console.log('ROUNDS_OK 29 requests, full tool history, one worker, verified disk, final review')
+    mode='round-length';step=0
+    const split=await prompt(task)
+    assert.match(split.out,/Astra Auto · выполнено.*автопродолжений 1/,split.out)
+    assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'step 26\n')
+    console.log('ROUNDS_OK output truncation keeps the same session')
+    mode='round-loop';step=0
+    const stuck=await prompt(task)
+    assert.match(stuck.out,/нет нового подтверждённого прогресса/)
+    assert.equal(step,1)
+    mode='round-replay';step=0
+    const replay=await prompt(task)
+    assert.match(replay.out,/повтор операции из предыдущего этапа остановлен/)
+    assert.equal(step,3)
+    assert.equal(await fs.readFile(path.join(project,'round-replay.txt'),'utf8'),'step 1\n')
+    assert.doesNotMatch(replay.out,/· выполнено/)
+    mode='round-stale';step=0
+    const stale=await prompt(task)
+    assert.match(stale.out,/файл изменён вне исполнителя/)
+    assert.equal(step,2)
+    assert.equal(await fs.readFile(path.join(project,'round-stale.txt'),'utf8'),'external change')
+    console.log('ROUNDS_OK empty progress, repeated write and external changes halted')
+    await scenario('round-cap',{maxTaskRequests:25})
+    const capped=await prompt(task)
+    assert.match(capped.out,/достигнут общий предел автопродолжения/)
+    assert.match(capped.out,/Запросы 24\/25/)
+    assert.doesNotMatch(capped.out,/· выполнено/)
+    assert.equal(step,24)
+    console.log('ROUNDS_OK total ceiling never spends the review reserve')
+    const previousModels=provider.models
+    provider.models={'gpt-6.2-sol':{name:'gpt-6.2-sol',...def},judge:previousModels.judge}
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await scenario('round-patch',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+    const patched=await prompt(task)
+    assert.match(patched.out,/Astra Auto · выполнено.*автопродолжений 1/,patched.out)
+    assert.equal(await fs.readFile(path.join(project,'round-patch.txt'),'utf8'),'step 26\n')
+    console.log('ROUNDS_OK native patch plus continuation verified')
+    provider.models=previousModels
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await scenario('reviewDown')
     const failedReview=await prompt('Исправь код в файле scratch.txt.')
     assert.match(failedReview.out,/Этап проверки.*HTTP 503/s)
