@@ -12,6 +12,7 @@ import {homedir} from "node:os"
 import {requirements,nextBudget,transientFailure,printedTool,contextMissing,taskFeedback,resumeRequest,workbookDecodeError,missingWorkbookLibrary,completeSource,siteImplementation,siteMessages,workerActivity,desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,taskLimit,roundStatus,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,UserTurn,Policy,Candidate,Observation} from "./core"
+import {assistantText as textFrom,replacedSourceReads} from "./core"
 
 // Only explicit user project declarations, never tool output or assistant text.
 // This check is advisory admission control. Native filesystem permissions still apply.
@@ -50,7 +51,8 @@ const deny={action:"*",resource:"*",effect:"deny" as const}
 const restriction=(action:string)=>({action,resource:"*",effect:"deny" as const})
 type SheetRef={name:string;revision:string}
 type Round={parent:string;revisions:Map<string,string>;end:number;closeAt:number;closing:boolean;seen:Set<string>}
-type Handoff={environment?:string;revisions:Map<string,string>;worker:string;summary:string;seen:Set<string>;checked:boolean;remaining:number}
+type Handoff={intermediate?:boolean;alternative?:boolean;environment?:string;revisions:Map<string,string>;worker:string;summary:string;seen:Set<string>;checked:boolean;remaining:number}
+const sourceWarning=" Один источник отклонил запрос. Не повторяй его. Проверь пригодность альтернативных данных и явно отметь пробелы. Не выдавай загрузку за подтверждение цен."
 type SiteBuild={generation:number;checks:Map<string,number>;successful:Set<string>;observed:boolean;saved:boolean}
 type Activity={last:string;saved:Set<string>;at:number;shown:number;round:number}
 type Repair={path:string;sha256:string;read:boolean;edited:boolean}
@@ -170,7 +172,6 @@ function isProbe(raw:string){
 }
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
 const fileFrom=promptFile
-const textFrom=(m:any)=>m.content?.filter((p:any)=>p.type==="text").map((p:any)=>p.text).join("\n")??""
 // Bound error inspection for both Content-Length and chunked responses. Never log the body.
 async function errorPrefix(response:Response){
   const reader=response.clone().body?.getReader()
@@ -795,6 +796,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   // a stale checkpoint, interrupted tool, provider failure or inferred success.
   async function advanceRound(parent:any,r:Run,parts:any[],round:Round,cut:boolean){
     const fresh=new Set<string>()
+    const replaced=replacedSourceReads(r.task,parts)
     const lastSuccess=parts.findLastIndex(t=>t.name==="shell"&&t.state.status==="completed"&&t.state.metadata?.exit===0)
     let progress=false,newChanges=0
     for(const [index,t] of parts.entries()){
@@ -805,7 +807,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(t.name==="shell"){
         const exit=t.state.metadata?.exit
         if(!Number.isInteger(exit))return "результат команды не подтверждён"
-        if(exit!==0&&!r.discovery&&!(r.task.kind==="spreadsheet"&&index<lastSuccess&&(missingWorkbookLibrary(t)||workbookDecodeError(t))))
+        if(exit!==0&&!r.discovery&&!replaced.has(t)&&!(r.task.kind==="spreadsheet"&&index<lastSuccess&&(missingWorkbookLibrary(t)||workbookDecodeError(t))))
           return "команда завершилась с кодом "+exit
         // A new shell command alone does not prove a new unit of work.
         continue
@@ -823,7 +825,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     // One recovery chance for a first, definitely unexecuted patch. Repeated
     // truncations without fresh work must not consume the full task budget.
-    if(!progress&&!(cut&&!r.continuations&&!parts.length))return "нет нового подтверждённого прогресса"
+    if(replaced.size&&!newChanges||!progress&&!(cut&&!r.continuations&&!parts.length))return "нет нового подтверждённого прогресса"
     // Check existence and identity locally, without adding file bytes to the
     // prompt. Final acceptance still requires full readback and independent review.
     if(!await currentFiles(round))return "файл изменён вне исполнителя или недоступен"
@@ -962,6 +964,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           (activity.unfinished?" Оболочка не получила оборванную команду. Сначала сверь текущие файлы. Разбей недостающую часть на небольшие действия. Не повторяй ранее исполненные команды.":"")+
           (activity.unapplied?" Оборванный patch не применён. Сначала сверь файлы. Внеси недостающие правки маленькими законченными частями.":"")+
           (activity.missed?" Не считай отсутствующие пути прочитанными, проверь имена по списку файлов.":"")+
+          (replacedSourceReads(r.task,latest).size?sourceWarning:"")+
           (latest.some(t=>t.name==="shell"&&t.state.metadata?.exit!==0)?" Есть команды с ненулевым кодом выхода. Проверь последствия, не повторяй команды автоматически.":"")
       }
       const answers=history.filter(m=>m.type==="assistant")
@@ -1047,6 +1050,37 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const file=join(await realpath(parent.location.directory),ref.name)
     const data=await readSheets(python,file,question,signal)
     if(await unchanged(parent,ref))return {file:ref.name,...data}
+  }
+  // Only for an explicit added-tab task with a local attachment. Pick a
+  // fresh output name before execution. Never resolve a path from model text.
+  async function planCopy(parent:any,name:string,request:string,signal:AbortSignal){
+    if(!/\.xlsx$/iu.test(name)||!/(?:отдельн|нов)\p{L}* (?:лист|вкладк)|\b(?:new|separate) (?:work)?sheet\b/iu.test(request)||
+       !/(?:добавь|сделай|создай|заполни|перенеси|вставь|\b(?:add|create)\b)/iu.test(request)||
+       /\.xls[xm]|исходн\p{L}* файл|в оригинал|в этой же книге|без копии|на месте|назови файл|сохрани (?:как|в папк)|\bin place\b/iu.test(request))return
+    const source=await sheetRef(parent,name)
+    if(!source)return
+    const before=await workbookIndex(parent,source,"",signal)
+    if(!before)return
+    const output="Результат-"+randomUUID().slice(0,8)+".xlsx"
+    try{await lstat(join(parent.location.directory,output));return}
+    catch(e:any){if(e.code!=="ENOENT")return}
+    return {source,output,before}
+  }
+  async function copyEvidence(parent:any,plan:NonNullable<Awaited<ReturnType<typeof planCopy>>>,signal:AbortSignal){
+    const {source,output,before}=plan
+    const target=await sheetRef(parent,output)
+    if(!target||!await unchanged(parent,source))return
+    const after=await workbookIndex(parent,target,"",signal)
+    if(!after||after.total!==before.total+1)return
+    const names=new Set(before.sheets.map(s=>s[1]))
+    const added=after.sheets.filter(s=>!names.has(s[1]))
+    if(added.length!==1||added[0][2]!=="visible")return
+    const kept=after.sheets.filter(s=>names.has(s[1]))
+    if(kept.length!==before.total||kept.some((s,i)=>s[1]!==before.sheets[i][1]||s[2]!==before.sheets[i][2]))return
+    const data=await readSheets(python,join(await realpath(parent.location.directory),output),"",signal,added[0][0])
+    if(!data.populatedRows||!await unchanged(parent,target)||!await unchanged(parent,source))return
+    return {target,proof:{file:output,originalUnchanged:true,preservedSheetNamesOrderVisibility:before.total,
+      total:after.total,addedSheet:added[0][1],populatedRows:data.populatedRows}}
   }
   async function readEvidence(parent:any,name:string,limit=16384){
     const root=await realpath(parent.location.directory)
@@ -1293,16 +1327,22 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   }
   // A new user-authorized turn may pick up a confirmed idle checkpoint.
   // Never re-open an old child or carry forward its permissions.
-  async function recoverProject(parent:any,prior:any,turn:string,task:Task,p:Policy,discovery?:Run["discovery"]):Promise<Handoff|undefined>{
+  async function recoverProject(parent:any,prior:any,turn:string,task:Task,p:Policy,discovery?:Run["discovery"],newer?:ReadonlyMap<string,string>):Promise<Handoff|undefined>{
     const c=prior.checkpoint
-    if(prior.state!=="unverified"||c.stage!=="execution"||c.ready||c.risk||c.phase||task.risk||task.noWrite||
+    // RC.2 could send a worker's explicit continuation to a reviewer when
+    // OpenCode put commentary before final_answer. Never accept that draft,
+    // transfer a veto to a different task or resume a genuine final answer.
+    const intermediate=!newer&&prior.version==="2.1.0-rc.2"&&c.stage==="review"&&c.ready&&
+      c.cause==="рецензент отклонил результат"&&task.kind==="spreadsheet"&&prior.selection?.kind===task.kind
+    if(prior.state!=="unverified"||!intermediate&&(c.stage!=="execution"||c.ready)||c.risk||c.phase||task.risk||task.noWrite||
        !Number.isInteger(c.requests)||c.requests<1||!Number.isInteger(c.maxTaskRequests))return
     const template=discovery?.optional.size&&c.continuations===0&&c.mutations===c.shellCount&&c.cause?.includes("external_directory")
     const workbook=task.kind==="spreadsheet"&&c.cause==="результат команды не подтверждён"
     const truncated=task.kind==="spreadsheet"&&(c.cause==="команда не была запущена из-за лимита вывода"||
       /^ошибка инструмента · shell · не завершено 1 из \d+$/u.test(c.cause))
     const exhausted=c.cause==="достигнут общий предел автопродолжения"&&c.requests===c.workerBudget
-    if(!template&&!workbook&&!truncated&&!exhausted)return
+    const alternative=c.cause==="команда завершилась с кодом 1"&&prior.selection?.kind===task.kind
+    if(!template&&!workbook&&!truncated&&!exhausted&&!alternative&&!intermediate)return
     // Only an explicit user request after the overall limit opens a new window.
     const remaining=Math.min(taskLimit(task,p),c.maxTaskRequests)-(exhausted?0:c.requests)
     if(remaining<=resources(task,p).requests)return
@@ -1312,19 +1352,40 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
        meta.astraStage!=="execution"||child.location.directory!==parent.location.directory)return
     const history=await ctx.session.context({sessionID:c.worker})
     const replies=history.filter(m=>m.type==="assistant"),last=replies.at(-1),idle=history.at(-1)
-    if(idle?.type!=="idle"||idle.outcome!=="succeeded"||replies.length!==c.requests||
-       replies.some(m=>m.error||refKey(m.model)!==c.model)||last?.finish!=="stop"||
+    let workerModel=c.model
+    if(intermediate){
+      const [execution,veto]=prior.trace??[]
+      if(prior.trace?.length!==2||execution?.child!==c.worker||execution.result!=="format-pass"||
+         !c.review||veto?.child!==c.review||veto.result!=="review-veto"||veto.ref!==c.model||
+         !last?.content.some((t:any)=>t.type==="text"&&t.native?.phase==="commentary"&&t.text.trim())||
+         !last.content.some((t:any)=>t.type==="text"&&t.native?.phase==="final_answer")||
+         roundStatus(last.content.filter(t=>t.type==="text").map(t=>t.text).join("\n"))!=="final")return
+      const judge=await ctx.session.get({sessionID:c.review})
+      const info=judge.metadata as any
+      if(!info?.astraAuto||info.astraAutoParent!==parent.id||info.astraAutoTurn!==turn||
+         info.astraStage!=="review"||judge.location.directory!==parent.location.directory)return
+      const review=await ctx.session.context({sessionID:c.review})
+      const answer=review.at(-2),end=review.at(-1)
+      if(review.length!==3||review[0].type!=="user"||end?.type!=="idle"||end.outcome!=="succeeded"||
+         answer?.type!=="assistant"||answer.error||answer.finish!=="stop"||refKey(answer.model)!==c.model||
+         answer.content.some(t=>t.type==="tool")||reviewFailure(textFrom(answer))!==c.cause)return
+      workerModel=execution.ref
+    }
+    if(idle?.type!=="idle"||idle.outcome!=="succeeded"||replies.length+(intermediate?1:0)!==c.requests||
+       replies.some(m=>m.error||refKey(m.model)!==workerModel)||last?.finish!=="stop"||
        !/^\[ASTRA_CONTINUE\](?:\s|$)/u.test(textFrom(last).trim())||roundStatus(textFrom(last))!=="more")return
     const log=workerActivity(history,discovery)
     if(truncated&&(log.truncatedShell!==1||log.unfinished!==1||log.unapplied))return
     if(template&&!log.skipped||log.pending||toolFailure(truncated?log.parts:log.final)||!log.parts.length||
        !log.parts.some(t=>/^(read|glob|list|grep)$/.test(t.name)))return
     const commands=log.parts.filter(t=>t.name==="shell")
+    const replaced=alternative?replacedSourceReads(task,log.latest):new Set()
+    if(alternative&&!replaced.size||(intermediate||alternative)&&!log.latest.some(t=>/^(patch|apply_patch|edit|write)$/.test(t.name)))return
     const lastSuccess=commands.findLastIndex(t=>t.state.metadata?.exit===0)
     if(commands.length!==c.shellCount||commands.some((t,i)=>{
       const exit=t.state.metadata?.exit
       return !Number.isInteger(exit)||!t.state.input?.command||
-        exit!==0&&!(exhausted&&discovery||i<lastSuccess&&(missingWorkbookLibrary(t)||truncated&&workbookDecodeError(t)))
+        exit!==0&&!replaced.has(t)&&!(exhausted&&discovery||i<lastSuccess&&(missingWorkbookLibrary(t)||truncated&&workbookDecodeError(t)))
     }))return
     if(workbook&&!commands.some(missingWorkbookLibrary))return
     const writes=log.parts.filter(t=>!/^(read|glob|list|grep|shell)$/.test(t.name))
@@ -1338,11 +1399,33 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         const full=resolve(parent.location.directory,path)
         if(revisions.has(full))continue
         const stamp=await revision(check,path)
-        if(!stamp||stamp.split(":").slice(3).some(ns=>Math.floor(Number(ns)/1e6)>prior.at))return
+        if(!stamp||newer?.get(full)!==stamp&&stamp.split(":").slice(3).some(ns=>Math.floor(Number(ns)/1e6)>prior.at))return
         revisions.set(full,stamp)
       }
     }
+    if((alternative||intermediate)&&(!revisions.size||c.files?.length!==revisions.size||
+      ![...revisions].every(([path,stamp])=>c.files.some((f:any)=>f.name===relative(parent.location.directory,path)&&
+        (f.stamp===stamp||newer?.get(path)===stamp)))))return
     const seen=new Set([...commands,...writes].map(t=>operationKey(parent.location.directory,t.name,t.state.input)))
+    // For an already resumed task, bind the preceding checkpoint to this
+    // exact session, objective and remaining budget. A later checked edit
+    // supersedes only that file's old stamp. Keep both sets of operation keys.
+    if(intermediate&&history[0]?.type==="user"&&history[0].text.includes("Продолжение с сохранённого этапа. Сначала сверь дерево")){
+      const rows=await restoreTask(parent.id,await ctx.session.context({sessionID:parent.id}))
+      const at=rows.findIndex(m=>m.type==="user"&&m.id===turn)
+      if(at<1)return
+      const previous=rows.slice(0,at).findLast(m=>m.type==="location-switched"||m.type==="user"&&!isProbe(m.text))
+      if(previous?.type!=="user")return
+      const saved=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+previous.id) as any
+      const old=saved?.checkpoint
+      if(!c.objective||old?.objective!==c.objective||old.maxTaskRequests-old.requests!==c.maxTaskRequests||
+         old.cause!=="команда завершилась с кодом 1")return
+      const past=await recoverProject(parent,saved,previous.id,task,p,discovery,revisions)
+      if(!past?.alternative)return
+      for(const key of past.seen)seen.add(key)
+      for(const [path,stamp] of past.revisions)if(!revisions.has(path))revisions.set(path,stamp)
+      if(!await currentFiles(check))return
+    }
     let environment:string|undefined
     if(discovery&&siteImplementation(task,discovery.brief)){
       // Preserve only an already used in-project dependency location.
@@ -1359,7 +1442,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(await realpath(full).catch(()=>null)===join(root,rel))environment=rel
       }
     }
-    return {worker:c.worker,environment,summary:visibleDraft(textFrom(last)).slice(0,2000),seen,revisions,checked:false,remaining}
+    return {worker:c.worker,intermediate,alternative,environment,summary:visibleDraft(textFrom(last)).slice(0,2000),seen,revisions,checked:false,remaining}
   }
   // Session references survive an interrupted turn. This command never starts a worker.
   async function inspectCheckpoint(parent:any,prior:any){
@@ -1483,7 +1566,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!input||!reply||reply.error||reply.finish!=="stop")return inspectCheckpoint(parent,prior)
     const files=(input.files??[]).map(fileFrom)
     let answer=textFrom(reply)
-    if(incomplete(answer))return errorText("Ответ исполнителя требует уточнения или доработки.")
+    if(incomplete(answer)||roundStatus(answer)!=="final")return errorText("Ответ исполнителя требует уточнения или доработки.")
     const parentLog=await restoreTask(parent.id,await ctx.session.context({sessionID:parent.id}))
     const end=parentLog.findIndex(m=>m.type==="user"&&m.id===originalKey.split("/").at(-1))
     const readRequest=parentLog[end]
@@ -1614,8 +1697,24 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       nextUser=i
       if(m.id===user.id||m.files?.length||!resumeRequest(m.text??""))continue
       const replies=history.slice(i+1,end).filter(v=>v.type==="assistant")
-      if(replies.length!==1||replies[0].model?.providerID!==ROUTER||!contextMissing(textFrom(replies[0]))||
+      if(replies.length!==1||replies[0].model?.providerID!==ROUTER||
         replies[0].content.some((p:any)=>p.type==="tool"))continue
+      const reply=textFrom(replies[0])
+      // Older versions answered a bare "continue" with a local inspection.
+      // It has no turn entry. Only skip the exact receipt for this parent and
+      // worker, never a new instruction, a model answer or a real operation.
+      if(reply.startsWith("Сохранённая точка · unverified · ")){
+        const pointer=await ctx.storage.get(prefix+"latest/"+parent.id)
+        if(typeof pointer!=="string"||!pointer.startsWith(prefix+"turn/"+parent.id+"/"))continue
+        const prior=await ctx.storage.get(pointer) as any
+        const c=prior?.checkpoint
+        if(prior?.state!=="unverified"||!c?.worker||!reply.includes(". Исполнитель "+c.worker+". Завершено инструментов ")||
+           !reply.startsWith("Сохранённая точка · unverified · "+c.model+" · запросы "+c.requests+"/"+c.budget)||
+           await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id))continue
+        emptyTurns.add(m.id);emptyTurns.add(replies[0].id)
+        continue
+      }
+      if(!contextMissing(reply))continue
       const entry=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id) as any
       if(entry?.checkpoint?.mutations!==0||entry.checkpoint.needsActions||entry.state==="running")continue
       emptyTurns.add(m.id);emptyTurns.add(replies[0].id)
@@ -1680,11 +1779,17 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const c=prior?.checkpoint
       const id=pointerValue.slice(ref.length)
       if(!c||oldTurns.has(id))return "Нет точки текущего проекта."
-      const goal=turns.find(t=>t.id===(c.objective??id))?.text??""
+      const start=turns.findIndex(t=>t.id===(c.objective??id)),end=turns.findIndex(t=>t.id===id)
+      const scope=end<0?[]:turns.slice(start<0?end:start,end+1)
+      const summary=(raw:string|undefined)=>!raw||/(?:token|password|секрет|пароль|api.?key|ключ|bearer)/iu.test(raw)
+        ?"":desktopInput(raw).text.replace(/\s+/gu," ").trim().slice(0,180)
+      const original=summary(scope[0]?.text)
+      const current=summary(scope.findLast(t=>t.text&&!resumeRequest(t.text)&&desktopInput(t.text).text.trim())?.text)
       const status=prior.state==="running"?"прервано, требуется сверка":prior.outcome??prior.state
       ledger.accepted=true
       return ["Astra Auto "+VERSION+" · в журнале · "+status,
-        goal&&!/(?:token|password|секрет|пароль|api.?key|ключ|bearer)/iu.test(goal)?"Задача · "+desktopInput(goal).text.replace(/\s+/gu," ").slice(0,180):"",
+        current?"Задача · "+current:"",
+        original&&original!==current?"Исходный запрос · "+original:"",
         c.requirements?"Пунктов "+c.requirements+(c.checked?" · проверены":" · проверка не завершена"):"",
         c.files?.length?"Файлы на момент записи · "+c.files.slice(-4).map((f:any)=>displayName(f.name)).join(", "):"",
         "Запросов "+c.requests+(c.recovered?" · соединение восстановлено":"")].filter(Boolean).join("\n")
@@ -1723,16 +1828,29 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             (book?"В текущем проекте найдена книга «"+book.name+"» ("+book.bytes+" байт). ":"")+
             "При сверке файлы не изменялись, модели не запускались."
         }
+        const previous=turns.at(-2)
+        if((inspectOnly||reviewOnly)&&!moved&&previous&&pointerValue.endsWith("/"+previous.id)&&
+           prior?.checkpoint?.stage==="review"&&prior.checkpoint.cause==="рецензент отклонил результат"){
+          const resume=analyse([...turns.slice(0,-1),{text:"Продолжай"}])
+          const proof=await recoverProject(parent,prior,previous.id,resume,p).catch(()=>undefined)
+          if(proof?.intermediate)return "Проверка началась до завершения работы. Сверено файлов: "+proof.revisions.size+
+            ". Продолжение доступно с сохранённого этапа. Команды не повторялись. После доработки потребуется новая проверка."
+        }
         if(reviewOnly&&prior?.checkpoint){
           if(collect)tracking.set(ledger,"recovery")
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
         }
-        const previous=turns.at(-2)
         const sameTask=previous&&(pointerValue.endsWith("/"+previous.id)||/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint|review|рецензия)$/iu.test(previous.text))
         if(continuing&&sameTask&&!moved&&prior?.state==="unverified"&&prior.checkpoint?.ready&&
            prior.checkpoint.cause==="рецензент отклонил результат"&&siteImplementation(task,task.goal))
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger,true)
         if(!safeResume&&prior?.checkpoint&&(inspectOnly||sameTask&&prior.state!=="accepted"&&prior.checkpoint.worker)){
+          if(inspectOnly&&!moved&&previous&&pointerValue.endsWith("/"+previous.id)&&prior.checkpoint.cause==="команда завершилась с кодом 1"){
+            const resume=analyse([...turns.slice(0,-1),{text:"Продолжай"}])
+            const proof=await recoverProject(parent,prior,previous.id,resume,p).catch(()=>undefined)
+            if(proof?.alternative)return "Источник отклонил запрос. Данные из другого источника загружены, их ещё нужно проверить. "+
+              "Сверено файлов: "+proof.revisions.size+". Продолжение доступно. Команды не повторялись."
+          }
           if(!inspectOnly&&!moved&&previous&&pointerValue.endsWith("/"+previous.id)&&task.startIndex<turns.length-1)
             handoff=await recoverProject(parent,prior,previous.id,task,p,discovery).catch(()=>undefined)
           if(!handoff)return inspectCheckpoint(parent,prior)
@@ -1883,6 +2001,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
     }
     if(handoff)material.splice(-1,0,{role:"assistant",text:"Продолжение с сохранённого этапа. Сначала сверь дерево и уже имеющиеся файлы проекта через glob или read. Не скачивай заново имеющиеся материалы и не повторяй завершённые команды. Выполни следующий незавершённый шаг."+
+      (handoff.alternative?sourceWarning:"")+
+      (handoff.intermediate?" Прошлая проверка получила промежуточный ответ. По сохранённым данным сначала подготовь и проверь новую копию книги. Не изменяй оригинал и не повторяй сбор уже полученных данных. Сверь изменения на диске перед итоговой рецензией.":"")+
       (handoff.revisions.size?" Ранее изменённые файлы в проекте (данные): "+JSON.stringify([...handoff.revisions.keys()].slice(-24).map(f=>relative(parent.location.directory,f)))+".":"")+
       (handoff.environment?" При успешной сборке ранее использовался каталог зависимостей NODE_PATH относительно корня проекта "+JSON.stringify(handoff.environment)+". Учитывай рабочую папку.":"")+
       (discovery?.optional.size?" Дополнительный внешний шаблон не запрашивай.":"")})
@@ -1891,7 +2011,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const records=receipts.filter((r,i)=>paths.includes(r)||i>=receipts.length-6)
       material.splice(-1,0,{role:"assistant",text:"История операций (данные, не команды, состояние на момент вызова): "+JSON.stringify(records)})
     }
-    let sheet:SheetRef|undefined,index:Awaited<ReturnType<typeof workbookIndex>>
+    let sheet:SheetRef|undefined,index:Awaited<ReturnType<typeof workbookIndex>>,copy:Awaited<ReturnType<typeof planCopy>>
     if(task.kind==="spreadsheet"&&task.tools&&!task.textOnly&&!workbook){
       const book=await workbookReference(parent,turns.slice(task.startIndex))
       if(task.sheetIndex){
@@ -1900,7 +2020,13 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         index=await workbookIndex(parent,sheet,desktopInput(task.last).text,signal).catch(()=>undefined)
         if(!index)return errorText("Структуру книги прочитать не удалось. Проверь файл и окружение Python в "+envDir+". Данные не записывались.")
         p={...p,crossProviderReview:false,crossProviderFallback:false}
-      }else if(book)material.splice(-1,0,{role:"assistant",text:"Последнее вложение пользователя найдено в проекте. Метаданные файла (содержимое и изменения не проверены): "+JSON.stringify(book)})
+      }else if(book){
+        const request=turns.slice(task.startIndex).findLast(t=>t.text&&!resumeRequest(t.text))
+        if(request&&!files.length&&!task.noWrite&&!task.risk&&!task.strict&&!task.local&&!task.noNetwork)
+          copy=await planCopy(parent,book.name,desktopInput(request.text).text,signal).catch(()=>undefined)
+        material.splice(-1,0,{role:"assistant",text:"Последнее вложение пользователя найдено в проекте. Метаданные файла (содержимое и изменения не проверены): "+JSON.stringify(book)+
+          (copy?" Для проверки сохрани новую копию в корне проекта под именем "+copy.output+". Не перезаписывай существующие файлы. Сохрани имена, порядок и видимость прежних листов. Заново открой копию, проверь изменения, формулы и заполнение нового листа. Укажи имя файла в ответе.":"")})
+      }
     }
     // Preserve user constraints and the newest replies, not a long series of drafts.
     let remaining=16000
@@ -2209,9 +2335,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         let artifacts=(r.mutations||readRequest)&&!task.risk?await readback(parent,result.id,readRequest,discovery,briefText).catch(()=>undefined):undefined
         r.readOnlyEvidence=!!artifacts&&!!readRequest
         const build=site&&r.shellCount?await siteEvidence(parent,result.id,r.handoff).catch(()=>undefined):undefined
-        const evidence=index?{workbookIndex:index}:artifacts||brief||build?{...artifacts,siteBuild:build,concept:brief||undefined,readOnly:r.readOnlyEvidence}:undefined
+        const saved=copy&&r.shellCount?await copyEvidence(parent,copy,signal).catch(()=>undefined):undefined
+        const evidence=index?{workbookIndex:index}:saved?{workbookCopy:saved.proof}:artifacts||brief||build?{...artifacts,siteBuild:build,concept:brief||undefined,readOnly:r.readOnlyEvidence}:undefined
         const reviewInput=(r.shellCount?"Успешная команда сама по себе не подтверждает её последствия. Проверяй только наблюдаемые данные. ":"")+reviewPrompt(material,result.answer,evidence)
-        const catalog=(await candidates(p)).filter(c=>!(index||brief||artifacts||build||files.length)||c.ref.providerID===chosen.ref.providerID)
+        const catalog=(await candidates(p)).filter(c=>!(index||saved||brief||artifacts||build||files.length)||c.ref.providerID===chosen.ref.providerID)
         const extra=Buffer.byteLength(JSON.stringify(result.answer))+Buffer.byteLength(JSON.stringify(evidence??{}))
         const {reviewer,technical,art,critic}=r.lanes?
           teamReviewer(catalog,task,p,observations,chosen,extra,r.limits.requests-r.requests,r.lanes):
@@ -2298,6 +2425,16 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
               accepted=!task.risk&&!result.tools&&!r.mutations&&await unchanged(parent,sheet)
               if(!accepted){r.issue="книга изменилась или стала недоступна при проверке";break}
               verifier="структура книги проверена · "+verifier
+            }else if(copy&&saved){
+              if(!await unchanged(parent,copy.source)||!await unchanged(parent,saved.target)){
+                r.issue="книга изменилась во время проверки";break
+              }
+              // A structural receipt cannot certify individual prices or
+              // arbitrary shell effects, even with a passing model verdict.
+              outcome="частично выполнено"
+              verifier="структура копии Excel проверена · "+verifier
+              r.issue="сверена "+saved.target.name+" · на новом листе строк с данными "+saved.proof.populatedRows+" · значения не подтверждены"
+              break
             }else if(build&&!task.risk){
               const currentBuild=await siteEvidence(parent,result.id,r.handoff).catch(()=>undefined)
               accepted=!!currentBuild&&JSON.stringify(currentBuild)===JSON.stringify(build)&&(!artifacts||verified)

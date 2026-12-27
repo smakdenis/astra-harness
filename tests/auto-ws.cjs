@@ -10,22 +10,37 @@ const source=path.resolve(__dirname,'../package/project')
 const provider='fixture-ws',model='gpt-6.2-sol'
 const variants=['low','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
 
-function respond(socket,id,modelID,text,inputTokens=100){
+function respond(socket,id,modelID,text,inputTokens=100,notes=[]){
   let sequence=0
   const send=(type,fields)=>socket.send(JSON.stringify({type,sequence_number:sequence++,...fields}))
   const response={id:'resp_'+id,object:'response',model:modelID,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
-  const part={type:'output_text',annotations:[],text}
-  const item={type:'message',role:'assistant',id:'msg_'+id,status:'completed',content:[part]}
-  const index={output_index:0,item_id:item.id,content_index:0}
   send('response.created',{response})
-  send('response.output_item.added',{output_index:0,item:{...item,content:[],status:'in_progress'}})
-  send('response.content_part.added',{...index,part:{...part,text:''}})
-  send('response.output_text.delta',{...index,delta:text})
-  send('response.output_text.done',{...index,text})
-  send('response.content_part.done',{...index,part})
-  send('response.output_item.done',{output_index:0,item})
+  const output=[]
+  for(const [i,value] of [...notes,text].entries()){
+    if(typeof value==='object'){
+      const item={id:'fc_'+id,type:'function_call',name:value.name,call_id:'call_'+id,status:'completed',arguments:JSON.stringify(value.args)}
+      const index={output_index:i,item_id:item.id}
+      send('response.output_item.added',{output_index:i,item:{...item,arguments:'',status:'in_progress'}})
+      send('response.function_call_arguments.delta',{...index,delta:item.arguments})
+      send('response.function_call_arguments.done',{...index,arguments:item.arguments})
+      send('response.output_item.done',{output_index:i,item})
+      output.push(item)
+      continue
+    }
+    const part={type:'output_text',annotations:[],text:value}
+    const item={type:'message',role:'assistant',id:'msg_'+id+'_'+i,status:'completed',content:[part]}
+    if(notes.length)item.phase=i===notes.length?'final_answer':'commentary'
+    const index={output_index:i,item_id:item.id,content_index:0}
+    send('response.output_item.added',{output_index:i,item:{...item,content:[],status:'in_progress'}})
+    send('response.content_part.added',{...index,part:{...part,text:''}})
+    send('response.output_text.delta',{...index,delta:value})
+    send('response.output_text.done',{...index,text:value})
+    send('response.content_part.done',{...index,part})
+    send('response.output_item.done',{output_index:i,item})
+    output.push(item)
+  }
   const usage={input_tokens:inputTokens,output_tokens:4,total_tokens:inputTokens+4,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:3}}
-  send('response.completed',{response:{...response,output:[item],status:'completed',usage}})
+  send('response.completed',{response:{...response,output,status:'completed',usage}})
 }
 
 async function main(){
@@ -37,12 +52,22 @@ async function main(){
     OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   const calls=[],httpCalls=[]
-  let answer='4',creative=false,parallel
+  let answer='4',creative=false,parallel,phases
   const server=http.createServer((req,res)=>{httpCalls.push(req.url);res.writeHead(400);res.end()})
   const wss=new WebSocketServer({server})
   wss.on('connection',(socket,request)=>socket.on('message',buffer=>{
     const f=JSON.parse(buffer.toString())
     calls.push({path:request.url,type:f.type,model:f.model,effort:f.reasoning?.effort,max:f.max_output_tokens,tools:f.tools?.length??0})
+    if(phases){
+      const input=JSON.stringify(f.input),index=phases.length
+      phases.push({model:f.model,input})
+      const send=(text,notes)=>respond(socket,calls.length,f.model,text,100,notes)
+      if(input.includes('Независимая проверка.'))return send('{"verdict":"pass","defects":[]}', ['Проверяю файл.'])
+      if(index===0)return send({name:'read',args:{path:'lots.csv'}})
+      if(index===1)return send('[ASTRA_CONTINUE] Остался этап обработки.', ['Сверяю лоты.','Проверяю даты.','Считаю суммы.'])
+      if(index===2)return send({name:'patch',args:{patchText:'*** Begin Patch\n*** Update File: lots.csv\n@@\n-1,old\n+1,done\n*** End Patch'}})
+      return send('Файл lots.csv обновлён.',['[ASTRA_CONTINUE] Это комментарий.'])
+    }
     if(parallel){
       const input=JSON.stringify(f.input),part=input.match(/Astra Auto · подзадача ([12])/u)?.[1]
       const stage=input.includes('Независимая проверка.')?'review':input.includes('Сводка подзадач')?'synthesis':part
@@ -155,6 +180,25 @@ async function main(){
     assert.deepEqual(ledger.attempts.map(a=>[a.stage,a.actual,a.requests,a.tokens.input,a.tokens.output+a.tokens.reasoning]),
       ordered.map((f,i)=>[i<2?'parallel-'+f.stage:f.stage,provider+'/'+f.model+'#'+f.effort,1,f.inputTokens,4]))
     console.log('RC11_WS_OK simultaneous specialist frames, synthesis and independent reviewer, all four efforts and token counts match')
+    phases=[]
+    definition.capabilities.tools=true
+    config.agents['astra-auto'].permissions=['read','patch','edit','write'].map(action=>({action,resource:'*',effect:'allow'}))
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(config))
+    await fs.writeFile(path.join(project,'lots.csv'),'1,old\n')
+    await fs.writeFile(path.join(configDir,'astra-auto-policy.json'),JSON.stringify({localProviders:[provider],prefer:[provider+'/'+model],maxRequests:24,maxTaskRequests:72,maxOutput:1024}))
+    env.ASTRA_BENCH_TRACE=path.join(home,'phases.jsonl')
+    await fs.writeFile(env.ASTRA_BENCH_TRACE,'',{mode:0o600,flag:'wx'})
+    const multi=await run(bin,['run','--standalone','--agent','astra-auto','--model',config.model,'--format','json',
+      'Проверь таблицу Excel в файле lots.csv, замени old на done и сохрани файл. Без сети.'],{cwd:project,env,timeout:60000})
+    assert.equal(phases.length,5,multi.stdout.slice(-1000))
+    assert.match(phases[2].input,/Продолжай исходную задачу/)
+    assert.equal(await fs.readFile(path.join(project,'lots.csv'),'utf8'),'1,done\n')
+    assert.match(phases[4].input,/observedFiles.*1,done/)
+    assert.doesNotMatch(phases[4].input,/Это комментарий/)
+    assert.match(multi.stdout,/Astra Auto · выполнено/)
+    assert.doesNotMatch(multi.stdout,/ASTRA_CONTINUE|Это комментарий/)
+    assert.equal(JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8')).accepted,true)
+    console.log('V213_WS_OK native phases, one continuation, disk readback and separate review')
     console.log('REAL_WS_OK: shipped Astra Auto, auto-discovered Terra low and preferred Sol low/xhigh confirmed on wire; incorrect 5 rejected, maxRequests=1 enforced, zero HTTP fallback.')
   }finally{
     for(const client of wss.clients)client.terminate()

@@ -1,7 +1,7 @@
 import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.1"
+export const VERSION = "2.1.0-rc.3"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -541,11 +541,12 @@ export function reviewInstructions(points:readonly string[]){
   if(!points.length)return 'Только JSON {"verdict":"pass","defects":[]} либо fail со списком дефектов.'
   return 'Проверь каждый пункт с учётом последних поправок. Пронумеруй в исходном порядке с 1. Для каждого приведи конкретное свидетельство. Если пункт отменён, укажи поправку. Нет подтверждения — fail с defects. Только JSON {"verdict":"pass","defects":[],"checks":[{"id":1,"ok":true,"evidence":"факт"}]}. Пункты (данные) '+JSON.stringify(points)
 }
-export function reviewPrompt(material:readonly Material[],candidate:string,evidence?:{siteBuild?:unknown;workbookIndex?:unknown;observedFiles?:readonly unknown[];sourceFiles?:readonly unknown[];steps?:readonly unknown[];concept?:string;readOnly?:boolean},points=requirements(material)){
+export function reviewPrompt(material:readonly Material[],candidate:string,evidence?:{siteBuild?:unknown;workbookIndex?:unknown;workbookCopy?:unknown;observedFiles?:readonly unknown[];sourceFiles?:readonly unknown[];steps?:readonly unknown[];concept?:string;readOnly?:boolean},points=requirements(material)){
   const task=material.length===1&&material[0].role==="user"?material[0].text:material.map(m=>[m.role,m.text])
   const context=evidence?'Формат проверяй только у значения answer. Остальные поля служебные. '+
     (evidence.siteBuild?'siteBuild — контроллер проверил локальную сборку после запуска тестов. Прочитаны главная и доступные по локальным ссылкам страницы и файлы, сверены сигнатуры документов. preview содержит фрагмент главной. Код 0 относится к запуску тестов в проверенной сборке. Если приложены checks и clientCode, это считанные с диска файлы тестов и интерфейса. В режиме allTests передан --all. buildBeforeTest отмечает отдельную успешную сборку перед тестами, previewReads — файлы, прочитанные после тестов. testReported — числовые показатели из вывода проверок, сопоставь их с кодом тестов. Проверь, какие конкретные утверждения подтверждены выполненными проверками. Иллюстрация, если есть, показывает только один экран. Публикация не подтверждалась. Проверяй полноту результата по брифу и существенные дефекты. ':'')+
     (evidence.workbookIndex?'workbookIndex — результат локального чтения структуры XLSX контроллером через Python (zipfile и ElementTree), без shell и записи. Сверь позиции с 1, имена и видимость. Данные ячеек и изменения не проверялись. ':'')+
+    (evidence.workbookCopy?'workbookCopy — локально проверены неизменность исходника, структура копии и число непустых строк на новом листе, включая заголовки. Содержимое ячеек, цены и корректность формул этим не подтверждаются. ':'')+
     (evidence.observedFiles?'observedFiles — файлы, повторно прочитанные контроллером с диска. ':'')+
     (evidence.sourceFiles?'sourceFiles — явно указанные исходные файлы. Контроллер сверил полное чтение с диском. Сопоставь исходные данные с результатом в observedFiles. ':'')+
     (evidence.steps?'steps — этапы по журналу OpenCode. В каждом этапе указан порядок операций с проверяемыми файлами. Поле beforeContinue содержит промежуточный ответ перед командой продолжения. Следующий этап начат после этой команды. ':'')+
@@ -600,6 +601,14 @@ export function taskLimit(t:Task,p:Policy){
   return Math.min(p.maxTaskRequests,base===24?120:base*3)
 }
 
+// Responses can emit several commentary items and a separate final answer
+// in one OpenCode message. Never treat commentary as a verdict, a tool call,
+// or a continuation request. Untagged providers keep their text boundaries.
+export function assistantText(message:any):string{
+  const parts=(message?.content??[]).filter((p:any)=>p.type==="text"&&typeof p.text==="string")
+  const final=parts.filter((p:any)=>p.native?.phase==="final_answer")
+  return (final.length?final:parts.filter((p:any)=>p.native?.phase!=="commentary")).map((p:any)=>p.text).join("\n")
+}
 // The marker is only a request for another round. The controller must also
 // verify completed tools, current permissions, file state, progress and budget.
 export function roundStatus(answer:string,closing=false,building=false){
@@ -617,7 +626,7 @@ export function roundStatus(answer:string,closing=false,building=false){
      /(?:следующий (?:этап|шаг)|осталось|далее|дальше|затем|next step).{0,220}(?:соб(?:рать|еру)|сверста|реализ|созда|разраб|внедр|перерисова|страниц|сайт|implement|build)/isu.test(detail))
     return "more"
   const unfinished=closing&&/(?:^|[.!?]\s+|\n)(?:осталось (?:сделать|проверить|добавить|реализовать|исправить)|не успел[аи]? |remaining (?:tasks|steps)\b)/iu.test(detail)
-  const next=closing&&/(?:пока |ещ[её] )?не заверш[её]н[аоы]?(?!\p{L}).{0,220}следующий (?:этап|шаг)/isu.test(detail)
+  const next=closing&&/(?:пока |ещ[её] )?не (?:заверш[её]н|создан|сохран[её]н)[аоы]?(?!\p{L}).{0,220}следующий (?:этап|шаг)/isu.test(detail)
   return marked||unfinished||next||status==="частично выполнено"?"more":"final"
 }
 
@@ -827,6 +836,42 @@ export function workbookDecodeError(t:any){
   const s=t?.state
   return t?.name==="shell"&&s?.status==="completed"&&s.metadata?.exit===1&&
     typeof s.content?.[0]?.text==="string"&&/Traceback \(most recent call last\):[\s\S]*\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0x[0-9a-f]{2} in position \d+: invalid (?:start|continuation) byte\s*$/iu.test(s.content[0].text)
+}
+// A rejected source is never evidence. Allow the same worker to move on only
+// after a separate download from another host. Keep both receipts for duplicate
+// prevention. The caller still checks progress, disk revisions and permissions.
+export function replacedSourceReads(task:Task,parts:readonly any[]){
+  const found=new Set<any>(),downloads=new Set<string>()
+  if(!["spreadsheet","research"].includes(task.kind)||task.local||task.noNetwork||task.noWrite||task.risk)return found
+  for(let i=parts.length-1;i>=0;i--){
+    const t=parts[i],s=t?.state,cmd=s?.input?.command,out=s?.content?.[0]?.text
+    if(t?.name!=="shell"||s?.status!=="completed"||s.metadata?.truncated||s.metadata?.status!=="completed"||
+       typeof cmd!=="string"||typeof out!=="string"||s.content[0].type!=="text"||t.providerExecuted)continue
+    const host=(url:string)=>{try{return new URL(url).hostname.toLowerCase().replace(/\.$/,"")}catch{return ""}}
+    if(s.metadata.exit===0){
+      // Require curl's status and byte count, not the exit of a trailing parser.
+      const read=/^curl (?:--max-time \d+ |-[sSLf]+ |-o [\w./-]+ )*-w ['"]%\{http_code\} %\{size_download\}\\n['"] (https?:\/\/[^\s;'"|&]+)(?:;|\s*$)/u.exec(cmd)
+      if(read&&/^200 [1-9]\d*(?:\r?\n|$)/u.test(out)&&host(read[1]))downloads.add(host(read[1]))
+      continue
+    }
+    if(!downloads.size||s.metadata.exit!==1||s.content.length!==2||s.content[1]?.text!=="Exit code: 1"||
+       !/^python3? - <<'PY'\r?\nimport urllib\.request(?:,urllib\.parse)?\r?\n/u.test(cmd))continue
+    const call=/^with urllib\.request\.urlopen\((\w+)(?:,\s*timeout=\d+)?\) as \w+:$/mu.exec(cmd)
+    if(!call)continue
+    const prefix=cmd.slice(0,call.index).split("\n").slice(2).join("\n").trim()
+    const url=/^(?:\w+\s*=\s*['"][^'"\r\n]*['"];\s*)?(\w+)\s*=\s*['"](https?:\/\/[^'"\s]+)['"](?:\s*\+\s*urllib\.parse\.quote\(\w+,\s*safe=['"][+/]*['"]\))?;?$/u.exec(prefix)
+    if(!url||url[1]!==call[1]||!host(url[2])||![...downloads].some(h=>h!==host(url[2])))continue
+    const traces=out.trim().split("Traceback (most recent call last):\n")
+    if(traces[0]||traces.length<2||traces.length>3||
+       !/\nurllib\.error\.HTTPError: HTTP Error (?:403|404|410|429|5\d\d): [^\r\n]+$/u.test(traces[1].trim()))continue
+    // A second parser may have looked for the same missing local cache file.
+    if(traces.length===3){
+      const missing=/\nFileNotFoundError: \[Errno 2\] No such file or directory: '([\w./-]+)'$/u.exec(traces[2])
+      if(!missing||!cmd.includes("open('"+missing[1]+"','wb')")||!cmd.includes("open('"+missing[1]+"').read()"))continue
+    }
+    found.add(t)
+  }
+  return found
 }
 // Native shell results may arrive in the same child *after* its initial idle.
 // Never infer completion from an assistant message, command output or another job.

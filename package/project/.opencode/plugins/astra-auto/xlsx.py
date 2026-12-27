@@ -22,9 +22,22 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def sheet_index(filename, device, inode):
-    # This path never imports third-party packages, extracts files, reads cells
-    # or executes input. Bind the read to the file authorized by the controller.
+def xml_part(archive, name, limit):
+    entries = [item for item in archive.infolist() if item.filename == name]
+    require(len(entries) == 1)
+    item = entries[0]
+    require(item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+    require(not item.flag_bits & 1 and item.file_size <= limit and item.compress_size <= limit+100000)
+    xml = archive.read(item).decode("utf-8-sig")
+    require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml and "\x00" not in xml)
+    return ET.fromstring(xml)
+
+
+def sheet_index(filename, device, inode, added=None):
+    # Normal lookups read only the index. During result verification count
+    # populated rows on the one new tab, never returning cell contents.
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    result = {}
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(filename, flags | getattr(os, "O_BINARY", 0)), "rb") as source:
         info = os.fstat(source.fileno())
@@ -39,15 +52,32 @@ def sheet_index(filename, device, inode):
         require(int.from_bytes(tail[end+10:end+12], "little") <= 8192)
         require(int.from_bytes(tail[end+12:end+16], "little") <= 2_000_000)
         with zipfile.ZipFile(source) as archive:
-            entries = [item for item in archive.infolist() if item.filename == "xl/workbook.xml"]
-            require(len(entries) == 1 and len(archive.infolist()) <= 8192)
-            item = entries[0]
-            require(item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
-            require(not item.flag_bits & 1 and item.file_size <= 1_000_000 and item.compress_size <= 1_100_000)
-            xml = archive.read(item).decode("utf-8-sig")
-    require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml and "\x00" not in xml)
-    root = ET.fromstring(xml)
-    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            require(len(archive.infolist()) <= 8192)
+            root = xml_part(archive, "xl/workbook.xml", 1_000_000)
+            if added is not None:
+                require(info.st_nlink == 1)
+                rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                tabs = list(root.find(ns+"sheets"))
+                require(1 <= int(added) <= len(tabs))
+                ids = [node.get("{"+rel+"}id") for node in tabs]
+                require(all(ids) and len(ids) == len(set(ids)))
+                links = xml_part(archive, "xl/_rels/workbook.xml.rels", 1_000_000)
+                targets = {}
+                for node in links:
+                    if node.get("Id") not in ids:
+                        continue
+                    require(node.get("Id") not in targets and node.get("TargetMode", "Internal") == "Internal")
+                    require(node.get("Type") == rel+"/worksheet")
+                    path = node.get("Target", "")
+                    require(re.fullmatch(r"(?:/xl/)?worksheets/sheet\d+\.xml", path))
+                    targets[node.get("Id")] = "xl/"+path.removeprefix("/xl/")
+                require(len(set(targets.values())) == len(ids))
+                require(all(archive.namelist().count(path) == 1 for path in targets.values()))
+                tab = xml_part(archive, targets[ids[int(added)-1]], 16_000_000)
+                require(tab.tag == ns+"worksheet" and len(tab.findall(ns+"sheetData")) == 1)
+                result["populatedRows"] = sum(
+                    any(v.tag in (ns+"v", ns+"t", ns+"f") and (v.text or "").strip() for v in row.iter())
+                    for row in tab.find(ns+"sheetData").findall(ns+"row"))
     require(root.tag == ns+"workbook" and len(root.findall(ns+"sheets")) == 1)
     sheets = []
     for node in root.find(ns+"sheets"):
@@ -55,7 +85,7 @@ def sheet_index(filename, device, inode):
         require(node.tag == ns+"sheet" and 0 < len(name) <= 31 and state in ("visible", "hidden", "veryHidden"))
         sheets.append([len(sheets)+1, name, state])
     require(0 < len(sheets) <= 256 and len({s[1].casefold() for s in sheets}) == len(sheets))
-    print(json.dumps({"total":len(sheets), "hidden":sum(s[2] != "visible" for s in sheets), "sheets":sheets}))
+    print(json.dumps({"total":len(sheets), "hidden":sum(s[2] != "visible" for s in sheets), "sheets":sheets, **result}))
 
 
 def read_book(data):

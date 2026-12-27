@@ -17,7 +17,13 @@ async function main(){
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   let mode='',step=0,host,base,counter=0
   const calls=[]
+  const reads=[]
   const endpoint=http.createServer(async(req,res)=>{
+    if(req.method==='GET'){
+      reads.push(req.url)
+      res.writeHead(req.url==='/denied'?403:200)
+      return res.end('source')
+    }
     let body='';for await(const chunk of req)body+=chunk
     const input=JSON.parse(body),messages=JSON.stringify(input.messages)
     calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
@@ -52,8 +58,26 @@ async function main(){
         answer='{"verdict":"fail","defects":["Уточни границы проверки"]}'
       else if(mode.startsWith('round-recheck')&&!review&&!input.tools?.length&&messages.includes('Уточни только отчёт'))
         answer='Охват уточнён. Проверена локальная сборка.'
+      else if(mode.startsWith('round-book')){
+        const output=messages.match(/Результат-[a-f0-9]{8}\.xlsx/u)?.[0]
+        if(!output)answer='Нет задания для копии.'
+        else if(review){
+          if(mode==='round-book-stale')await fs.appendFile(path.join(project,output),'changed')
+          answer='{"verdict":"pass","defects":[]}'
+        }else if(!step)tool={name:'shell',arguments:JSON.stringify({command:'python3 -I make_copy.py '+output+' '+mode,workdir:project})}
+        else answer='Сохранил копию '+output+'.'
+      }
       else if(review&&mode==='round-static-veto')answer='{"verdict":"fail","defects":["check again"]}'
       else if(review||messages.includes('Независимая проверка.'))answer='{"verdict":"pass","defects":[]}'
+      else if(mode==='round-source'){
+        const port=endpoint.address().port
+        if(!step)tool={name:'shell',arguments:JSON.stringify({command:"python3 - <<'PY'\nimport urllib.request\nu='http://127.0.0.1:"+port+"/denied'\nwith urllib.request.urlopen(u,timeout=5) as f:\n print(f.status)\nPY",workdir:project})}
+        else if(step===1)tool={name:'shell',arguments:JSON.stringify({command:"curl --max-time 5 -LsS -o alternate.html -w '%{http_code} %{size_download}\\n' http://localhost:"+port+"/alt",workdir:project})}
+        else if(step===2)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: round-source.txt\n+start\n*** End Patch'})}
+        else if(!next)answer='[ASTRA_CONTINUE] Первый источник недоступен. Осталось проверить данные.'
+        else if(step===4)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: round-source.txt\n@@\n-start\n+done\n*** End Patch'})}
+        else answer='Второй источник рассмотрен. Первый источник недоступен.'
+      }
       else if(mode.startsWith('round-ask-')&&step>0)answer='Счётчик сохранён.'
       else if(mode==='round-compact'){
         if(step===1)answer='## Objective\nCARRY_RECEIPT. Проверить файл.\n## Requirements\nNo network.\n## Decisions\nUse native edits.\n## Work State\n### Completed\n- Wrote alpha.\n### Active\n- Edit to beta.\n### Blocked\nNone.\n## Next Move\nFinish.\n## Relevant Files\nround-compact.txt\n## Important Context\nOnly the project.'
@@ -472,6 +496,8 @@ async function main(){
     await restart()
     const savedTask=await prompt('Astra: задача',[],memory.id)
     assert.match(savedTask.out,/ALPHA-921/,savedTask.out)
+    assert.match(savedTask.out,/Задача · Какой период у реестра итоговых цен\?/u,savedTask.out)
+    assert.doesNotMatch(savedTask.out,/Задача · Продолжай/u)
     assert.equal(calls.length,beforeCompact)
     await api('/api/session/'+memory.id+'/compact',{})
     await api('/api/experimental/session/'+memory.id+'/wait',{})
@@ -677,10 +703,49 @@ async function main(){
     assert.doesNotMatch(required.out,/Автопродолжений|· выполнено/)
     console.log('ROUNDS_OK truncated native patch, discovery miss, unresolved patch and missing required input')
     if(process.platform!=='win32'){
-      const from=calls.length
       shipped.agents['astra-auto'].permissions.push({action:'shell',resource:'*',effect:'allow'})
       await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
       await fs.writeFile(path.join(project,'input.txt'),'Prepared sample.')
+      await scenario('round-source',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      const source=await prompt('Проанализируй итоговые цены в таблице Excel, проверь источники и сохрани отчёт в файле round-source.txt.')
+      assert.deepEqual(reads,['/denied','/alt'],source.out)
+      assert.equal(await fs.readFile(path.join(project,'round-source.txt'),'utf8'),'done\n',source.out)
+      assert(calls.some(c=>c.mode==='round-source'&&c.messages.includes('Проверь пригодность альтернативных данных')))
+      assert.doesNotMatch(source.out,/Astra Auto · выполнено/)
+      console.log('V21_SOURCE_OK rejected source, replacement verified, no replay, no certification of shell effects')
+      await fs.writeFile(path.join(project,'make_copy.py'),[
+        'from zipfile import ZipFile',
+        'import sys',
+        's="http://schemas.openxmlformats.org/spreadsheetml/2006/main"',
+        'r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+        'tabs=["PRIVATE_TAB"]+(["Итоги"] if len(sys.argv)>2 else [])',
+        'with ZipFile(sys.argv[1],"x") as z:',
+        '  sheets="".join(f\'<sheet name="{name}" r:id="r{i}"/>\' for i,name in enumerate(tabs,1))',
+        '  z.writestr("xl/workbook.xml",f\'<workbook xmlns="{s}" xmlns:r="{r}"><sheets>{sheets}</sheets></workbook>\')',
+        '  links="".join(f\'<Relationship Id="r{i}" Type="{r}/worksheet" Target="worksheets/sheet{i}.xml"/>\' for i in range(1,len(tabs)+1))',
+        '  z.writestr("xl/_rels/workbook.xml.rels","<Relationships>"+links+"</Relationships>")',
+        '  for i,name in enumerate(tabs,1):',
+        '    rows="" if i==2 and sys.argv[-1]=="round-book-empty" else "<row><c><v>PRIVATE_CELL</v></c></row>"*2',
+        '    z.writestr(f"xl/worksheets/sheet{i}.xml",f\'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>\')'
+      ].join('\n'))
+      require('node:child_process').execFileSync('python3',['-I','make_copy.py','input.xlsx'],{cwd:project})
+      const bookBase=await fs.readFile(path.join(project,'input.xlsx'))
+      for(const test of ['round-book','round-book-empty','round-book-stale']){
+        mode=test;step=0
+        const audit=await prompt('Проанализируй Excel, создай новый лист с итогами.\nAttached file: '+String.fromCharCode(96)+path.join(project,'input.xlsx')+String.fromCharCode(96))
+        const checked=calls.filter(c=>c.mode===test)
+        assert.equal(checked.length,3,audit.out)
+        assert.equal(checked[2].model,'judge')
+        assert(!checked.some(c=>/PRIVATE_TAB|PRIVATE_CELL/.test(c.messages)))
+        assert.deepEqual(await fs.readFile(path.join(project,'input.xlsx')),bookBase)
+        if(test==='round-book-empty')assert.doesNotMatch(checked[2].messages,/workbookCopy/)
+        else assert.match(checked[2].messages,/workbookCopy.*populatedRows.*2/)
+        if(test==='round-book')assert.match(audit.out,/структура копии Excel проверена/,audit.out)
+        if(test==='round-book-stale')assert.match(audit.out,/книга изменилась во время проверки/,audit.out)
+        assert.doesNotMatch(audit.out,/Astra Auto · выполнено/)
+      }
+      console.log('V213_COPY_OK added worksheet checked, no private values, empty and stale copies rejected')
+      const from=calls.length
       await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'
       const site=await prompt(goal+'\nAttached file: '+String.fromCharCode(96)+path.join(root,'example.SKILL.md')+String.fromCharCode(96))
