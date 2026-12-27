@@ -42,7 +42,10 @@ async function main(){
       }else answer='RESULT-ORANGE'
     }
     else if(mode==='denied'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(root,'outside.txt')})}
-    else if(mode==='denied')answer='Open the project folder first.'
+    else if(mode==='denied')answer='[noWrite] Open the project folder first.\n\nDRAFT-KEEP'
+    else if(mode==='readOnly'&&step===0)tool={name:'read',arguments:JSON.stringify({path:path.join(project,'calc.py')})}
+    else if(mode==='readOnly')answer=review?'{"verdict":"pass","defects":[]}':'value = 2'
+    else if(mode==='resumed')answer=review?'{"verdict":"pass","defects":[]}':'Current folder checked.'
     else if(mode==='attachment')answer=review?'{"verdict":"pass","defects":[]}':'FILE-ALPHA'
     else if((mode==='multistep'||mode==='recover')&&review)answer='{"verdict":"pass","defects":[]}'
     else if(mode==='reviewDown'&&review){res.writeHead(503,{'content-type':'application/json'});return res.end('{"error":{"message":"fixture down"}}')}
@@ -101,6 +104,9 @@ async function main(){
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
     await scenario('denied')
+    const wrong=await prompt('На Mac папка ~/New project/app.v2. Исправь код в файле calc.py. Не меняй подпись и номер сборки.')
+    assert.match(wrong.out,/Перенеси чат/)
+    assert.equal(calls.length,0)
     const blocked=await prompt('Прочитай файл вне рабочей папки. Проведи аудит.')
     assert.match(blocked.out,/external_directory/)
     assert.match(blocked.out,/Open the project folder first/)
@@ -110,6 +116,21 @@ async function main(){
     assert.equal(calls.length,2)
     assert(calls.every(c=>c.model==='worker'&&!c.messages.includes('outside-fixture-marker')))
     console.log('RC7_HOST_OK external access denied, worker explanation retained, no fallback or replay')
+    const moved=path.join(project,'moved')
+    await fs.mkdir(moved)
+    await fs.writeFile(path.join(moved,'calc.py'),'value = 2')
+    await api('/api/session/'+blocked.id+'/move',{directory:moved})
+    const afterMove=await prompt('Astra: проверить',[],blocked.id)
+    assert.match(afterMove.out,/Чат перенесён/)
+    assert.doesNotMatch(afterMove.out,/Open the project folder first/)
+    assert.equal(calls.length,2)
+    mode='resumed';step=0
+    await prompt('Продолжай',[],blocked.id)
+    const resumed=calls.filter(c=>c.mode==='resumed')
+    assert(resumed.length&&resumed[0].messages.includes('Проведи аудит'))
+    assert(resumed[0].messages.includes('DRAFT-KEEP'))
+    assert(!resumed.some(c=>c.messages.includes('Open the project folder first')||c.messages.includes('Astra: проверить')))
+    console.log('MOVE_OK stale failure excluded and zero-write task resumed')
     await scenario('slow')
     const slowID=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
     const feed=await fetch(base+'/api/event?types=session.reasoning.delta',{
@@ -172,12 +193,19 @@ async function main(){
     for(const id of ['worker','judge'])assert(calls.some(c=>c.model===id&&c.messages.includes('FILE-ALPHA')),id+' must receive attachment bytes')
     console.log('RC7_HOST_OK remote HTTP upload reached worker and independent judge')
     await scenario('multistep')
-    const multi=await prompt('Исправь код в файле calc.py за несколько шагов.')
+    const multi=await prompt('Папка проекта: '+project+'. Исправь код в файле calc.py за несколько шагов. Не меняй подпись и номер сборки.')
     assert.equal(await fs.readFile(path.join(project,'calc.py'),'utf8'),'value = 2\n')
     assert.match(multi.out,/Astra Auto · выполнено/)
     assert.match(multi.out,/fixture\/worker#high ×3.*fixture\/judge#high ×1.*токены: вход 8, выход 8/)
     assert(calls.some(c=>c.mode===mode&&c.model==='judge'&&c.tools===0&&c.messages.includes('observedFiles')&&c.messages.includes('value = 2')))
     console.log('RC7_HOST_OK native create and edit verified from disk by a distinct model on one provider')
+    mode='readOnly';step=0
+    const read=await prompt('Новая задача: Прочитай файл calc.py. Какое значение записано?')
+    assert.match(read.out,/Astra Auto · выполнено/)
+    assert(calls.some(c=>c.mode===mode&&c.model==='judge'&&c.tools===0&&c.messages.includes('observedFiles')&&c.messages.includes('value = 2')))
+    step=0
+    const undeclared=await prompt('Прочитай файл other.py. Какое значение записано?')
+    assert.doesNotMatch(undeclared.out,/Astra Auto · выполнено/)
     mode='history'
     const status=await prompt('Ты доделал?',[],multi.id)
     assert.match(status.out,/Astra Auto · частично выполнено/)

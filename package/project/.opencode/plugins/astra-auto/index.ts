@@ -12,10 +12,22 @@ import {freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,Policy,Candidate,Observation} from "./core"
 
+// Only explicit user project declarations, never tool output or assistant text.
+// This check is advisory admission control. Native filesystem permissions still apply.
+function outsideProject(directory:string,texts:string[]){
+  const declaration=/(?:^|[.!?;\n]\s*)(?:на mac папка|папка проекта|корень проекта|project root)[ \t]*:?[ \t]*["«]?((?:~\/|\/)[^\r\n"»;]{1,1024}?)(?=[.](?:\s|$)|["»;\r\n]|$)/giu
+  let root:string|undefined
+  for(const text of texts)for(const m of text.replace(freshTask,"").trimStart().matchAll(declaration))root=m[1].trim()
+  if(!root)return
+  const path=root.startsWith("~/")?resolve(homedir(),root.slice(2)):resolve(root)
+  const rel=relative(directory,path)
+  if(rel===".."||rel.startsWith(".."+sep)||isAbsolute(rel))return path
+}
+
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
 const deny={action:"*",resource:"*",effect:"deny" as const}
 const restriction=(action:string)=>({action,resource:"*",effect:"deny" as const})
-type Run={blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
+type Run={readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
 type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:string}
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
@@ -74,6 +86,7 @@ const quotaAPI=Rpc.define({id:"team-quota",methods:{
     },
 },events:{}})
 const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats)$/iu
+const checkpointCommand=/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint)$/iu
 const previewCommand=/^(?:astra|астра)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
 const fileFrom=promptFile
@@ -174,7 +187,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   }
   async function candidates(p:Policy){return (await discover(p)).pool}
   function snapshot(r:Run){
-    return {stage:r.stage,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
+    return {stage:r.stage,readOnlyEvidence:!!r.readOnlyEvidence,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
       review:r.reviewID??null,shellCount:r.shellCount??0,workerAlias:r.workerAlias??null,ready:r.ready===true,needsActions:r.task.tools,local:r.task.local,risk:r.task.risk,mutations:r.mutations,requests:r.requests,budget:r.limits.requests,workerBudget:r.limits.worker,
       exact:r.task.createExact?{name:r.task.createExact.name,sha256:createHash("sha256").update(r.task.createExact.content).digest("hex")}:null}
   }
@@ -456,12 +469,24 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       return {path:local,text:new TextDecoder("utf-8",{fatal:true}).decode(data),sha256:createHash("sha256").update(data).digest("hex")}
     }finally{await handle.close()}
   }
-  async function readback(parent:any,childID:string){
+  async function readback(parent:any,childID:string,readRequest?:string){
     const messages=await ctx.session.context({sessionID:childID})
     const tools=messages.filter(m=>m.type==="assistant").flatMap(m=>m.content).filter(p=>p.type==="tool")
     const paths=new Set<string>()
     for(const t of tools){
       if(t.state.status!=="completed")return
+      if(readRequest!==undefined){
+        // Only share a small, explicitly named project file with a same-provider
+        // reviewer. Never promote discovery, partial reads or shell output to proof.
+        if(t.name!=="read")return
+        const input=t.state.input as Record<string,unknown>
+        const file=input.path??input.filePath
+        if(typeof file!=="string"||input.limit!==undefined||input.offset!==undefined)return
+        const name=relative(parent.location.directory,resolve(parent.location.directory,file))
+        if(!name||!readRequest.split(/[\s"'«»,;:]+/u).some(word=>word.replace(/[.!?]$/u,"")===name))return
+        paths.add(file)
+        continue
+      }
       if(["read","list","glob","grep"].includes(t.name))continue
       const input=t.state.input as Record<string,unknown>
       if(t.name==="patch"||t.name==="apply_patch"){
@@ -522,10 +547,13 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const files=(input.files??[]).map(fileFrom)
     const answer=textFrom(reply)
     if(incomplete(answer))return errorText("Ответ исполнителя требует уточнения или доработки.")
-    const artifacts=c.mutations&&!c.risk?await readback(parent,c.worker).catch(()=>undefined):undefined
+    const readRequest=c.readOnlyEvidence&&!c.mutations?(await ctx.session.context({sessionID:parent.id}))
+      .find(m=>m.type==="user"&&m.id===originalKey.split("/").at(-1)):undefined
+    const named=readRequest?.type==="user"?readRequest.text:undefined
+    const artifacts=(c.mutations||named)&&!c.risk?await readback(parent,c.worker,named).catch(()=>undefined):undefined
     const blind=c.blind?emptyContainer(answer):undefined
     if(c.blind&&!blind)return errorText("Исходный результат изменился. Повтор проверки остановлен.")
-    const prompt=blind?independentPrompt([{role:"user",text:input.text}]):(c.phase==="design-review"?"Перепроверь и дизайн, и техническое соответствие. Не подтверждай визуальное качество без фактических данных. ":"")+reviewPrompt([{role:"user",text:input.text}],artifacts?JSON.stringify({answer,observedFiles:artifacts}):answer)
+    const prompt=blind?independentPrompt([{role:"user",text:input.text}]):(c.phase==="design-review"?"Перепроверь и дизайн, и техническое соответствие. Не подтверждай визуальное качество без фактических данных. ":"")+reviewPrompt([{role:"user",text:input.text}],answer,artifacts?{observedFiles:artifacts,readOnly:!!named}:undefined)
     const task=analyse([{text:input.text,files}])
     Object.assign(task,{tools:false,choice:undefined,createExact:undefined,independent:true,textOnly:true,noWrite:true,local:c.local===true,risk:c.risk===true})
     task.bytes=Buffer.byteLength(prompt)+files.reduce((n,f)=>n+f.uri.length,0)
@@ -549,7 +577,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(blind?!confirmsResult(review.answer,blind):!reviewVerdict(review.answer))
         r.issue=blind?"независимое решение не подтвердило результат":reviewFailure(review.answer)
       else if(c.risk||c.needsActions&&!artifacts)r.issue="рецензия пройдена, выполнение действий не подтверждено"
-      else if(artifacts&&JSON.stringify(await readback(parent,c.worker))!==JSON.stringify(artifacts))r.issue="файлы изменились во время проверки"
+      else if(artifacts&&JSON.stringify(await readback(parent,c.worker,named))!==JSON.stringify(artifacts))r.issue="файлы изменились во время проверки"
       if(r.issue||r.cancelled)return report(r)
       await ctx.storage.set(originalKey,{...prior,state:"accepted",outcome:"выполнено",recovery:{review:r.reviewID??null,model:refKey(review.actual),requests:r.requests}})
       ledger.accepted=true
@@ -570,10 +598,31 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A previous dry run is never a user task, including on "continue".
     let skipProbe=false,hadProbe=false
     history=history.filter(m=>{
-      if(m.type==="user")skipProbe=m.id!==user.id&&(previewCommand.test((m.text??"").trim())||labCommand.test((m.text??"").trim())||catalogCommand.test((m.text??"").trim()))
+      if(m.type==="location-switched")return true
+      if(m.type==="user")skipProbe=m.id!==user.id&&(checkpointCommand.test((m.text??"").trim())||previewCommand.test((m.text??"").trim())||labCommand.test((m.text??"").trim())||catalogCommand.test((m.text??"").trim()))
       hadProbe ||= skipProbe
       return !skipProbe
     })
+    // Project-local and global plugins have separate storage. Use the visible
+    // transcript for draft context across a move, never as a permission grant.
+    const oldTurns=new Set<string>()
+    const drafts=new Map<string,string>()
+    const uncertain=new Set<string>()
+    const denied=new Set<string>()
+    let turnID=""
+    for(const m of history.slice(0,history.findLastIndex(m=>m.type==="location-switched")+1)){
+      if(m.type==="user"){turnID=m.id;oldTurns.add(turnID)}
+      if(m.type!=="assistant"||m.model?.providerID!==ROUTER)continue
+      const text=String(textFrom(m))
+      const marker=text.lastIndexOf("Astra Auto — НЕ ПРИНЯТО.")
+      if(marker<0)continue
+      if(!text.slice(marker).includes("Запуск операций изменения не зарегистрирован."))uncertain.add(turnID)
+      if(!text.slice(marker).includes("external_directory"))continue
+      if(text.slice(marker).includes("Запуск операций изменения не зарегистрирован."))denied.add(turnID)
+      const draft=text.slice(0,marker).split(/\n\n+/u)
+        .filter(p=>!/\[noWrite\]|external_directory|permission denied|Предварительный ответ исполнителя/iu.test(p)).join("\n\n").trim()
+      drafts.set(m.id,draft?"Неисполненный черновик из прежней папки:\n"+draft:"")
+    }
     let previousReply=""
     const turns=history.flatMap(m=>{
       if(m.type==="assistant")previousReply=textFrom(m).slice(-2000)||previousReply
@@ -625,21 +674,37 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(hadProbe&&turns.length===1&&/^(?:да|ок|дальше|продолжай|продолжить|сделай|continue|go ahead)[.!]?$/iu.test(task.last))
       return "Прогноз не запускает задачу. Для выполнения отправь само задание без префикса."
     const pointer=prefix+"latest/"+parent.id
-    const inspectOnly=/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint)$/iu.test(task.last)
+    const inspectOnly=checkpointCommand.test(task.last)
     const reviewOnly=/^(?:astra|астра)\s*:\s*(?:рецензия|review)$/iu.test(task.last)
     if(inspectOnly||reviewOnly||/^(?:продолжай|продолжить|дальше|continue)[.!]?$/iu.test(task.last)){
       const pointerValue=await ctx.storage.get(pointer)
       if(typeof pointerValue==="string"&&pointerValue.startsWith(prefix+"turn/"+parent.id+"/")){
         const prior=await ctx.storage.get(pointerValue) as any
+        // Never verify old writes against a different directory or replay them.
+        const moved=oldTurns.has(pointerValue.split("/").at(-1)??"")
+        const safeResume=moved&&prior?.state==="unverified"&&prior.checkpoint?.mutations===0&&
+          prior.checkpoint.cause?.includes("external_directory")&&prior.checkpoint.worker
+        if(moved&&prior?.checkpoint){
+          const current="Чат перенесён. Текущая папка — "+parent.location.directory+". "
+          if(safeResume&&(inspectOnly||reviewOnly))return current+
+            "Отказ в доступе относится к прежней папке. Операций изменения в том запуске не было. Для продолжения последней задачи отправь «Продолжай»."
+          if(!safeResume)return current+"В прежней папке остался результат со статусом "+prior.state+
+            ". Повтор действий и проверка файлов в другой папке остановлены. Укажи конкретный следующий шаг."
+        }
         if(reviewOnly&&prior?.checkpoint){
           if(collect)tracking.set(ledger,"recovery")
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
         }
         const previous=turns.at(-2)
         const sameTask=previous&&(pointerValue.endsWith("/"+previous.id)||/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint|review|рецензия)$/iu.test(previous.text))
-        if(prior?.checkpoint&&(inspectOnly||sameTask&&prior.state!=="accepted"&&prior.checkpoint.worker)){
+        if(!safeResume&&prior?.checkpoint&&(inspectOnly||sameTask&&prior.state!=="accepted"&&prior.checkpoint.worker)){
           return inspectCheckpoint(parent,prior)
         }
+      }
+      if(uncertain.has(turns.at(-2)?.id))return "В прежней папке могли остаться изменения. Повтор остановлен. Укажи конкретный следующий шаг после сверки файлов."
+      if((inspectOnly||reviewOnly)&&oldTurns.has(turns.at(-2)?.id)){
+        const note=denied.has(turns.at(-2)?.id)?"В предыдущем ответе отказ относится к прежней папке. Для продолжения последней задачи отправь «Продолжай».":"Состояние файлов в прежней папке не проверялось."
+        return "Чат перенесён. Текущая папка — "+parent.location.directory+". "+note
       }
       if(inspectOnly||reviewOnly)return "В этом чате нет сохранённой точки RC.7. Для старого хода используй astra-diagnose.cjs."
     }
@@ -666,6 +731,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         eligible:[...new Set(catalog.map(c=>refKey(c.ref)))].sort()},null,2)
     }
     if(task.stopped)return "Astra Auto остановлена. Новые действия не выполнялись; проверь уже сделанные изменения."
+    if(task.tools&&!task.textOnly&&!task.createExact){
+      const outside=outsideProject(parent.location.directory,turns.slice(task.startIndex).map(t=>t.text??""))
+      if(outside)return errorText("Чат открыт в «"+parent.location.directory+"», а проект указан в «"+outside+"». Перенеси чат в указанную папку через OpenCode или открой там новый чат. Запросов к моделям и изменений файлов не было.")
+    }
     if(collect)tracking.set(ledger,task.kind)
     const workbook=!turns.at(-1)?.files?.length&&!task.stopped&&!task.statusOnly&&!task.strict
       ?spreadsheetCopy(task.last):undefined
@@ -700,14 +769,22 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(record)receipts.push(record)
       }
     }
+    let oldFailure=false
     for(const m of scope){
+      if(m.type==="location-switched"){
+        oldFailure=false
+        material.push({role:"assistant",text:"OpenCode сменил рабочую папку. Проверяй состояние заново в "+parent.location.directory+". Прежние ошибки доступа не описывают текущие разрешения."})
+        continue
+      }
       if(m.type==="user"){
+        oldFailure=false
         material.push({role:"user",text:m.id===user.id?(turns.at(-1)?.text??task.last):m.text})
         if(m.id===user.id)continue
         const prior=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id) as any
         if(!prior)continue
         remember(prior.provider??prior.trace?.[0]?.ref?.split("/")[0]??prior.checkpoint?.model?.split("/")[0])
-        if(!recent.has(m.id))continue
+        oldFailure=oldTurns.has(m.id)&&prior.state==="unverified"&&prior.checkpoint?.mutations===0&&prior.checkpoint.cause?.includes("external_directory")
+        if(oldFailure||!recent.has(m.id))continue
         if(m.id===turns.at(-2)?.id)confirmed=prior.state==="accepted"&&prior.outcome==="выполнено"
         const worker=prior.checkpoint?.worker
         receipts.push({turn:m.id,state:prior.outcome??prior.state,cause:prior.checkpoint?.cause})
@@ -720,6 +797,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         }catch{/* An archived worker may no longer be accessible. */}
       }else if(m.type==="assistant"){
         remember(m.model?.providerID)
+        if(drafts.has(m.id)){
+          const draft=drafts.get(m.id)
+          if(draft)material.push({role:"assistant",text:draft})
+          continue
+        }
+        if(oldFailure)continue
         collectTools(m)
         const text=textFrom(m).replace(/\n\nAstra Auto · (?:проверено|принято|выполнено|предварительно|завершение не подтверждено|частично выполнено|требуется уточнение|не выполнено)[^\n]*$/u,"")
         if(text)material.push({role:"assistant",text})
@@ -962,10 +1045,13 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         const blind=task.strict==="json"&&!task.tools&&!result.tools&&!brief?emptyContainer(result.answer):undefined
         r.blind=!!blind
         r.ready=true
-        const artifacts=r.mutations&&!task.risk?await readback(parent,result.id).catch(()=>undefined):undefined
-        const reviewInput=artifacts||brief?JSON.stringify({answer:result.answer,observedFiles:artifacts,concept:brief||undefined}):result.answer
+        const readRequest=!r.mutations&&task.noWrite&&task.tools?task.last:undefined
+        const artifacts=(r.mutations||readRequest)&&!task.risk?await readback(parent,result.id,readRequest).catch(()=>undefined):undefined
+        r.readOnlyEvidence=!!artifacts&&!!readRequest
+        const evidence=artifacts||brief?{observedFiles:artifacts,concept:brief||undefined,readOnly:r.readOnlyEvidence}:undefined
+        const reviewInput=reviewPrompt(material,result.answer,evidence)
         const catalog=(await candidates(p)).filter(c=>!(brief||artifacts||files.length)||c.ref.providerID===chosen.ref.providerID)
-        const extra=Buffer.byteLength(JSON.stringify(reviewInput))
+        const extra=Buffer.byteLength(JSON.stringify(result.answer))+Buffer.byteLength(JSON.stringify(evidence??{}))
         const {reviewer,technical,art,critic}=critics(catalog,task,p,observations,chosen,extra,r.limits.requests-r.requests)
         if(critic){
           r.candidate=critic;r.phase="design-review"
@@ -979,7 +1065,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           try{
             const artPrompt=(useImage?"Оцени приложенное изображение из инструментов, не считай его доказательством финального состояния. ":
               "Оцени проектное решение по описанию и доступным данным. Не утверждай, что видел готовый рендер. ")+
-              "Проверь композицию, иерархию, оригинальность, соответствие замыслу. Не навязывай вкусовые предпочтения. "+reviewPrompt(material,reviewInput)
+              "Проверь композицию, иерархию, оригинальность, соответствие замыслу. Не навязывай вкусовые предпочтения. "+reviewInput
             const verdict=await runChild(parent,r,artPrompt,useImage?[...files,...images]:files,true)
             const passed=reviewVerdict(verdict.answer)
             trace.push({ref:refKey(verdict.actual),result:passed?"design-pass":"design-veto",child:verdict.id})
@@ -1005,14 +1091,14 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             task.kind==="research"?"Проверь источники, актуальность, даты и соответствие выводов данным. Не подтверждай неподтверждённые результаты поиска. ":
             task.creative?(critic?"Проверь технические требования, согласованность с файлами и возможные регрессии. ":
             "Оцени соответствие брифу, конкретность и оригинальность решения. Учитывай технические ограничения. Не отклоняй за субъективный вкус. "):""
-          const prompt=blind?independentPrompt(material):rubric+reviewPrompt(material,reviewInput)
+          const prompt=blind?independentPrompt(material):rubric+reviewInput
           const review=await runChild(parent,r,prompt,files,true)
           const passed=blind?confirmsResult(review.answer,blind):reviewVerdict(review.answer)
           trace.push({ref:refKey(review.actual),result:passed?"review":"review-veto",child:review.id})
           if(passed){
             last=result.answer;verifier="рецензия "+refKey(review.actual)+" (не независимый эталон)"
             // A model verdict alone cannot certify side effects. Verify the reviewed bytes still match.
-            const current=artifacts?await readback(parent,result.id).catch(()=>undefined):undefined
+            const current=artifacts?await readback(parent,result.id,readRequest).catch(()=>undefined):undefined
             const verified=!!artifacts&&!!current&&JSON.stringify(current)===JSON.stringify(artifacts)
             accepted=!task.risk&&(verified||!task.tools&&!result.tools)
             if(!accepted)r.issue="рецензия пройдена, фактическое выполнение всех действий не подтверждено"

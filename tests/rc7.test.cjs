@@ -90,3 +90,29 @@ test('offline XLSX copy only admits the supported operation and two distinct fil
   for(const unsafe of [request.replace('input.xlsx','../input.xlsx'),request.replace('result.xlsx','INPUT.xlsx'),request+' Удали оригинал.'])
     assert.equal(spreadsheetCopy(unsafe),undefined)
 })
+test('signing restrictions preserve project edits but never cancel a broader write ban',()=>{
+  const text='Исправь файл app.ts. Не меняй подпись и номер сборки.'
+  const t=analyse([{text}])
+  assert.equal(t.noWrite,false)
+  assert.equal(t.goal,text)
+  for(const limit of [' Не меняй файлы.',' Без изменений.',' Не редактируй проект.'])
+    assert.equal(analyse([{text:text+limit}]).noWrite,true)
+  assert.equal(analyse([{text:'Не меняй подпись и номер сборки и файлы.'}]).noWrite,true)
+  assert.equal(analyse([{text:'Не меняй файлы.'},{text:'Продолжай. '+text}]).noWrite,true)
+})
+test('direct file reads have tools without write access',()=>{
+  for(const text of ['Новая задача: Прочитай файл package.json.', 'Прочитай файл app.ts','Покажи содержимое README.md']){
+    const t=analyse([{text}])
+    assert.equal(t.tools,true)
+    assert.equal(t.noWrite,true)
+  }
+})
+test('reviewer sees the exact answer separately from trusted observations',()=>{
+  const {reviewPrompt}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const observedFiles=[{path:'app.ts',text:'42'}]
+  const prompt=reviewPrompt([{role:'user',text:'Ответь одной строкой.'}],'42',{observedFiles,readOnly:true})
+  const data=JSON.parse(prompt.split('\n').at(-1))
+  assert.equal(data.answer,'42')
+  assert.deepEqual(data.observedFiles,observedFiles)
+  assert.equal(data.readOnly,true)
+})
