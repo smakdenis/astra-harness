@@ -627,6 +627,9 @@ async function main(){
       provider.models=Object.fromEntries(['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-sol','gpt-6.1-terra'].map(name=>[name,{name,...def,variants}]))
       await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
       await scenario('photo-concept',{prefer:[],maxOutput:4096,localSiteMaxOutput:12288,maxTaskRequests:72,research:false})
+      // A Windows PowerShell UTF-8 policy may begin with a BOM.
+      const policyFile=path.join(config,'astra-auto-policy.json')
+      await fs.writeFile(policyFile,'\uFEFF'+await fs.readFile(policyFile,'utf8'))
       const at=calls.length
       const result=await prompt('Создай на диске рабочий сайт для фотографий в album.html с раскрывающейся подписью. Без shell, сети. Нужна проверка.')
       const flow=calls.slice(at)
@@ -648,7 +651,9 @@ async function main(){
       assert(Buffer.byteLength(proof.observedFiles[0].text)>40000)
       assert.equal(flow[3].effort,'high','proof size alone must not raise the effort of a small local brief')
       assert.match(proof.concept,/CONCEPT-ALBUM/)
-      assert.match(flow[3].messages,/Дизайн по разметке.*Техника по коду/)
+      assert.match(flow[3].messages,/Дизайн по разметке.*768 px.*Техника по коду/)
+      assert.match(flow[0].messages,/768 px/)
+      assert(flow.slice(1,3).every(c=>c.messages.includes("768 px")&&c.messages.includes("70% ширины окна")))
       assert.deepEqual(proof.observedFiles.map(f=>f.path),['album.html'])
       assert.equal(proof.observedFiles[0].text,await fs.readFile(path.join(project,'album.html'),'utf8'))
       provider.models=previous

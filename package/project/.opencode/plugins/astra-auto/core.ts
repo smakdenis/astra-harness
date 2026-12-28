@@ -1,7 +1,7 @@
 import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.17"
+export const VERSION = "2.1.0-rc.18"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -133,21 +133,25 @@ export function jointSiteReview(t:Task){
     !t.choice&&!t.fullLog&&t.goal===t.last&&siteImplementation(t,t.goal)&&
     !/(?:реценз|проверяющ|эксперт|второе мнение|(?:две|двух|отдельн\p{L}*|разн\p{L}*|2)\s+(?:модел|проверк|оценк)|\b(?:reviewers?|judges?|second opinion|separate checks)\b)/iu.test(t.goal)
 }
+const visualCollection=(brief:string)=>/(?:фотограф|фотоальбом|галере[яию]|подборк[аиу]|портфолио|каталог (?:товар|работ|картин|предмет)|portfolio|gallery|photograph|catalogue)/iu.test(brief)
 export function siteReviewPoints(t:Task,points:string[]){
   if(!jointSiteReview(t))return points
+  // Keep both criteria intact through reviewInstructions' 160-character limit.
+  const layout=visualCollection(t.goal)?
+    "По CSS сверь сравнение при 768 px, масштаб примерки и смену работ, если применимо.":
+    "Сверь иерархию, адаптивность и путь от выбора к действию с замыслом."
   return [...points,
-    "Дизайн по разметке и стилям. Сверь композицию, иерархию, адаптивность и удобство основного действия с замыслом. Проверь путь от выбора к действию и смену варианта без потери настроек, если уместно. Укажи пример из файлов.",
-    "Техника по коду. Сверь данные, связи файлов, ключевые сценарии, обратимость действий и ограничения. Укажи конкретный механизм. Не приписывай статической проверке запуск браузера."]
+    "Дизайн по разметке и стилям. "+layout+" Обоснуй вывод по файлам.",
+    "Техника по коду. Сверь данные, связи файлов, ключевые сценарии, обратимость и ограничения. Укажи механизм. Не приписывай статике запуск браузера."]
 }
 // Direction for authoring and review. Never interpret content as a tool
 // directive, add an unrequested feature or change the execution policy.
 export function siteDirection(brief:string,compact=false){
-  const gallery=/(?:фотограф|фотоальбом|галере[яию]|подборк[аиу]|портфолио|каталог|portfolio|gallery|photograph|catalogue)/iu.test(brief)
-  const collection=gallery?
-    " Дай прямой переход к действию, сохраняя выбор. Работы крупно без обрезки. На планшете первый ряд — несколько работ рядом. Если нужна примерка, главная роль у сцены. В этом случае дай менять работу прямо в ней без сброса настроек. Снятие с публикации обратимо без повторной загрузки, если не запрошено удаление.":""
-  if(compact)return "Выразительная типографика, ясный первый экран на телефоне и десктопе."+collection
-  return "Задай характерный графический приём и типографику. Свяжи композицию с главным действием на телефоне и десктопе. Согласуй навигацию, элементы управления и их состояния. Учитывай только применимое к брифу."+
-    (gallery?" На обложке выдели работу, различай уровни подписей. Отметь активный вариант. Не перекрывай кадры кнопками."+collection:"")
+  const collection=visualCollection(brief)?
+    " Дай прямой переход к действию, сохраняя выбор. Работы без обрезки. На 768 px первый ряд — несколько работ рядом с подписями. Если нужна примерка, главная роль у сцены (на десктопе ориентир 70% ширины окна), дай менять работу прямо в ней без сброса настроек. Снятие с публикации обратимо без повторной загрузки, кроме удаления.":""
+  const style="В рамках брифа свяжи характерный знак, контраст начертаний и ритм подписей с материалом. На телефоне сразу видны объект и действие."
+  if(compact)return style+collection
+  return style+collection+" Предложи один узнаваемый визуальный мотив в двух местах, точную иерархию обложки и раскладку по ширинам. Размести управление вне кадра. Следуй явным пожеланиям пользователя."
 }
 // The system prefix must not change after a tool error. A small retry is
 // local to a rejected patch, never a permanent mode for the rest of the site.

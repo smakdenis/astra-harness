@@ -216,6 +216,14 @@ test("gallery guidance covers the path from browsing to selection and reversible
   const {siteDirection}=require("../package/project/.opencode/plugins/astra-auto/core.ts")
   const brief="Создай сайт фотогалереи. INTERNAL_TOKEN"
   const compact=siteDirection(brief,true)
+  const {siteReviewPoints}=require("../package/project/.opencode/plugins/astra-auto/core.ts")
+  const task=read("Сделай сайт для фотографий в index.html. Без shell, сети.")
+  const {reviewInstructions}=require("../package/project/.opencode/plugins/astra-auto/core.ts")
+  const points=siteReviewPoints(task,[])
+  assert.match(points[0],/CSS.*768 px/)
+  for(const point of points)assert(reviewInstructions(points).includes(point))
+  assert.doesNotMatch(siteReviewPoints({...task,goal:"Сделай сайт для документации в index.html. Без shell, сети.",last:"Сделай сайт для документации в index.html. Без shell, сети."},[]).join(" "),/768 px/)
+  assert.doesNotMatch(siteDirection("Сделай сайт, каталог файлов в assets",true),/сцены/)
   assert.match(compact,/сохраняя выбор/)
   assert.match(compact,/менять работу прямо в ней/)
   for(const prompt of [compact,siteDirection(brief)]){

@@ -116,10 +116,11 @@ test('plan helper is project-scoped, dry by default, idempotent and preserves th
   const file=path.join(root,'astra-auto-policy.json')
   assert(!enable(input).applied&&!fs.existsSync(file))
   const existing={providers:['home'],discover:true,connected:false,disabledModels:['vercel/'+off],maxRequests:3,untouched:true}
-  fs.writeFileSync(file,JSON.stringify(existing))
+  const windowsPolicy='\uFEFF'+JSON.stringify(existing)
+  fs.writeFileSync(file,windowsPolicy)
   const result=enable({...input,apply:true})
   const raw=JSON.parse(fs.readFileSync(file))
-  assert.deepEqual(JSON.parse(fs.readFileSync(result.backup)),existing)
+  assert.equal(fs.readFileSync(result.backup,'utf8'),windowsPolicy)
   assert.deepEqual(raw,{...existing,planProjects:{vercel:[project]}})
   assert.equal(policy(raw).plans,undefined)
   assert.equal(policy(raw,root).plans,undefined)

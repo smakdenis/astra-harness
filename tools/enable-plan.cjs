@@ -19,7 +19,7 @@ function enable({project,plan,configDir,apply=false}){
     return fs.readFileSync(file,'utf8')
   }
   const old=read()
-  const raw=old===null?structuredClone(defaultPolicy):JSON.parse(old)
+  const raw=old===null?structuredClone(defaultPolicy):JSON.parse(old.replace(/^\uFEFF/,""))
   const before=policy(raw,directory)
   const result={directory,plan,file,applied:false,alreadyAllowed:!!(before.plans?.includes(plan)||before.providers.includes(plan)||before.connected)}
   if(result.alreadyAllowed)return result

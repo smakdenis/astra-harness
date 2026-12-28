@@ -1,3 +1,4 @@
+const globalPlugin=require('./global-plugin.cjs')
 const fs=require('fs'),path=require('path'),os=require('os')
 const {migrateTeamConfig,parseConfig}=require('./merge-team-config.js')
 function canonical(p){
@@ -34,17 +35,7 @@ function collect(from,to,transform=x=>x){
  }
 }
 const plugins=['team-memory','team-quota','lead-context','vercel-token-pass','astra-images','astra-auto']
-for(const name of plugins)collect(path.join(src,'.opencode/plugins',name),path.join(root,'plugins',name),(text,file)=>{
- if(file==='index.ts'){
-  text=text.replace(/(Plugin.define\(\{\s*id:\s*")/,'$1global-')
-  // Guard every installed project plugin, not just the first lab path.
-  text='import { existsSync as astraExists } from "node:fs"\nimport { join as astraJoin } from "node:path"\n'+text
-  const guard='if(astraExists(astraJoin(ctx.location.directory,".opencode","plugins",'+JSON.stringify(name)+',"index.ts")))return'
-  text=text.replace(/async setup\(ctx\)\s*\{/,'async setup(ctx){\n    '+guard)
-  if(name==='team-memory')text=text.replace('const hint = sceneHint(user.text)','const hint = ""')
- }
- return text
-})
+for(const name of plugins)collect(path.join(src,'.opencode/plugins',name),path.join(root,'plugins',name),(text,file)=> globalPlugin(name,text,file))
 collect(path.join(src,'.opencode/plugins/team-focus'),path.join(root,'plugins/team-focus'))
 collect(path.join(src,'.opencode/skills/i-have-adhd'),path.join(root,'skills/i-have-adhd'))
 for(const [f] of changes)rejectLinked(f)
