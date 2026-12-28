@@ -81,7 +81,26 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode==='photo-concept'){
+    if(mode.startsWith('album-recovery-')){
+      if(messages.includes('Этап концепции.'))answer='Альбом с раскрывающейся подписью.'
+      else if(messages.includes('===ASTRA_FILE===')){
+        answer=JSON.stringify({verdict:'pass',defects:[],checks:[
+          {id:1,ok:true,evidence:'Работа обозначена заголовком h1. Стиль заголовка крупнее подписи.'},
+          {id:2,ok:true,evidence:'Встроенное раскрытие details дополнено обработчиком события toggle.'}
+        ]})
+      }else if(step===1){
+        const html='<html><head><link rel="stylesheet" href="'+mode+'.css"></head><body><h1 id="album">Серия</h1><details><summary>Подпись</summary>Утро</details><script src="'+mode+'.js"></script></body></html>'
+        const sources={html,css:'h1 {font-size: 2rem}/*'+'x'.repeat(10100)+'END-CSS*/',js:'document.querySelector("details").addEventListener("toggle",()=>{});'}
+        if(mode.endsWith('-hint'))sources.js+='const p=new Intl.PluralRules("ru"); const forms={one:"раз",few:"раза",other:"раз"}; const message=`6 ${forms[p.select(6)]}`;'
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n'+Object.entries(sources).map(([ext,text])=>'*** Add File: '+mode+'.'+ext+'\n+'+text+'\n').join('')+'*** End Patch'})}
+      }else if(mode.endsWith('-hint')&&step===2&&messages.includes('нужна форма many')){
+        const current=(await fs.readFile(path.join(project,mode+'.js'),'utf8')).trimEnd()
+        const fixed=current.replace('few:"раза",other:', 'few:"раза",many:"раз",other:')
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: '+mode+'.js\n@@\n-'+current+'\n+'+fixed+'\n*** End Patch'})}
+      }else if(mode.endsWith('-hint')&&step===3)answer='Сайт записан, формы счётчика исправлены.'
+      else if(step===2){step++;return}
+      else answer='Unexpected second worker call.'
+    }else if(mode==='photo-concept'){
       if(messages.includes('Этап концепции.'))answer='CONCEPT-ALBUM. Название серии крупно, подпись раскрывается по нажатию.'
       else if(messages.includes('Независимая проверка.'))answer=JSON.stringify({verdict:'pass',defects:[],checks:[
         {id:1,ok:true,evidence:'Заголовок h1 задаёт первый уровень, подпись скрыта под ним.'},
@@ -656,6 +675,45 @@ async function main(){
       assert(flow.slice(1,3).every(c=>c.messages.includes("768 px")&&c.messages.includes("70% ширины окна")))
       assert.deepEqual(proof.observedFiles.map(f=>f.path),['album.html'])
       assert.equal(proof.observedFiles[0].text,await fs.readFile(path.join(project,'album.html'),'utf8'))
+      for(const kind of ['timeout','manual','stale','hint']){
+        const name='album-recovery-'+kind
+        await scenario(name,{prefer:[],maxChildSeconds:kind==='timeout'?3:20,maxTaskRequests:72,research:false})
+        const at=calls.length
+        const text='Создай на диске рабочий сайт для фотографий с раскрывающейся подписью. Файлы '+name+'.html, '+name+'.css, '+name+'.js. Без shell, сети. Нужна проверка.'
+        let result
+        if(kind==='timeout'||kind==='hint')result=await prompt(text)
+        else{
+          const parent=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data.id
+          await api('/api/session/'+parent+'/prompt',{text})
+          for(let i=0;i<120&&calls.length-at<3;i++)await delay(50)
+          assert.equal(calls.length-at,3)
+          assert.equal((await api('/api/session/'+parent+'/interrupt',{})).interrupted,true)
+          await api('/api/experimental/session/'+parent+'/wait',{})
+          await delay(350)
+          assert.equal(calls.length-at,3,'manual cancellation cannot trigger a review')
+          if(kind==='stale')await fs.appendFile(path.join(project,name+'.css'),'/* changed */')
+          result=await prompt('Astra: рецензия',[],parent)
+        }
+        const flow=calls.slice(at)
+        if(kind==='stale'){
+          assert.equal(flow.length,3)
+          assert.doesNotMatch(result.out,/Astra Auto · выполнено/)
+          continue
+        }
+        assert.match(result.out,/Astra Auto · выполнено/,kind+' '+result.out+' '+JSON.stringify(flow.map(c=>[c.model,c.tools])))
+        if(kind==='hint'){
+          assert.deepEqual(flow.map(c=>c.tools>0),[false,true,true,true,false])
+          assert.match(flow[2].messages,/нужна форма many/)
+          assert.doesNotMatch(flow.at(-1).messages,/нужна форма many/)
+          assert.match(await fs.readFile(path.join(project,name+'.js'),'utf8'),/many:"раз"/)
+        }else assert.deepEqual(flow.map(c=>c.tools>0),[false,true,true,false])
+        assert.notEqual(flow.at(-1).model,flow[2].model)
+        assert.match(flow.at(-1).messages,/END-CSS/)
+        assert.match(flow.at(-1).messages,/===ASTRA_FILE===/)
+        assert.match(flow.at(-1).messages,/Без измерений/)
+        assert.equal((await fs.readFile(path.join(project,name+'.html'),'utf8')).split('<html>').length,2)
+      }
+      console.log('RC19_RECOVERY_OK timeout, explicit review after cancellation, stale site blocked, no writer replay')
       provider.models=previous
       console.log('WEB_CONCEPT_OK separate concept, local file guide retained on both implementation calls, one independent review')
     }

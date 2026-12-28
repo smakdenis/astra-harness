@@ -229,6 +229,10 @@ test("gallery guidance covers the path from browsing to selection and reversible
   for(const prompt of [compact,siteDirection(brief)]){
     assert.match(prompt,/первый ряд — несколько работ рядом/)
     assert.match(prompt,/главная роль у сцены/)
+    assert.match(prompt,/Управление и результат должны быть видны вместе/)
+    assert.match(prompt,/сохрани пропорции/)
+    assert.match(prompt,/из карточки без обязательного открытия полного кадра/)
+    assert.match(prompt,/из самого просмотра после перелистывания/)
   }
   assert.doesNotMatch(siteDirection("Сделай сайт с документацией",true),/примерка/)
   assert.match(compact,/без повторной загрузки/)
@@ -269,4 +273,73 @@ test("local site evidence uses the full window without escalating reviewer effor
   assert.equal(select(tiny,large.technical,p).ranked.length,0)
   for(const other of [{...t,risk:true},{...t,noNetwork:false},{...t,bytes:48000},read(t.goal+" Нужны два рецензента.")])
     assert.equal(select(pool,reviewTask(other,65000),p).ranked[0].candidate.ref.variant,"xhigh")
+})
+
+test('RC.19 preserves the full review payload and separates data from its frame',()=>{
+  const {siteReviewText}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const observedFiles=['index.html','app.js','style.css','DESIGN.md'].map(path=>({
+    path,sha256:'checksum-'+path,text:'===ASTRA_FILE===\n'+'содержимое\n'.repeat(500)+'Особое условие '+path+'\n===ASTRA_FILE_1===\n'
+  }))
+  const sourceFiles=[{path:'instructions.md',sha256:'source',text:'Заголовок\n\n'+('строка\n'.repeat(900))+'Ключевая поправка\n'}]
+  const material=[{role:'user',text:'Сохрани все поправки. ===ASTRA_FILE_2==='}]
+  const evidence={observedFiles,sourceFiles,concept:'авторский замысел',steps:[{operations:[{tool:'patch'}]}]}
+  const input=JSON.stringify(evidence)
+  const prompt=siteReviewText(material,'отчёт',evidence,['доступность'],{complete:true})
+  const [head,...files]=prompt.split('\n===ASTRA_FILE_3===\n')
+  assert.deepEqual(files,[...observedFiles,...sourceFiles].map(f=>f.text))
+  const meta=JSON.parse(head.slice(head.lastIndexOf('\n')+1))
+  assert.deepEqual(meta.material,material)
+  assert.deepEqual(meta.steps,evidence.steps)
+  assert.equal(meta.concept,evidence.concept)
+  assert.deepEqual(meta.files.map(f=>f.sha256),[...observedFiles,...sourceFiles].map(f=>f.sha256))
+  assert.equal(JSON.stringify(evidence),input)
+})
+
+test('RC.19 static checks never execute scripts and only resume a complete named snapshot',()=>{
+  const {localSiteChecks,savedSiteSummary}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const {Script}=require('node:vm')
+  const parse=code=>new Script(code)
+  const html='<html><head><link href="./app.css" rel="stylesheet"></head><body><main id="first"></main><script src="app.js?v=3"></script></body></html>'
+  const file=(path,text)=>({path,text,sha256:require('node:crypto').createHash('sha256').update(text).digest('hex')})
+  const snapshot=(body=html,js='throw Error("must not run")',css='main{display:grid}')=>({
+    observedFiles:[file('index.html',body),file('app.js',js),file('app.css',css)]
+  })
+  const goal='Создай сайт в index.html, app.js, app.css.'
+  const base=snapshot()
+  const stamps=new Map(base.observedFiles.map(f=>[f.path,'stamp:'+f.sha256]))
+  const resume=(data,brief=goal)=>savedSiteSummary(brief,data,localSiteChecks(data,parse),stamps)
+  const checked=localSiteChecks(base,parse)
+  assert.equal(checked.complete,true)
+  assert.deepEqual(checked.errors,[])
+  assert.match(resume(base),/index.html/)
+  assert.equal(resume(base,goal+' Также DESIGN.md.'),undefined)
+  assert.equal(resume(base,'сайт'),undefined)
+  assert.equal(resume(snapshot(html,'let changed=1')),undefined)
+  assert.equal(localSiteChecks(snapshot(html.replace('<main','<div id="first"></div><main')),parse).errors.length,1)
+  assert.equal(localSiteChecks(snapshot(html,'const broken='),parse).errors.length,1)
+  assert.equal(localSiteChecks(snapshot(html,undefined,' '),parse).errors.length,1)
+  assert.equal(localSiteChecks(snapshot(html.replace('<script','<script type="module"')),parse),undefined)
+  assert.equal(localSiteChecks(snapshot(html.replace('<script','<script src="unknown.js"></script><script')),parse).complete,false)
+  assert.equal(localSiteChecks(snapshot(html.replace('<script','<script src="app.js"></script><script')),parse).errors.length,1)
+})
+
+test('RC.19 flags missing plural categories on confirmed receipts without changing user input',()=>{
+  const {pluralHint,siteMessages}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const js='const p = new Intl.PluralRules("ru-RU"); const forms = {one:"работа",few:"работы",other:"работ"}; const label = `06 ${forms[p.select(count)]}`'
+  const hint=pluralHint(js)
+  assert.match(hint,/many/)
+  assert.match(hint,/undefined/)
+  assert.equal(pluralHint(js.replace('other:', 'many:"работ",other:')),undefined)
+  assert.equal(pluralHint(js.replace('ru-RU','en-US')),undefined)
+  assert.equal(pluralHint(js.replace(')]}',')] ?? forms.other}')),undefined)
+  assert.equal(pluralHint(js.replace('ru-RU','zz-UNKNOWN')),undefined)
+  const part={type:'tool-result',name:'patch',id:'ok',result:{type:'text',value:'done'}}
+  const messages=[{role:'user',content:'original'},{role:'tool',content:[part,{...part,id:'other'}]}]
+  const apply=m=>siteMessages(m,new Set(),new Set(),new Map([['ok',hint]]))
+  const sent=apply(messages)
+  assert.equal(sent[0].content,'original')
+  assert.match(sent[1].content[0].result.value,/many/)
+  assert.equal(sent[1].content[1].result.value,'done')
+  assert.deepEqual(apply(sent),sent)
+  assert.equal(part.result.value,'done')
 })
