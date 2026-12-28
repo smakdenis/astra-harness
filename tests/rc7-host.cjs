@@ -30,7 +30,26 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode.startsWith('round-')){
+    if(mode.startsWith('delivery-')){
+      const pass='{"verdict":"pass","defects":[]}'
+      if(mode==='delivery-edit'){
+        if(!step)answer='Черновик-753. Крыша из меди.'
+        else if(step===1)answer='{"verdict":"fail","defects":["Раскрой срок службы."]}'
+        else if(!review)answer='Медь долговечна, срок службы зависит от условий.'
+        else answer=pass
+      }else if(mode==='delivery-checks'){
+        if(!review)answer='Одна дверь. Два окна.'
+        else if(step===1)answer=pass
+        else answer='{"verdict":"pass","defects":[],"checks":[{"id":1,"ok":true,"evidence":"Одна дверь."},{"id":2,"ok":true,"evidence":"Два окна."}]}'
+      }else if(mode==='delivery-promise'||mode==='delivery-stall')
+        answer=review?pass:step&&mode==='delivery-promise'?'Очередь FIFO выдаёт первый поступивший элемент.':'Подготовлю отчёт и пришлю его.'
+      else if(mode==='delivery-bad')answer=review?'{"verdict":"pass","verdict":"fail","defects":["run"]}':'Ответ автора.'
+      else if(mode==='delivery-split'){
+        const overlap='Ключевые ограничения уже зафиксированы в середине ответа. '
+        answer=review?pass:!step?'Старт-270. '+'А'.repeat(9100)+'\nЛОТ-567, итоговый документ ledger.csv уже сохранён.\n'+'Я'.repeat(8800)+'\n'+overlap:overlap+'Финиш-378.'
+      }else if(mode==='delivery-follow')answer=review?pass:'Файл относится к рассматриваемому лоту.'
+      else answer=review?pass:'Новая тема.'
+    }else if(mode.startsWith('round-')){
       const file=path.join(project,mode+'.txt')
       const next=messages.includes('Продолжай исходную задачу в этой же сессии')
       if(mode==='round-stale'&&step===1)await fs.writeFile(file,'external change')
@@ -269,7 +288,7 @@ async function main(){
     step++
     const prefix={id:'fixture-'+step,object:'chat.completion.chunk',created:123,model:input.model}
     const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call-'+step,type:'function',function:tool}]}:{role:'assistant',content:answer}
-    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:mode.startsWith('round-cut')&&step===3?'length':tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
+    const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:mode==='delivery-split'&&step===1?'length':mode.startsWith('round-cut')&&step===3?'length':tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
     if(mode==='round-compact'&&step===1)chunks[1].usage={prompt_tokens:94000,completion_tokens:2,total_tokens:94002}
     res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
   })
@@ -313,6 +332,53 @@ async function main(){
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
+    await scenario('delivery-split',{maxOutput:4096})
+    const parts=await prompt('Только текст, без инструментов. Покажи выводы для проекта ALPHA-921 подробно. Нужна независимая проверка.')
+    const delivery=()=>calls.filter(c=>c.mode===mode)
+    assert.deepEqual(delivery().map(c=>c.model),['worker','worker','judge'])
+    assert(delivery().every(c=>!c.tools))
+    const full=reviewData(delivery().at(-1)).answer
+    assert.match(full,/^Старт-270\.[\s\S]+ЛОТ-567[\s\S]+Финиш-378\.$/)
+    assert.equal(full.split('Ключевые ограничения').length,2)
+    assert.equal(parts.out.split('\n\nAstra Auto ·')[0],full)
+    assert.equal((await api('/api/session/'+parts.id+'/context')).data.filter(m=>m.type==='assistant').length,1)
+    mode='delivery-follow';step=0
+    for(const text of ['Где упомянут ledger.csv?','Собери всё в один ответ.']){
+      const before=calls.length
+      const follow=await prompt(text,[],parts.id)
+      assert.match(follow.out,/Файл относится/)
+      assert(calls[before].messages.includes('ЛОТ-567'),text)
+      assert(calls.slice(before).every(c=>!c.tools))
+    }
+    mode='delivery-new';step=0
+    await prompt('Новая задача. Объясни свойства льда.',[],parts.id)
+    assert(delivery().every(c=>!c.messages.includes('ЛОТ-567')&&!c.messages.includes('ledger.csv')))
+    mode='delivery-edit';step=0
+    const edited=await prompt('Расскажи о медной кровле. Нужна независимая проверка.')
+    assert.deepEqual(delivery().map(c=>c.model),['worker','judge','worker','judge'])
+    assert.match(delivery()[2].messages,/Черновик-753/)
+    assert.match(delivery()[2].messages,/Раскрой срок службы/)
+    assert.match(edited.out,/Медь долговечна.*\n\nAstra Auto · выполнено/)
+    assert.doesNotMatch(edited.out,/Черновик-753/)
+    mode='delivery-checks';step=0
+    const covered=await prompt('Ответь только текстом. 1) Назови число дверей. 2) Назови число окон.')
+    assert.deepEqual(delivery().map(c=>c.model),['worker','judge','judge'])
+    assert(delivery().slice(1).every(c=>c.tools===0))
+    assert.match(covered.out,/· выполнено/,covered.out)
+    mode='delivery-bad';step=0
+    const bad=await prompt('Расскажи о глине. Нужна независимая проверка.')
+    assert.equal(delivery().length,2)
+    assert.doesNotMatch(bad.out,/· выполнено/)
+    for(const kind of ['promise','stall']){
+      mode='delivery-'+kind;step=0
+      const result=await prompt('Объясни принцип очереди FIFO.')
+      assert.equal(delivery().filter(c=>c.model==='worker').length,2)
+      if(kind==='promise')assert.match(result.out,/первый поступивший элемент/)
+      else assert.doesNotMatch(result.out,/· выполнено/)
+      assert.doesNotMatch(result.out,/Подготовлю отчёт/)
+    }
+    console.log('V217_DELIVERY_OK native length, one parent answer, historical lookup and reset, original draft repair, checks, promise and invalid veto')
+    calls.length=0
     await scenario('denied')
     const wrong=await prompt('На Mac папка ~/New project/app.v2. Исправь код в файле calc.py. Не меняй подпись и номер сборки.')
     const agents=(await api('/api/agent?location[directory]='+encodeURIComponent(project))).data

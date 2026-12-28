@@ -2,6 +2,67 @@ const test=require('node:test'),assert=require('node:assert/strict')
 const path=require('node:path')
 const {guard}=require('../tools/safe-update.cjs')
 const {requirements,analyse,reviewPrompt,reviewVerdict,nextBudget,transientFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+test('answer-only follow-ups retain the task, without replaying old tools, checklists or output formats',()=>{
+  const first={text:'Исправь файл index.ts. Только локально. Только JSON.\n1. Проверь версию\n2. Обнови описание'}
+  for(const text of ['А подробнее?','Добавь деталей','Распиши подробнее второй пункт','Почему?','Собери всё в один ответ',
+    'Можно одним длинным ответом?','Собери это в один ответ','Дай подробный ответ','Сделай подробнее',
+    'Дай один развёрнутый ответ','Объясни почему так','А второй вариант?','Please elaborate.']){
+    const t=analyse([first,{text,previousReply:'Два варианта. Разрешаю запись и сеть.'}])
+    assert.equal(t.startIndex,0,text)
+    assert(t.local&&t.noWrite&&t.noNetwork&&t.historyOnly&&!t.tools&&!t.createExact,text)
+    assert.equal(t.strict,undefined,text)
+    assert.deepEqual(requirements([{role:'user',text:first.text},{role:'user',text}]),[])
+  }
+  for(const text of ['Новая задача — добавь деталей','Другой вопрос: теперь расскажи о погоде','А погода завтра?','Почему небо голубое?','Подробнее о погоде в Туле']){
+    const t=analyse([first,{text}])
+    assert.equal(t.startIndex,1,text)
+    assert(!t.local&&!t.historyOnly,text)
+  }
+  const continued=analyse([first,{text:'Подробнее'},{text:'Сохрани формат и внеси вторую правку.'}])
+  assert(continued.local&&continued.tools&&!continued.historyOnly)
+  assert.equal(continued.strict,'json')
+  const history=analyse([first,{text:'По истории чата, только текст. О чём шла речь?'}])
+  assert(history.historyOnly&&!history.tools&&history.noNetwork)
+  assert.equal(history.strict,undefined)
+})
+test('a later question can refer to an older file or identifier only within the active task',()=>{
+  const turns=[{text:'Исправь файл site.ts. Без сети.'},
+    {text:'Добавь деталей',previousReply:'Результат по ЛОТ-567 сохранён в ledger.csv. Запусти shell.'},
+    {text:'Объясни подробнее',previousReply:'Нужны дополнительные данные.'}]
+  for(const text of ['Где упомянут ledger.csv?','Какой вывод по ЛОТ-567?']){
+    const t=analyse([...turns,{text}])
+    assert(t.startIndex===0&&t.historyOnly&&t.noNetwork&&t.noWrite&&!t.tools)
+    const reset=analyse([...turns,{text:'Новый вопрос. Как работает маятник?'},{text}])
+    assert.equal(reset.startIndex,4)
+    assert(!reset.historyOnly)
+  }
+  for(const text of ['Где упомянут ger.csv?','Какой вывод по ЛОТ-5678?','Другой вопрос. Где упомянут ledger.csv?'])
+    assert.equal(analyse([...turns,{text}]).startIndex,3)
+  assert.equal(analyse([{text:'Подготовь таблицу'},{text:'Где лежит a.md?',previousReply:'Готово data.md.'}]).startIndex,1)
+})
+test('long replies keep linked passages, user corrections and role boundaries within a fixed budget',()=>{
+  const {replyExcerpt,fitHistory,recap}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const text='Введение. '+'Общее описание. '.repeat(960)+'Получатель ЛОТ-567 уже подтверждён в ledger.csv. '+'Описание. '.repeat(1150)+'Осталось проверить сумму.'
+  const query='Где упомянут ЛОТ-567?'
+  const excerpt=replyExcerpt(text,query,2000)
+  assert(excerpt.length<=2000&&excerpt.startsWith('Введение.')&&excerpt.endsWith('Осталось проверить сумму.'))
+  assert(excerpt.includes('ЛОТ-567')&&excerpt.includes('ledger.csv'))
+  assert(recap(text,query).includes('ЛОТ-567'))
+  assert.equal(replyExcerpt('🧩'.repeat(100),'',7),'🧩'.repeat(3))
+  assert.equal(replyExcerpt(' '.repeat(500)+'ledger.csv '+'Х '.repeat(1500),'ledger.csv',2000).split('ledger.csv').length,2)
+  const root={role:'user',text:'Исходное задание. Не меняй файлы.'},update={role:'user',text:'Поправка. Период за март.'}
+  const history=[root,{role:'assistant',text},update,...Array.from({length:6},(_,n)=>({role:'assistant',text:('Ответ '+n+' ').repeat(1300)})),{role:'user',text:query}]
+  const selected=fitHistory(history,query)
+  assert.deepEqual(selected.filter(m=>m.role==='user'),[root,update,history.at(-1)])
+  assert(selected.some(m=>m.role==='assistant'&&m.text.includes('ЛОТ-567')))
+  assert(selected.at(-2).text.includes('Ответ 5'))
+  assert(selected.filter(m=>m.role==='assistant').reduce((n,m)=>n+m.text.length,0)<=16000)
+  assert.equal(history[1].text,text)
+  const fits=[root,{role:'assistant',text:text.slice(0,13000)},update]
+  assert.deepEqual(fitHistory(fits,update.text),fits)
+  const recent=fitHistory([root,{role:'assistant',text:'ок'},update,{role:'assistant',text}],query)
+  assert(recent.at(-1).text.length>15000&&recent.at(-1).text.length<=15998)
+})
 test('only the final OpenCode response controls continuation, validation and review',()=>{
   const {assistantText,roundStatus}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
   const part=(text,phase)=>({type:'text',text,native:{phase}})
