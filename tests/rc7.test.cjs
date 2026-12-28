@@ -72,6 +72,12 @@ test('adaptive resources respect the explicit ceiling and reserve the last call 
   assert.throws(()=>policy({maxRequests:25}))
   assert.throws(()=>policy({maxChildSeconds:601}))
 })
+test('review time is independent from a shorter execution deadline, with a two-minute maximum',()=>{
+  const {reviewTimeoutMs}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  assert.equal(reviewTimeoutMs(policy({maxChildSeconds:2})),120000)
+  assert.equal(reviewTimeoutMs(policy({maxReviewSeconds:7})),7000)
+  for(const maxReviewSeconds of [0,121,0.5,'10'])assert.throws(()=>policy({maxReviewSeconds}))
+})
 test('automatic continuation has an opt-in task ceiling and never escalates a restricted route',()=>{
   const enabled=policy({maxRequests:24,maxTaskRequests:72})
   const task=analyse([{text:'Сделай полное обновление сайта.'}])

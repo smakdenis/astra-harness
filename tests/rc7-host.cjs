@@ -58,6 +58,27 @@ async function main(){
         answer='{"verdict":"fail","defects":["Уточни границы проверки"]}'
       else if(mode.startsWith('round-recheck')&&!review&&!input.tools?.length&&messages.includes('Уточни только отчёт'))
         answer='Охват уточнён. Проверена локальная сборка.'
+      else if(mode.startsWith('round-proof-')){
+        const timed=mode==='round-proof-timeout'
+        if(review){
+          if(timed)await delay(2400)
+          if(mode==='round-proof-changed')await fs.writeFile(path.join(project,'named.txt'),'changed during review')
+          answer='{"verdict":"pass","defects":[]}'
+        }else if(mode==='round-proof-read'){
+          if(step<2)tool={name:'read',arguments:JSON.stringify({path:step?'second.txt':'named.txt'})}
+          else if(step===2){step++;return}
+          else answer='BLUE RED'
+        }else if(!step)tool={name:'glob',arguments:JSON.stringify({pattern:'**/*.txt'})}
+        else if(timed&&step===1){step++;return}
+        else if(step===(timed?2:1)){
+          if(mode!=='round-proof-only')tool={name:'read',arguments:JSON.stringify({path:path.join(project,'named.txt'),...(mode==='round-proof-partial'?{limit:1}:{})})}
+          else answer='BLUE'
+        }else if(timed&&step===3)tool={name:'read',arguments:JSON.stringify({path:'second.txt'})}
+        else{
+          if(mode==='round-proof-stale')await fs.writeFile(path.join(project,'named.txt'),'never seen by the worker')
+          answer=timed?'BLUE RED':'BLUE'
+        }
+      }
       else if(mode.startsWith('round-deadline')){
         const create={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+mode+'.txt\n+first\n*** End Patch'})}
         if(review){
@@ -600,13 +621,16 @@ async function main(){
     assert.match(pair.out,/Astra Auto · выполнено.*автопродолжений 1/,pair.out)
     const evidence=calls.at(-1)
     assert.equal(evidence.model,'judge')
-    const request=JSON.parse(evidence.messages).find(m=>m.role==='user')
-    const content=typeof request.content==='string'?request.content:request.content.find(p=>p.type==='text').text
-    const receipt=JSON.parse(content.slice(content.indexOf('{"task":')))
+    function reviewData(call){
+      const request=JSON.parse(call.messages).find(m=>m.role==='user')
+      const content=typeof request.content==='string'?request.content:request.content.find(p=>p.type==='text').text
+      return JSON.parse(content.slice(content.indexOf('{"task":')))
+    }
+    const receipt=reviewData(evidence)
     assert.equal(receipt.readOnly,true)
     assert.deepEqual(receipt.steps,[
-      {operations:[{tool:'read',paths:['first.txt']}],beforeContinue:'[ASTRA_CONTINUE] Первый файл прочитан.'},
-      {operations:[{tool:'read',paths:['second.txt']}]}
+      {operations:[{tool:'read',paths:['first.txt'],reply:1}],beforeContinue:'[ASTRA_CONTINUE] Первый файл прочитан.'},
+      {operations:[{tool:'read',paths:['second.txt'],reply:1}]}
     ])
     console.log('ROUNDS_OK reviewer receives ordered verified reads and the exact boundary between stages')
     const follow=calls.length
@@ -616,6 +640,42 @@ async function main(){
     assert.match(more.out,/Astra Auto · выполнено/,more.out)
     assert.equal(calls.at(-1).model,'judge')
     assert(calls.at(-1).messages.includes('observedFiles'))
+    await scenario('round-proof-timeout',{maxChildSeconds:2})
+    await fs.writeFile(path.join(project,'proof-private.txt'),'hidden search result')
+    await fs.writeFile(path.join(project,'named.txt'),'BLUE\nline two\n')
+    const proofStart=calls.length
+    const proof=await prompt('Прочитай файлы named.txt и second.txt по очереди. Только чтение, без сети. Сравни первые строки.')
+    assert.match(proof.out,/Astra Auto · выполнено.*автопродолжений 1/,proof.out)
+    assert.equal((await api('/api/session/'+proof.id+'/context')).data.filter(m=>m.type==='user').length,1)
+    const flow=calls.slice(proofStart)
+    assert.deepEqual(flow.map(c=>c.model),['worker','worker','worker','worker','worker','judge'])
+    assert.equal(flow.at(-1).tools,0)
+    assert.doesNotMatch(flow.at(-1).messages,/proof-private|hidden search result/)
+    const logged=reviewData(flow.at(-1))
+    assert.equal(logged.readOnly,true)
+    assert.equal(logged.workerModel,'fixture/worker#high')
+    assert.deepEqual(logged.observedFiles.map(f=>f.path),['named.txt','second.txt'])
+    assert.deepEqual(logged.steps,[
+      {operations:[{tool:'glob',reply:1}],timeout:true},
+      {operations:[{tool:'read',paths:['named.txt'],reply:1},{tool:'read',paths:['second.txt'],reply:2}]}
+    ])
+    mode='round-proof-read';step=0
+    const afterReads=await prompt('Прочитай файлы named.txt и second.txt по одному разу. Только чтение, без сети. Сравни первые строки.')
+    assert.match(afterReads.out,/Astra Auto · выполнено.*автопродолжений 1/,afterReads.out)
+    assert.equal(calls.filter(c=>c.mode===mode).length,5)
+    assert.deepEqual(reviewData(calls.at(-1)).steps,[
+      {operations:logged.steps[1].operations,timeout:true},
+      {operations:[]}
+    ])
+    for(const test of ['only','partial','stale','changed']){
+      mode='round-proof-'+test;step=0
+      await fs.writeFile(path.join(project,'named.txt'),'BLUE\nline two\n')
+      const rejected=await prompt('Прочитай файл named.txt. Какое первое слово? Только чтение, без сети.')
+      assert.doesNotMatch(rejected.out,/Astra Auto · выполнено/,rejected.out)
+      assert.doesNotMatch(calls.at(-1).messages,/never seen by the worker|proof-private|hidden search result/)
+      if(test!=='changed')assert(!calls.at(-1).messages.includes('observedFiles'))
+    }
+    console.log('V216_EVIDENCE_OK timeout, ordered reads, private discovery, independent deadline, stale and incomplete evidence blocked')
     await scenario('round-progress',{maxTaskRequests:120,detailedReports:false})
     const liveProgress=await prompt('Исправь файл round-progress.txt в проекте и проверь результат.')
     assert.match(liveProgress.out,/\n\nAstra Auto · выполнено · worker · проверка judge$/,liveProgress.out)
@@ -781,7 +841,7 @@ async function main(){
         assert.doesNotMatch(audit.out,/Astra Auto · выполнено/)
       }
       console.log('V213_COPY_OK added worksheet checked, no private values, empty and stale copies rejected')
-      await scenario('round-deadline',{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      await scenario('round-deadline',{maxChildSeconds:2,maxReviewSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const taskFor=()=> 'Исправь файл '+mode+'.txt в проекте и проверь результат.'
       const currentCalls=()=>calls.filter(c=>c.mode===mode)
       const resumedJob=await prompt(taskFor())
@@ -791,6 +851,8 @@ async function main(){
       assert.match(currentCalls()[2].messages,/first/)
       assert.match(currentCalls()[2].messages,/тайм-аут/iu)
       assert.match(currentCalls().at(-1).messages,/observedFiles.*second/)
+      assert.deepEqual(reviewData(currentCalls().at(-1)).steps.map(s=>[!!s.timeout,s.operations.map(op=>op.tool)]),
+        [[true,['patch']],[false,['patch']]])
       assert.equal(await fs.readFile(path.join(project,mode+'.txt'),'utf8'),'second\n')
       mode='round-deadline-stale';step=0
       const changed=await prompt(taskFor())

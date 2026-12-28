@@ -12,7 +12,7 @@ import {homedir} from "node:os"
 import {requirements,nextBudget,transientFailure,printedTool,contextMissing,taskFeedback,resumeRequest,workbookDecodeError,missingWorkbookLibrary,completeSource,siteImplementation,siteMessages,workerActivity,desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,taskLimit,roundStatus,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,type Sample} from "./research"
 import type {Ref,Task,UserTurn,Policy,Candidate,Observation} from "./core"
-import {assistantText as textFrom,replacedSourceReads} from "./core"
+import {assistantText as textFrom,replacedSourceReads,reviewTimeoutMs} from "./core"
 
 // Only explicit user project declarations, never tool output or assistant text.
 // This check is advisory admission control. Native filesystem permissions still apply.
@@ -62,6 +62,9 @@ type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:stri
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={retries?:number;stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
 type Ledger={v:1;sessionID:string;accepted:boolean;attempts:Attempt[]}
+// Use the very same controller instructions when recognizing archived steps.
+const nextStep="Продолжай исходную задачу в этой же сессии с первого незавершённого шага."
+const resumeAfterTimeout="Истёк тайм-аут ответа. "+nextStep+" Сохрани все ограничения и формат. Учитывай подтверждённые операции в истории, не повторяй команды и сделанные записи. Если работа уже готова, заверши проверку и дай итог."
 // Retain fingerprints only in memory. Ignore presentation fields such as
 // shell descriptions and timeouts when guarding against a repeated command.
 function operationKey(root:string,tool:string,input:any){
@@ -948,7 +951,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           if(expired()||r.cancelled)break
         }
       }
-      const deadline=review?Math.min(120000,r.limits.timeoutMs):r.limits.timeoutMs
+      // Short execution windows must not cut off a separate, tool-free review.
+      const deadline=review?reviewTimeoutMs(r.policy):r.limits.timeoutMs
       const ceiling=taskLimit(r.task,r.policy)
       if(!review&&!r.repair&&!r.owner&&r.phase!=="concept"&&ceiling>resources(r.task,r.policy).requests)
         r.ceiling=r.handoff?.remaining??ceiling
@@ -1002,8 +1006,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
               (r.completedOps?.size??0)+(r.shellCount??0)===r.mutations)
           const check:Round=r.round??{parent:parent.id,revisions:new Map(r.confirmed),seen,end:r.limits.worker,closeAt:0,closing:false}
           const current=await loadPolicy()
-          if(!safe||!next||aborted.size>=2||current.maxRequests<r.policy.maxRequests||
-             (current.maxChildSeconds??600)<(r.policy.maxChildSeconds??600)){
+          const reduced=review?reviewTimeoutMs(current)<reviewTimeoutMs(r.policy):
+            (current.maxChildSeconds??600)<(r.policy.maxChildSeconds??600)
+          if(!safe||!next||aborted.size>=2||current.maxRequests<r.policy.maxRequests||reduced){
             r.stopRounds=true;throw e
           }
           if(r.bookPlan&&!await unchanged(parent,r.bookPlan.source)||!await currentFiles(check)){
@@ -1029,7 +1034,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           await checkpoint(r)
           turnText=review?
             "Истёк тайм-аут рецензии. Заверши только проверку исходного ответа по уже полученным данным. Сохрани требуемый формат вердикта.":
-            "Истёк тайм-аут ответа. Продолжай исходную задачу в этой же сессии с первого незавершённого шага. Сохрани все ограничения и формат. Учитывай подтверждённые операции в истории, не повторяй команды и сделанные записи. Если работа уже готова, заверши проверку и дай итог."
+            resumeAfterTimeout
           continue
         }
         finally{if(timer)clearTimeout(timer)}
@@ -1063,7 +1068,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(blocked){r.stopRounds=true;r.issue=blocked;break}
         await checkpoint(r)
         if(r.cancelled)throw Error("cancelled")
-        turnText="Продолжай исходную задачу в этой же сессии с первого незавершённого шага. Сохрани все ограничения. Сверь уже выполненное по истории инструментов и текущим файлам. Не повторяй сделанные изменения и команды. После новых правок снова проверь изменившийся результат. Заверши работу и проверь результат. При необходимости следующего этапа используй [ASTRA_CONTINUE] и укажи следующий шаг. Не выдавай промежуточный итог за готовый результат."+
+        turnText=nextStep+" Сохрани все ограничения. Сверь уже выполненное по истории инструментов и текущим файлам. Не повторяй сделанные изменения и команды. После новых правок снова проверь изменившийся результат. Заверши работу и проверь результат. При необходимости следующего этапа используй [ASTRA_CONTINUE] и укажи следующий шаг. Не выдавай промежуточный итог за готовый результат."+
           (building?" Перейди к реализации по уже найденным материалам. Внеси первую рабочую правку и проверь её. Если есть реальная преграда, сообщи о ней.":"")+
           (activity.unfinished?" Оболочка не получила оборванную команду. Сначала сверь текущие файлы. Разбей недостающую часть на небольшие действия. Не повторяй ранее исполненные команды.":"")+
           (activity.unapplied?" Оборванный patch не применён. Сначала сверь файлы. Внеси недостающие правки маленькими законченными частями.":"")+
@@ -1352,18 +1357,26 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const messages=await workerLog(parent,childID)
     const tools=workerActivity(messages,discovery).final
     const paths=new Set<string>()
+    const reads=new Map<string,typeof tools>()
+    const localName=(file:string)=>relative(parent.location.directory,resolve(parent.location.directory,file))
     for(const t of tools){
       if(t.state.status!=="completed")return
       if(readRequest!==undefined){
-        // Only share a small, explicitly named project file with a same-provider
-        // reviewer. Never promote discovery, partial reads or shell output to proof.
+        // A native lookup may precede a read. Never use its arguments or
+        // matches to authorize a file, or send them to the reviewer.
+        if(t.providerExecuted)return
+        if(t.name==="glob")continue
         if(t.name!=="read")return
         const input=t.state.input as Record<string,unknown>
         const file=input.path??input.filePath
         if(typeof file!=="string"||input.limit!==undefined||input.offset!==undefined)return
-        const name=relative(parent.location.directory,resolve(parent.location.directory,file))
-        if(!name||!readRequest.split(/[\s"'«»,;:]+/u).some(word=>word.replace(/[.!?]$/u,"")===name))return
-        paths.add(file)
+        const name=localName(file)
+        if(!name||isAbsolute(name)||name===".."||name.startsWith(".."+sep)||
+           !readRequest.split(/[\s"'«»,;:\x60]+/u).some(word=>word.replace(/[.!?]$/u,"")===name))return
+        paths.add(name)
+        const receipts=reads.get(name)??[]
+        receipts.push(t)
+        reads.set(name,receipts)
         continue
       }
       if(["read","list","glob","grep"].includes(t.name))continue
@@ -1389,6 +1402,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     for(const name of paths){
       const artifact=await readEvidence(parent,name)
       if(!artifact)return
+      // Check every native receipt, including repeated reads and aliases,
+      // against the same snapshot both before and after the review.
+      if(readRequest!==undefined&&(artifact.path!==name||!reads.get(name)?.every(t=>completeSource(t,artifact.text))))return
       artifacts.push(artifact)
     }
     // A reviewer comparing a derived file needs its source, too. Never fetch
@@ -1412,23 +1428,26 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     // Give the reviewer the order of native operations on the same approved
     // files. Never copy reasoning, arbitrary tool arguments or shell output.
-    const starts=messages.flatMap((m,i)=>m.type==="user"?[i]:[])
-    const names=new Map([...paths].map((path,i)=>[path,artifacts[i].path]))
-    const steps=starts.length>1&&starts.length<=10&&starts.slice(1).every(i=>{
-      const m=messages[i]
-      return m.type==="user"&&m.text.startsWith("Продолжай исходную задачу в этой же сессии")
-    })?starts.map((start,i)=>{
-      const replies=messages.slice(start+1,starts[i+1]).filter(m=>m.type==="assistant")
-      const operations=replies.flatMap(m=>m.content.flatMap(t=>{
+    const replies=messages.filter(m=>m.type==="assistant")
+    const workerModel=replies[0]?.model&&refKey(replies[0].model)
+    if(!workerModel||replies.some(m=>!m.model||refKey(m.model)!==workerModel))return
+    const starts=messages.flatMap((m,i)=>m.type==="user"?[{at:i,text:m.text}]:[])
+    if(!starts.length||starts.length>10||starts.slice(1).some(s=>s.text!==resumeAfterTimeout&&!s.text.startsWith(nextStep)))return
+    const names=new Map([...paths].map((path,i)=>[localName(path),artifacts[i].path]))
+    const steps=starts.length>1||readRequest!==undefined?starts.map(({at},i)=>{
+      const next=starts[i+1]
+      const stage=messages.slice(at+1,next?.at).filter(m=>m.type==="assistant")
+      const operations=stage.flatMap((m,j)=>m.content.flatMap(t=>{
         if(t.type!=="tool"||t.state.status!=="completed")return []
-        const paths=toolRecord(t)?.paths.map(path=>names.get(path)).filter(Boolean)
-        return paths?.length?[{tool:t.name,paths}]:[]
+        const paths=toolRecord(t)?.paths.map(path=>names.get(localName(path))).filter(Boolean)
+        if(!paths?.length&&!(readRequest!==undefined&&t.name==="glob"))return []
+        return [{tool:t.name,reply:j+1,paths:paths?.length?paths:undefined}]
       }))
-      const answer=replies.at(-1)
-      const beforeContinue=i<starts.length-1&&answer?.finish==="stop"?textFrom(answer).trim().slice(0,400):undefined
-      return {operations,beforeContinue}
+      const answer=stage.at(-1)
+      if(next?.text===resumeAfterTimeout)return {operations,timeout:true}
+      return {operations,beforeContinue:next&&answer?.finish==="stop"?textFrom(answer).trim().slice(0,400):undefined}
     }):undefined
-    return {observedFiles:artifacts,sourceFiles:sources.length?sources:undefined,steps}
+    return {observedFiles:artifacts,sourceFiles:sources.length?sources:undefined,workerModel,steps}
   }
   // A new user-authorized turn may pick up a confirmed idle checkpoint.
   // Never re-open an old child or carry forward its permissions.
