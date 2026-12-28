@@ -1,5 +1,5 @@
 // Fixed, provider-free trials. No code generation, policy writes or user transcripts.
-import {analyse,executionPrompt,inventory,policy,preview,VERSION,type Candidate,type Policy} from "./core.ts"
+import {analyse,complexity,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
 import {released,directionFor,type Rules} from "./creative.ts"
 import {createHash} from "node:crypto"
 
@@ -110,8 +110,71 @@ export function compatibility(pool:Candidate[],p:Policy){
   })}
 }
 
-type Attempt={stage?:string;role:string;requested:string;actual:string|null;requests:number;
+type Attempt={stage?:string;role:string;requested:string;actual:string|null;requests:number;retries?:number;
   tokens:{input:number;output:number;reasoning:number;cache:{read:number;write:number}}|null}
+
+// Adapt only the first call of standalone, fully constrained tasks. An accepted
+// format is evidence about syntax, never a factual vote or a reviewer's score.
+export function learningScope(t:Task,p:Policy){
+  if(p.research===false||t.goal!==t.last||t.historyOnly||t.statusOnly||t.stopped||t.risk||t.solo||t.independent||
+    t.tools||t.createExact||t.creative||t.choice||t.avoid||t.modalities.length||t.fullLog||wantsReview(t))return
+  const exact=t.expected!==undefined
+  if(exact?p.localExact:!t.strict)return
+  const shape=t.strict==="json"?(t.container??"json")+(t.closedKeys?"-closed":t.requiredKeys?.length?"-keys":""):
+    t.strict==="number"?(t.integer?"integer":"number"):"value"
+  return [t.kind,complexity(t),exact?"exact":"format",shape,/\d/u.test(t.goal)?"digits":"plain"].join("/")
+}
+type Feedback={scope:string;first:string;correctedBy?:string;withdrawn?:true}
+const fingerprint=(c:Candidate,p:Policy)=>hash([VERSION,refKey(c.ref),c.alias,c.local,c.subscription??false,p]).slice(0,24)
+type Step={ref:string;result:string}
+export function verifiedFeedback(task:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,adapted=false):Feedback|undefined{
+  const scope=learningScope(task,p)
+  if(!scope)return
+  if(adapted&&!accepted){
+    const a=attempts[0]
+    const failed=pool.find(c=>refKey(c.ref)===a?.actual)
+    if(failed&&a.actual===a.requested&&a.role==="worker"&&a.stage==="execution"&&a.requests>0)
+      return {scope,first:fingerprint(failed,p),withdrawn:true}
+    return
+  }
+  if(!accepted||trace.length<1||trace.length>2||attempts.length!==trace.length||
+     trace.at(-1)?.result!=="format-pass"||trace.length===2&&trace[0].result!=="rejected")return
+  const models:Candidate[]=[]
+  for(const [i,a] of attempts.entries()){
+    const c=pool.find(c=>refKey(c.ref)===a.requested)
+    if(!c||a.role!=="worker"||a.stage!=="execution"||a.actual!==a.requested||a.actual!==trace[i].ref||
+      a.requests!==1||a.retries)return
+    models.push(c)
+  }
+  const [first,other]=models
+  if(other&&(first.ref.providerID!==other.ref.providerID||first.alias===other.alias))return
+  return {scope,first:fingerprint(first,p),...(other?{correctedBy:fingerprint(other,p)}:{})}
+}
+
+export function adaptiveRoute(task:Task,p:Policy,pool:Candidate[],rows:Sample[]){
+  const scope=learningScope(task,p)
+  if(!scope)return
+  const ranking=select(pool,task,p).ranked
+  const base=ranking[0]
+  if(!base)return
+  const a=base.candidate,source=fingerprint(a,p)
+  const history=rows.slice(-200).flatMap(row=>row?.feedback?.scope===scope&&
+    (row.accepted===true||row.adapted&&row.feedback.withdrawn)?[row.feedback]:[])
+  if(history.length<3)return
+  for(const option of ranking.slice(1)){
+    const b=option.candidate
+    if(b.ref.providerID!==a.ref.providerID||b.alias===a.alias||a.local!==b.local||
+      a.subscription!==b.subscription||a.ref.variant!==b.ref.variant||option.preference!==base.preference||
+      (a.price!==b.price&&(a.price===undefined||b.price===undefined||b.price>a.price)))continue
+    const target=fingerprint(b,p)
+    // Never resurrect pre-failure evidence after one more corrected call.
+    const reset=history.findLastIndex(f=>f.first===target&&(!!f.correctedBy||!!f.withdrawn))
+    const recent=history.slice(reset+1).filter(f=>f.first===source&&!f.withdrawn).slice(-5)
+    const corrections=recent.filter(f=>f.correctedBy===target).length
+    if(corrections<3||recent.at(-1)?.correctedBy!==target)continue
+    return {from:base.key,to:option.key,scope,corrections,observed:recent.length}
+  }
+}
 export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elapsed:number){
   const counts=new Set<string>()
   let requests=0,total=0,cached=0,complete=true,retries=0,reviews=0
@@ -136,7 +199,7 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
   return {kind,accepted,ms:Math.max(0,elapsed),requests,retries,reviews,routes:[...routes],
     tokens:complete?total:null,uncached:complete?total-cached:null}
 }
-export type Sample=ReturnType<typeof measurement>
+export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean}
 export function statistics(rows:Sample[]){
   const byKind:Record<string,number>={},byRoute:Record<string,number>={}
   let accepted=0,requests=0,retries=0,reviews=0,knownTokens=0,knownUncached=0,incomplete=0,ms=0
@@ -149,5 +212,6 @@ export function statistics(rows:Sample[]){
     else{knownTokens+=r.tokens;knownUncached+=r.uncached}
   }
   return {turns:rows.length,accepted,unaccepted:rows.length-accepted,requests,retries,reviews,
+    corrections:rows.filter(r=>r.feedback?.correctedBy).length,adapted:rows.filter(r=>r.adapted).length,
     knownTokens,knownUncached,incomplete,ms,byKind,byRoute,qualityMeasured:false,savingsPct:null}
 }

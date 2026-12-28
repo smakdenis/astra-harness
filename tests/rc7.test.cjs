@@ -301,6 +301,18 @@ test('only pre-apply truncation is recoverable; all named files need later posit
   assert.equal(log.parts.length,0)
   assert(toolFailure(log.final))
   const partial=[cut(),ok('Update','nav.ts')]
+  assert.equal(workerActivity(partial).replacedPatches,0)
+  const complete=[...partial,ok('Add','page.ts')]
+  assert.equal(workerActivity([cut(),...complete]).replacedPatches,2)
+  const incomplete=cut()
+  const input=JSON.stringify(incomplete.content[0].state.input)
+  incomplete.content[0].state.error={type:'tool.input-incomplete',message:'Rejected\n\nInput excerpt (first '+input.length+' of '+input.length+' characters):\n'+input}
+  const transport=workerActivity([incomplete,...complete.slice(1)])
+  assert.equal(transport.replacedPatches,0)
+  assert.equal(toolFailure(transport.final),undefined)
+  const remote=cut()
+  remote.content[0].providerExecuted=true
+  assert(toolFailure(workerActivity([remote,...complete.slice(1)]).final))
   assert(toolFailure(workerActivity(partial).final))
   assert(toolFailure(workerActivity([...partial,ok('Add','page.ts','other.ts')]).final))
   assert.equal(toolFailure(workerActivity([...partial,ok('Add','page.ts')]).final),undefined)
@@ -363,4 +375,66 @@ test('a source comparison requires a complete native numbered read matching the 
   assert(!completeSource({...record,name:'shell'},'Item one\nItem two\n'))
   record.state.metadata.truncated=true
   assert(!completeSource(record,'Item one\nItem two\n'))
+})
+
+test('explicit site builds keep file tools, obey shell and network exclusions, and do not inherit approval',()=>{
+  const {allowedTool,siteImplementation}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const prompt='Создай на диске полностью рабочий сайт для фотографий. Запиши index.html и app.js. Работа без shell, сети, установки пакетов и деплоя.'
+  const t=analyse([{text:prompt}])
+  assert(siteImplementation(t,prompt))
+  assert(t.noShell&&t.noNetwork&&allowedTool(t,'patch')&&!allowedTool(t,'shell'))
+  for(const text of ['Создай сайт в index.html. Без shell.','Build a photo website in index.html without shell.',
+    'Создай сайт в index.html. Не запускай команды shell.', 'Build a website in index.html. Do not use the shell.',
+    'Build a website in index.html. Do not run shell commands.']){
+    const a=analyse([{text},{text:'Продолжай'}])
+    assert(a.noShell&&!allowedTool(a,'shell'))
+    assert(siteImplementation(a,text))
+  }
+  for(const extra of [' Сначала план.',' Только анализ.',' После подтверждения.']){
+    assert(!siteImplementation(t,prompt+extra))
+  }
+  for(const goal of ['Опиши сайт для фотографий','Проверь сайт и дай отчёт','Создай макет для сайта в письме',
+    'Создай ТЗ на сайт в файле brief.md','Создай план работ на сайт в plan.md','Build a plan for the website in plan.md']){
+    assert(!siteImplementation({...t,goal},goal))
+  }
+})
+
+
+test('explicit approval before writing blocks site edits and commands',()=>{
+  const {allowedTool,siteImplementation}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  for(const text of ['Создай сайт в index.html. Жди моего согласования перед записью.',
+    'Build a site in index.html. Wait for approval before writing.']){
+    const t=analyse([{text}])
+    assert(!siteImplementation(t,text))
+    for(const action of ['shell','patch','write','edit'])assert(!allowedTool(t,action))
+  }
+})
+
+test('a direct website request can start implementation without naming files',()=>{
+  const {allowedTool,siteImplementation}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  for(const text of ['Сделай в опенкоде сайт для публикации фотографий','Сделай в OpenCode сайт','Создай сайт','Create a website']){
+    const t=analyse([{text}])
+    assert(t.tools&&t.complex&&t.creative?.mixed&&siteImplementation(t,text),text)
+    assert(allowedTool(t,'patch'))
+    assert.equal(t.goal,text)
+  }
+  for(const text of ['Сделай макет сайта','Сделай дизайн сайта','Обсудим, как сделать сайт в OpenCode?',
+    '«Сделай в опенкоде сайт для публикации фотографий»','Переведи: Сделай сайт','Сделай сайт?',
+    'Сделай сайт. Сначала план.','Создай сайт в index.html. Только макет.','Сделай сайт без записи.',
+    'Сделай сайт, пока только обсуждаем.','Сделай сайт в OpenCode. Жди моего согласования.',
+    'Сделай в OpenCode сайт. После моего подтверждения.','Build a website mockup','Build a website. Plan only.']){
+    const t=analyse([{text}])
+    assert(!siteImplementation(t,text),text)
+    for(const action of ['shell','patch','write','edit'])assert(!allowedTool(t,action),text)
+  }
+})
+
+test('preserving features does not turn a requested website redesign into pure engineering',()=>{
+  const text='Сделай дизайн сайта более премиальным и внеси изменения в код. Сохрани текущий стиль и все функции.'
+  const t=analyse([{text}])
+  assert(t.tools&&t.creative?.mixed&&t.creative.domain==='visual')
+  assert.equal(t.goal,text)
+  assert(!analyse([{text:'Сделай дизайн сайта более премиальным. Сохрани текущий стиль и все функции.'}]).tools)
+  assert(!analyse([{text:'Исправь алгоритм и внеси изменения в код. Сохрани все функции.'}]).creative)
+  assert(!analyse([{text:text+' Сначала согласуй макет.'}]).tools)
 })

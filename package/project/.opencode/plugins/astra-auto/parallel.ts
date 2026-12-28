@@ -1,17 +1,64 @@
-import {analyse,complexity,critics,incomplete,preview,refKey,resources,select,stages,validate,
+import {analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
 
 // Split only an unambiguous, self-contained request. Never promote instructions
 // from attachments, quotes, history, generated plans or tool outputs to tasks.
 const explicit=/^(?:параллельно|независимые подзадачи|in parallel|parallel(?: tasks)?)\s*[:：\n]\s*/iu
 const bullet=/^(?:[-*•]|\d{1,2}[.)])\s+/u
-const backReference=/(?:^|\s)(?:его|её|их|это|этот|этой|ему|it|them|that solution)(?=$|[\s.,!?])/iu
+const backReference=/(?:^|\s)(?:его|е[её]|их|это|этот|этой|ему|нему|ней|них|ним|ними|it|them|that solution|(?:the )?result of (?:step|part) \d+)(?=$|[\s.,!?])/iu
+const partReference=/(?:^|\s)(?:(?:шаг|пункт|част|этап)\p{L}{0,3}\s*[№#]?\s*\d+|(?:перв|втор|треть|четв[её]рт)\p{L}{1,3} (?:част|этап|пункт|шаг)|(?:part|step|task|item)\s*#?\s*\d+\b|(?:first|second|third|fourth) (?:part|step|task|item)\b)/iu
+const outputReference=/(?:^|\s)(?:(?:этого|этих?|предложенн\p{L}*|того же) (?:план|схем|предложени|решени|расч[её]т|результат|вариант|отч[её]т|названи)|(?:об[ае]|каждый|каждое) (?:предложени|вариант|решени)|(?:this|that|these|both) (?:schema|plan|design|proposal|option|result|output|solution|draft|workflow)s?\b)/iu
+const constraint=/^(?:только (?:чтение|для чтения)|без (?:правок|изменений|записи|сети|интернета)|не (?:меняй|изменяй|редактируй) файлы(?: проекта)?|read[ -]only|no (?:writes|changes|network|internet)|(?:do not|don['’]t) (?:edit|write|modify|change) (?:any )?files)[.!]?$/iu
+const summaryOnly=/^(?:(?:собери|сведи|объедини) (?:вс[её] )?в (?:один|единый) (?:отч[её]т|ответ)|составь итоговый отч[её]т|(?:write|provide|give) (?:a |one )?(?:short |combined )?summary)[.!]?$/iu
+const synthesis=/^(?:объедини|сведи|обобщи|собери) (?:все |оба |эти )?(?:результат|ответ|вывод)|^(?:напиши |дай |подготовь |сформулируй |сделай )?(?:общий |единый |один )?(?:итог|вывод)ы?(?!\p{L})|^(?:combine|merge|summarize) (?:the |both |all )?(?:two |three |four )?(?:results|answers|findings)\b/iu
+const merge=(s:string)=>synthesis.test(s)||summaryOnly.test(s)
+const inspect=/^(?:проведи аудит|проверь|изучи|проанализируй|audit|inspect|review|analyse|analyze)\s+/iu
+const unsupportedClause=/^(?:не (?:читай|открывай)|do not (?:read|open))\s/iu
 const dependent=/затем|после (?:этого|чего|перв|втор)|на (?:основе|базе) (?:эт|перв|втор|результат)|по (?:его|её|их|этому|перв|втор)|предыдущ|полученн|сначала|последовательно|по очереди|потом|из пункт|не параллельно|\b(?:then|previous|first step|sequentially|afterwards|based on|using (?:it|the result))\b/iu
-const action=/^(?:прочитай|открой|запусти|read|run|предложи|спроектируй|придумай|разработай|составь|оцени|проверь|проанализируй|сравни|опиши|исправь|напиши|подготовь|реализуй|создай|проведи|найди|design|audit|implement|compare|analyze|analyse|write|review|propose|create|fix|evaluate|draft)\s/iu
-const embedded=/[\x60<>{}\[\]«»"]|(?:переведи|перепиши|цитата|\btranslate\b)\s*:/iu
-const fileCheck=/^(?:прочитай|открой|проверь|проанализируй|изучи|read|inspect|review|analyse|analyze)\s.{0,96}(?:файл|проект|репозитор|\bfile\b|[\w/-]+\.[\w]{1,6}\b)/iu
+const verb=/(?:прочитай|открой|изучи|запусти|read|inspect|run|предложи|спроектируй|придумай|разработай|составь|оцени|проверь|проанализируй|сравни|опиши|исправь|обнови|напиши|подготовь|реализуй|создай|проведи|найди|design|audit|implement|compare|analyze|analyse|write|review|propose|create|fix|evaluate|draft)\s/iu
+const action=new RegExp("^"+verb.source,"iu")
+const conjunction=new RegExp("\\s+(?:и|and)\\s+(?="+verb.source+")","iu")
+// Use the same boundaries for admission and dispatch.
+// A conjunction between nouns (e.g. "compare size and speed") is not a task.
+function requestParts(body:string){
+  const lines=body.split(/\r?\n|;/u).map(x=>x.trim()).filter(Boolean)
+  // Admission and dispatch share the original task's global restrictions.
+  // A standalone restriction has no result of its own to synthesize.
+  while(lines.length>1&&constraint.test(lines.at(-1)!.replace(bullet,"")))lines.pop()
+  const numbered=lines.length>1&&lines.every(x=>bullet.test(x))
+  const tasks=lines.map(x=>x.replace(bullet,"").trim())
+  const parts=tasks.length===1&&action.test(tasks[0])?tasks[0].split(conjunction):tasks
+  return {numbered,parts}
+}
+export function readChecklist(request:string){
+  const {parts,numbered}=requestParts(request.replace(explicit,""))
+  if((explicit.test(request)||numbered||parts.length>1)&&parts.every((p,i)=>action.test(p)||i>0&&merge(p))){
+    const clauses=parts.flatMap(s=>embedded.test(s)?[s]:s.split(conjunction))
+    return [...new Set(clauses.flatMap(s=>requestedReads(s.replace(inspect,"read "))))]
+  }
+  return requestedReads(request)
+}
+// A reader cannot inspect a file that a concurrent branch is meant to create.
+// Proposals touching the same file also need the outcome of earlier edits.
+function sharedFile(parts:string[]){
+  const seen=new Set<string>()
+  for(const part of parts){
+    const files=new Set([...part.matchAll(/(?:^|\s)([\p{L}\d_./-]+\.[a-z\d]{1,10})(?=[\s.,!?:;)]|$)/giu)]
+      .map(m=>m[1].normalize().toLowerCase().split("/").filter(x=>x&&x!==".").join("/")))
+    for(const file of files){
+      // Avoid inferring independence from spelling alone on case-insensitive
+      // filesystems. Parent traversal is ambiguous in the presence of links.
+      if(file.split("/").includes("..")||seen.has(file))return true
+      seen.add(file)
+    }
+  }
+  return false
+}
+const embedded=/[\x60<>{}\[\]«»„“”"‘]|(?:^|[\s:])['’]|(?:переведи|перепиши|цитата|\btranslate\b)\s*:/iu
+const fileCheck=/^(?:прочитай|открой|проверь|проанализируй|изучи|read|inspect|review|analyse|analyze)\s.{0,96}(?:файл|проект|репозитор|\bfile\b|[\p{L}\d_/-]+\.[\w]{1,6}\b)/iu
 const projectAudit=/^(?:(?:проведи|выполни|сделай)\s+)?(?:полный|комплексный|глубокий) аудит (?:всего )?(?:проекта|репозитория|кода|приложения)|^(?:full|comprehensive) (?:code|project|repository) audit/iu
-const auditOnly=(text:string)=>projectAudit.test(text)&&!/(?:исправ|создай|запусти|обнови|реализуй|измени|сохран|внедри|\b(?:run|create|implement|fix|write)\b)/iu.test(text)
+const mutation=/(?:исправ|создай|запусти|обнови|реализуй|измени|сохран|внедри|\b(?:run|create|implement|fix|write)\b)/iu
+const auditOnly=(text:string)=>projectAudit.test(text)&&!mutation.test(text)
 const technical=/(?:\b(?:api|sql|typescript|python|backend|frontend|graphql|rest|css|html|code|database|schema|tests?)\b|архитектур\p{L}* (?:сервис|данных|приложен|бэкенд)|схем\p{L}* (?:бд|базы данных)|алгоритм|юнит-тест)/iu
 const bytes=(s:string)=>new TextEncoder().encode(s).length
 const limit=4096 // bytes of JSON-encoded findings per specialist
@@ -26,14 +73,22 @@ export function compoundSource(source:Task):Task{
   if(q!==source.goal||q.length>12000||source.stopped||source.statusOnly||source.createExact||source.textOnly||
     source.modalities.length||embedded.test(q)||source.expected!==undefined)return source
   if(auditOnly(q.replace(explicit,""))&&source.tools)return {...source,noWrite:true}
-  if(source.tools)return source
-  const lines=q.replace(explicit,"").split(/\r?\n|;/u).map(x=>x.trim()).filter(Boolean)
-  if(lines.length<2||lines.length>32||!explicit.test(q)&&!lines.every(x=>bullet.test(x)))return source
-  const tasks=lines.map(x=>x.replace(bullet,"").trim())
-  if(!tasks.every(x=>action.test(x)))return source
+  const {parts:tasks,numbered}=requestParts(q.replace(explicit,""))
+  if(tasks.length<2||tasks.length>32)return source
+  if(!tasks.every((x,i)=>action.test(x)||i>0&&merge(x)))return source
+  if(source.tools){
+    // The top-level classifier also sees "audit" and "write a summary".
+    // Neither authorizes project edits in an otherwise read-only list.
+    const readsOnly=tasks.every(x=>summaryOnly.test(x)||!mutation.test(x)&&!/\b(?:edit|save)\b/iu.test(x)&&
+      (/^(?:прочитай|открой|read)\s/iu.test(x)||inspect.test(x)||synthesis.test(x)))
+    return readsOnly?{...source,noWrite:true}:source
+  }
   const ops=tasks.map(text=>analyse([{text}])).filter(t=>t.tools||fileCheck.test(t.last))
   if(!ops.length)return source
   const noWrite=source.noWrite||ops.every(t=>t.noWrite||!t.tools&&fileCheck.test(t.last))
+  // An unnumbered compound sentence can ask to read a file in its second
+  // clause. Never infer permission for a write, shell or search in this case.
+  if(!explicit.test(q)&&!numbered&&(!noWrite||!ops.every(t=>fileCheck.test(t.last))))return source
   return {...source,tools:true,noWrite,independent:source.independent||!noWrite,complex:true}
 }
 export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[],standalone=true):Decision{
@@ -45,11 +100,10 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
      source.expected!==undefined||source.kind==="spreadsheet"||source.fullLog)return skip("protected")
   if(dependent.test(q)||embedded.test(q))return skip("dependent-or-data")
   const body=q.replace(explicit,"")
-  let parts=body.split(/\r?\n|;/u).map(x=>x.trim()).filter(Boolean)
-  const numbered=parts.length>1&&parts.every(x=>bullet.test(x))
-  if(parts.length===1)parts=body.split(/\s+(?:и|and)\s+(?=\p{L})/iu)
-  parts=parts.map(x=>x.replace(bullet,"").trim())
-  if(parts.slice(1).some(x=>backReference.test(x)))return skip("dependent-reference")
+  let {parts,numbered}=requestParts(body)
+  if(parts.some(x=>unsupportedClause.test(x))||
+    parts.slice(1).some(x=>backReference.test(x)||partReference.test(x)||outputReference.test(x)||merge(x))||
+    source.tools&&!source.noWrite&&sharedFile(parts))return skip("dependent-reference")
   const audit=source.tools&&source.noWrite&&auditOnly(body)&&!body.includes("\n")&&!body.includes(";")
   if(audit)parts=[
     "Проверь логику кода, ошибки состояния и граничные случаи. Приведи пути и сценарии воспроизведения. Задание: "+body,
@@ -60,6 +114,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     const t=analyse([{text}])
     if(t.risk||t.stopped||t.solo||t.strict||t.createExact||t.expected!==undefined||t.choice||t.kind==="spreadsheet")return
     const read=source.tools&&(audit||t.tools||fileCheck.test(text))&&!source.textOnly&&!t.textOnly
+    if(!read&&fileCheck.test(text))return
     const prompt="Astra Auto · подзадача "+(i+1)+". "+(read?"Только чтение проекта. Сошлись на проверенных файлах. ":"Без инструментов. ")+
       "Реши только свою часть. Дай конкретный результат, ограничения и способ проверки до 160 слов. Не меняй файлы, не делегируй, не утверждай выполнение действий. Для изменений предложи решение интегратору.\n"+text
     const task:Task={...t,kind:audit?(i===0?"code":"research"):t.kind==="text"&&technical.test(text)?"code":t.kind,
@@ -96,7 +151,10 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
   return {enabled:true,lanes,task,minimum,automatic:!forced}
 }
 export function findingsValid(t:Task,s:string){
-  return bytes(JSON.stringify(s))<=limit&&validate(t,s).ok&&!incomplete(s)&&
+  // Even a creative specialist owes the integrator findings. A request to
+  // write dialogue or a sample message still permits the requested wording.
+  return bytes(JSON.stringify(s))<=limit&&validate(t,s).ok&&!incomplete(s)&&roundStatus(s)==="final"&&
+    !needsDelivery({...t,creative:undefined},s)&&!printedTool(s)&&
     !/^(?:не могу|невозможно выполнить|i (?:can.?t|cannot)|unable to|error\b)/iu.test(s.trim())
 }
 export function joinFindings(results:string[],verifyReads=false){

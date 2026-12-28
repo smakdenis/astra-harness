@@ -158,7 +158,7 @@ function fieldCommand(head:string):Fields|undefined {
 // Match only the end of the entire request, never text inside a JSON value.
 // The caller must still validate the complete remaining body, including JSON.
 function formatOf(text:string){
-  const suffix=/(?:только (?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu.exec(text)
+  const suffix=/(?:только (?:одно )?(?:целое )?число|(?:integer|number) only|только JSON|only JSON|JSON only)[.!]?$/iu.exec(text)
   if(!suffix)return {text,numeric:false,integer:false,json:false}
   if(!suffix.index||!/[\s.?]/u.test(text[suffix.index-1]))return
   const json=/JSON/iu.test(suffix[0])
@@ -168,18 +168,31 @@ function formatOf(text:string){
   }
 }
 
+// Only unwrap a complete JSON document. Never strip punctuation from
+// arithmetic (a trailing ! may mean factorial), comments or added tasks.
+function structuredBody(raw:string):string|undefined{
+  let body=raw.trim()
+  if(/[.!?]$/u.test(body))body=body.slice(0,-1).trimEnd()
+  if(body.startsWith("\x60\x60\x60")){
+    const block=/^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n[ \t]*\x60{3}$/iu.exec(body)
+    if(!block)return
+    body=block[1].trim()
+  }
+  if(/^[\[{]/u.test(body))return body
+}
+
 // This predicate grants no capability. A valid JSON body may contain words
 // that look like action requests, even if its schema needs a model to help.
 // Any instructions after the JSON must remain visible to the normal planner.
 export function dataRequest(q:string):boolean{
-  if(q.length>4096)return false
+  // The local computation limit must not turn data into tool instructions.
   const format=formatOf(q.trim().replace(roundingHead,""))
   if(!format)return false
   const {text}=format
   const colon=text.indexOf(":")
   if(colon<1)return false
-  const head=text.slice(0,colon).trim(),body=text.slice(colon+1).trim()
-  if(!/^[\[{]/u.test(body))return false
+  const head=text.slice(0,colon).trim(),body=structuredBody(text.slice(colon+1))
+  if(!body)return false
   const list=/^(?:убери дубликаты|удали повторы|deduplicate|unique)$/iu.test(head)
   if(list?body[0]!=="[":!quoteHead.test(head)&&!weightedHead.test(head)&&!fieldCommand(head))return false
   try{JSON.parse(body);return true}catch{return false}
@@ -253,8 +266,9 @@ export function deterministic(q:string):string|undefined{
       const cmd=fieldCommand(head)
       if(!cmd||cmd.kind==="aggregate")return
     }
-    if(/^[\[{]/u.test(body)){
-      const data=dataOf(body)
+    const payload=structuredBody(body)
+    if(payload){
+      const data=dataOf(payload)
       if(data===undefined)return
       return quote||weighted?estimate(data,/^(?:к оплате|balance due)$/iu.test(head),rounding,weighted):fields(head,data,rounding,integer,numeric)
     }

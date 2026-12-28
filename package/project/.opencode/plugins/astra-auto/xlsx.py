@@ -112,17 +112,22 @@ def read_book(data):
         return load_workbook(io.BytesIO(data), keep_links=True)
 
 
-def cell_record(cell):
-    style = tuple(str(copy(getattr(cell, key))) for key in
-                  ("font", "fill", "border", "alignment", "number_format", "protection"))
+def cell_record(cell, styles):
+    # IDs are local to the workbook. Compare the resolved style properties
+    # across the two workbooks, resolving each distinct style once per book.
+    key = tuple(cell._style) if cell._style is not None else ()
+    if key not in styles:
+        styles[key] = tuple(str(copy(getattr(cell, name))) for name in
+                            ("font", "fill", "border", "alignment", "number_format", "protection"))
+    style = styles[key]
     return (cell.value, cell.data_type, style)
 
 
-def snapshot(sheet):
+def snapshot(sheet, styles):
     require(sheet.max_row * sheet.max_column <= 200_000)
     return (
         sheet.sheet_state,
-        sorted((c.coordinate, cell_record(c)) for c in sheet._cells.values()
+        sorted((c.coordinate, cell_record(c, styles)) for c in sheet._cells.values()
                if c.value is not None or c.has_style),
         str(sheet.merged_cells),
         repr(sheet.auto_filter),
@@ -148,25 +153,31 @@ def main(source, sheet_name, staged):
     end = sheet.max_row
     require(sheet.cell(end, 1).value == "Итого"
             and sheet.cell(end, 2).value == f"=SUM(B2:B{end - 1})")
-    snapshots = {s.title: snapshot(s) for s in book if s.title != sheet_name}
+    original_styles = {}
+    snapshots = {s.title: snapshot(s, original_styles) for s in book if s.title != sheet_name}
     # References can change their meaning when rows move. Support literal
     # secondary sheets only until reference-aware rewriting is available.
     require(all(c.data_type != "f" for s in book if s != sheet for c in s._cells.values()))
     kept = [1]
     seen = set()
     for row in range(2, end):
-        identifier, price = sheet[row]
+        identifier, price = sheet.cell(row, 1), sheet.cell(row, 2)
         require(type(identifier.value) in (str,int) and identifier.value != ""
                 and identifier.data_type != "f" and type(price.value) in (int,float))
         if identifier.value not in seen:
             kept.append(row)
             seen.add(identifier.value)
     kept.append(end)
-    expected = [[cell_record(c) for c in sheet[row]] for row in kept]
+    expected = [[cell_record(sheet.cell(row, col), original_styles) for col in (1, 2)] for row in kept]
     formula = f"=SUM(B2:B{len(kept)-1})"
     expected[-1][1] = (formula, "f", expected[-1][1][2])
-    for row in reversed(sorted(set(range(2,end))-set(kept))):
-        sheet.delete_rows(row)
+    # Each retained row moves at most once, always toward the top, so its
+    # destination cannot overwrite a later source. Drop only the tail.
+    for dest, row in enumerate(kept, 1):
+        if row != dest:
+            sheet.move_range(f"A{row}:B{row}", rows=dest-row)
+    if end > len(kept):
+        sheet.delete_rows(len(kept)+1, end-len(kept))
     sheet.cell(len(kept),2,formula)
     with Path(staged).open("xb") as output:
         book.save(output)
@@ -174,8 +185,11 @@ def main(source, sheet_name, staged):
     verified = read_book(result)
     after = verified[sheet_name]
     require(verified.sheetnames == book.sheetnames and after.sheet_state == sheet.sheet_state)
-    require([[cell_record(c) for c in row] for row in after.iter_rows()] == expected)
-    require(all(snapshot(verified[name]) == value for name,value in snapshots.items()))
+    saved_styles = {}
+    require(after.max_row == len(expected) and after.max_column == 2)
+    require(all([cell_record(c, saved_styles) for c in row] == expected[i]
+                for i, row in enumerate(after.iter_rows())))
+    require(all(snapshot(verified[name], saved_styles) == value for name,value in snapshots.items()))
     require(source.read_bytes() == raw)
     print(json.dumps({"sourceHash":digest(raw), "resultHash":digest(result),
                       "before":end-2, "after":len(kept)-2, "formula":formula,

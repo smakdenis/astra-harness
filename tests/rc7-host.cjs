@@ -7,7 +7,57 @@ assert(bin&&path.isAbsolute(bin),'OPENCODE_BIN must identify the local test host
 const plugin='.opencode/plugins/astra-auto'
 const rootSource=path.resolve(__dirname,'../package/project')
 const delay=ms=>new Promise(r=>setTimeout(r,ms))
+const stampStages=['step 1','step 2'+'.'.repeat(65530),'step 26'] // 7 bytes, then one byte past the 64 KiB read boundary.
+async function changeStamp(file,kind){
+  const before=await fs.lstat(file,{bigint:true})
+  assert(before.isFile())
+  await delay(10)
+  if(kind==='rewrite'||kind==='inode'){
+    if(kind==='rewrite')await fs.writeFile(file,'step 9\n')
+    else{
+      await fs.copyFile(file,file+'.copy')
+      await fs.rename(file+'.copy',file)
+    }
+    // Node's utimes loses sub-microsecond precision. Isolate byte and inode changes.
+    require('node:child_process').execFileSync('python3',['-I','-c',
+      'import os,sys; os.utime(sys.argv[1],ns=(int(sys.argv[2]),int(sys.argv[3])))',
+      file,String(before.atimeNs),String(before.mtimeNs)])
+  }else if(kind==='link'){
+    await fs.rename(file,file+'.original')
+    return fs.symlink(file+'.original',file)
+  }else if(kind==='touch')return fs.utimes(file,before.atime,new Date(Date.now()+2000))
+  else if(kind==='hardlink')await fs.link(file,file+'.link')
+  else await fs.chmod(file,kind==='unreadable'?0o200:Number(before.mode&0o777n)^0o100)
+  const after=await fs.lstat(file,{bigint:true})
+  for(const field of ['dev','size','mtimeNs'])assert.equal(after[field],before[field],field)
+  assert.equal(after.ino!==before.ino,kind==='inode')
+  assert.notEqual(after.ctimeNs,before.ctimeNs,'ctime must change to exercise the regression')
+}
 async function listen(server){server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port}
+// A completed Responses function_call followed by a length cutoff reaches the native
+// patch parser. Chat Completions would reject the arguments before tool execution.
+function patchDeadlineReply(res,model,mode,index){
+  const partial=mode==='round-framing-partial'
+  const [a,b]=[mode+'-a.txt',mode+'-b.txt']
+  const plan=[[a,0],[b,0],[a,1,true],[b,1,true],[a,1],[a,2],[a,3],[a,4],
+    partial?[a,5]:[b,1],null,[a,partial?6:5]]
+  if(plan[index]===null)return // stall after seven successful writes and two rejected patches
+  const [file,from,cut]=plan[index]??[]
+  const text=model==='judge'?'{"verdict":"pass","defects":[]}':'Счётчики обновлены.'
+  const patchText='*** Begin Patch\n*** Update File: '+file+'\n@@\n-'+from+'\n+'+(from+1)+(cut?'':'\n*** End Patch')
+  const item=file?{type:'function_call',name:'patch',id:'fc_'+index,call_id:'call_'+index,status:'completed',arguments:JSON.stringify({patchText})}:
+    {type:'message',role:'assistant',id:'msg_'+index,status:'completed',content:[{type:'output_text',annotations:[],text}]}
+  const response={id:'resp_'+index,object:'response',model,created_at:123,status:'in_progress',output:[]}
+  const status=cut?'incomplete':'completed'
+  const events=[
+    {type:'response.created',response},
+    {type:'response.output_item.done',output_index:0,item},
+    {type:'response.'+status,response:{...response,status,output:[item],usage:{input_tokens:2,output_tokens:2,total_tokens:4},
+      ...(cut?{incomplete_details:{reason:'max_output_tokens'}}:{})}}
+  ]
+  res.writeHead(200,{'content-type':'text/event-stream'})
+  res.end(events.map((e,sequence_number)=>'event: '+e.type+'\ndata: '+JSON.stringify({...e,sequence_number})+'\n\n').join(''))
+}
 async function main(){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-rc7-'))
   const project=path.join(await fs.realpath(root),'project'),home=path.join(root,'home')
@@ -25,12 +75,70 @@ async function main(){
       return res.end('source')
     }
     let body='';for await(const chunk of req)body+=chunk
-    const input=JSON.parse(body),messages=JSON.stringify(input.messages)
-    calls.push({mode,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
+    const input=JSON.parse(body),messages=JSON.stringify(input.messages??input.input)
+    calls.push({mode,cap:input.max_completion_tokens??input.max_tokens??input.max_output_tokens,effort:input.reasoning_effort,model:input.model,tools:input.tools?.length??0,messages})
+    if(mode.startsWith('round-framing-'))return patchDeadlineReply(res,input.model,mode,step++)
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode.startsWith('delivery-')){
+    if(mode==='photo-concept'){
+      if(messages.includes('Этап концепции.'))answer='CONCEPT-ALBUM. Название серии крупно, подпись раскрывается по нажатию.'
+      else if(messages.includes('Независимая проверка.'))answer=JSON.stringify({verdict:'pass',defects:[],checks:[
+        {id:1,ok:true,evidence:'Заголовок h1 задаёт первый уровень, подпись скрыта под ним.'},
+        {id:2,ok:true,evidence:'Элемент details с summary открывает и закрывает подпись без скриптов.'}
+      ]})
+      else if(step===1)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: album.html\n+<main><h1>Серия</h1><details><summary>Подпись</summary>Утро</details></main><!--'+'x'.repeat(42000)+'-->\n*** End Patch'})}
+      else answer='Сохранил album.html с раскрывающейся подписью. В браузере не запускал.'
+    }else if(mode.startsWith('photo-site-')){
+      if(input.model!=='worker'){
+        if(mode==='photo-site-stale')await fs.appendFile(path.join(project,mode+'.js'),'// changed')
+        if(mode==='photo-site-script')await fs.appendFile(path.join(project,'existing.js'),'// changed')
+        const facts=mode==='photo-site-points'?['В h1 указано «Фотографии».','Параграф #count расположен сразу после h1.']:[]
+        facts.push('Заголовок h1 набран в 2rem, счётчик в 1rem. Так заголовок заметнее.')
+        if(mode!=='photo-site-single')facts.push('photo-data.js загружается до скрипта счётчика. Он выводит длину window.DATA в #count.')
+        answer=mode==='photo-site-separate'?'{"verdict":"pass","defects":[]}':
+          JSON.stringify({verdict:'pass',defects:[],checks:facts.map((evidence,i)=>({id:i+1,ok:true,evidence}))})
+      }else if(step<4)tool={name:'read',arguments:JSON.stringify({path:['photo-rules.md','photo-data.js','existing.js','unlinked.js'][step]})}
+      else if(step<8){
+        const files=['.html','.css','.js','.md']
+        const content=[
+          '<link rel="stylesheet" href="'+mode+'.css"><main><h1>Фотографии</h1><p id="count"></p></main>'+
+            '<script src="./existing.js" defer></script><script src="./photo-data.js" defer></script><script src="./'+mode+'.js" defer></script>',
+          'h1{font-size:2rem}#count{font-size:1rem}/*'+'.'.repeat(18400)+'*/',
+          'document.getElementById("count").textContent=window.DATA.length;\n//'+'.'.repeat(26800)+'END-JS','# Art direction']
+        tool={name:'write',arguments:JSON.stringify({path:path.join(project,mode+files[step-4]),content:content[step-4]})}
+      }else{
+        if(mode==='photo-site-input')await fs.writeFile(path.join(project,'photo-data.js'),'window.DATA = [1];')
+        answer='Записал четыре файла. Проверку в браузере не выполнял.'
+      }
+    }else if(mode.startsWith('merit-')){
+      const sample=require('./merit-architecture.cjs')[0]
+      if(!review)answer=mode==='merit-revise'&&!step?sample.a:sample.b
+      else if(mode==='merit-revise'&&step===1)answer=JSON.stringify({verdict:'fail',defects:['Устрани разрыв между записями. При сбое ID останется без начисления.']})
+      else if(mode==='merit-missing'&&step===1)answer='{"verdict":"pass","defects":[]}'
+      else answer=JSON.stringify({verdict:'pass',defects:[],basis:[
+        {quote:mode==='merit-fake'?'Двойная очередь':'В одной транзакции',reason:'Откат снимает отметку вместе с начислением.'},
+        {quote:'Подтвердим после фиксации',reason:'После фиксации повтор не изменит баланс из-за уникального ID.'}
+      ]})
+    }else if(mode==='learning'){
+      answer=review||messages.includes('Цвет товара 6.')?'The code is a positive integer.':'42'
+    }else if(mode.startsWith('quality-calc')){
+      answer=input.model==='arbiter'?mode==='quality-calc-split'?'{"result":4810}':'{"result":4680}':
+        review?(mode==='quality-calc-bare'?'{"verdict":"pass","defects":[]}':'{"result":4680}'):
+        mode==='quality-calc-good'?'4680':'4790'
+    }else if(mode.startsWith('quality-edit')){
+      if(review)answer=mode==='quality-edit-veto'?'{"verdict":"fail","defects":["Измени коэффициент."]}':'{"verdict":"pass","defects":[]}'
+      else if(step===0||step===2)tool={name:'read',arguments:JSON.stringify({path:'plan.cjs'})}
+      else if(step===1)tool={name:'edit',arguments:JSON.stringify({path:'plan.cjs',oldString:'old',newString:'new'})}
+      else if(step===3&&mode==='quality-edit-double')tool={name:'edit',arguments:JSON.stringify({path:'plan.cjs',oldString:'new',newString:'twice'})}
+      else answer='Исправил функцию и перечитал файл. Тесты не запускал.'
+    }else if(mode.startsWith('quality-read')){
+      const count=mode==='quality-read-many'?6:2
+      if(review)answer='{"verdict":"pass","defects":[]}'
+      else if(step===0||count===6&&step<count||mode==='quality-read-recover'&&step===2&&messages.includes('item-2.txt'))
+        tool={name:'read',arguments:JSON.stringify({path:'item-'+(count===6?step+1:step?2:1)+'.txt'})}
+      else answer='Сумма '+(count===6?21:3)+'. Все файлы проверены.'
+    }else if(mode.startsWith('delivery-')){
       const pass='{"verdict":"pass","defects":[]}'
       if(mode==='delivery-edit'){
         if(!step)answer='Черновик-753. Крыша из меди.'
@@ -58,7 +166,22 @@ async function main(){
         res.writeHead(503,{'content-type':'application/json'})
         return res.end('{"error":{"message":"temporary unavailability"}}')
       }
-      if(mode.startsWith('round-fix')){
+      if(mode.startsWith('round-stamp-')){
+        const stage=step/2
+        if(review)answer='{"verdict":"pass","defects":[]}'
+        else if(step===5)answer='Готово. Значение 26.'
+        else if(step%2){
+          // The native write has completed and the controller has recorded its stamp.
+          assert.equal(await fs.readFile(file,'utf8'),stampStages[(step-1)/2]+'\n')
+          await changeStamp(file,mode.slice('round-stamp-'.length))
+          answer='[ASTRA_CONTINUE] Начало готово. Осталось обновить счётчик.'
+        }else if(mode==='round-stamp-patch'){
+          const action=stage?'Update File: '+mode+'.txt\n@@\n-'+stampStages[stage-1]:'Add File: '+mode+'.txt'
+          tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** '+action+'\n+'+stampStages[stage]+'\n*** End Patch'})}
+        }else tool=stage?{name:'edit',arguments:JSON.stringify({path:file,oldString:stampStages[stage-1],newString:stampStages[stage]})}:
+          {name:'write',arguments:JSON.stringify({path:file,content:stampStages[0]+'\n'})}
+      }
+      else if(mode.startsWith('round-fix')){
         if(step===0)tool={name:'write',arguments:JSON.stringify({path:file,content:'alpha\n'})}
         else if(review){
           if(step===2&&mode==='round-fix-stale')await fs.writeFile(file,'external change')
@@ -305,6 +428,12 @@ async function main(){
     const ctx=await api('/api/session/'+id+'/context')
     const messages=Array.isArray(ctx)?ctx:ctx.data
     const out=messages.filter(m=>m.type==='assistant').at(-1)?.content.filter(p=>p.type==='text').map(p=>p.text).join('')
+    if(typeof out!=='string'){
+      const disk=await fs.statfs(root)
+      const tail=messages.at(-1)
+      console.error('Missing parent reply',mode,step,tail?.type,tail?.outcome,tail?.error?.type,
+        'free MiB',Math.floor(disk.bavail*disk.bsize/1048576))
+    }
     assert.equal(typeof out,'string','expected parent answer')
     return {out,id}
   }
@@ -332,6 +461,316 @@ async function main(){
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
+    async function checkPatchDeadline(){
+      const worker='gpt-6.2-sol'
+      shipped.providers.fixture={...provider,package:'@opencode/ai/providers/openai/responses',
+        models:{[worker]:{name:worker,...def},judge:provider.models.judge}}
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('round-framing-fixed',{maxChildSeconds:4,maxTaskRequests:72,prefer:['fixture/'+worker,'fixture/judge']})
+      for(const partial of [false,true]){
+        mode=partial?'round-framing-partial':'round-framing-fixed';step=0
+        const files=[mode+'-a.txt',mode+'-b.txt']
+        for(const file of files)await fs.writeFile(path.join(project,file),'0\n')
+        const start=calls.length
+        const result=await prompt('Исправь счётчики в файлах '+files.join(', ')+'. Доведи их до 6 и 2 соответственно. Проверь результат.')
+        const flow=calls.slice(start)
+        const {DatabaseSync}=require('node:sqlite')
+        const db=new DatabaseSync(path.join(env.XDG_DATA_HOME,'opencode','opencode.db'),{readOnly:true})
+        let child
+        try{
+          const row=db.prepare('SELECT value FROM kv WHERE key LIKE ?').get('%/turn/'+result.id+'/%')
+          child=JSON.parse(row.value).checkpoint.worker
+        }finally{db.close()}
+        const history=(await api('/api/session/'+child+'/context')).data
+        const patches=history.filter(m=>m.type==='assistant').flatMap(m=>m.content
+          .filter(t=>t.type==='tool'&&t.name==='patch').map(t=>({finish:m.finish,...t.state})))
+        const errors=patches.filter(t=>t.status==='error')
+        assert.deepEqual(errors.map(t=>[t.finish,t.error.type,t.error.message]),files.map(()=>[
+          'length','tool.execution',"patch verification failed: The last line of the patch must be '*** End Patch'"
+        ]),result.out)
+        assert.deepEqual(errors.map(t=>t.input.patchText.split('\n')[1]),files.map(name=>'*** Update File: '+name))
+        const applied=patches.filter(t=>t.status==='completed').map(t=>t.input.patchText)
+        assert.equal(applied.length,partial?7:8,result.out)
+        assert.equal(new Set(applied).size,applied.length,'no repeated patch after the deadline')
+        assert.deepEqual(await Promise.all(files.map(name=>fs.readFile(path.join(project,name),'utf8'))),
+          ['6\n',partial?'1\n':'2\n'])
+        if(partial){
+          assert.equal(flow.length,10,result.out)
+          assert(flow.every(c=>c.model===worker))
+          assert.doesNotMatch(result.out,/· выполнено/)
+          assert.match(result.out,/тайм-аут|оборванная правка/iu,result.out)
+        }else{
+          assert.match(result.out,/Astra Auto · выполнено/,result.out)
+          assert.equal(flow.length,13)
+          assert.match(flow[10].messages,/тайм-аут/iu)
+          assert.equal(flow.at(-1).model,'judge')
+          assert.deepEqual(reviewData(flow.at(-1)).steps.map(s=>[!!s.timeout,s.operations.length]),[[true,7],[false,1]])
+          assert.equal((await api('/api/session/'+result.id+'/context')).data.filter(m=>m.type==='user').length,1)
+        }
+      }
+      shipped.providers.fixture=provider
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      console.log('PATCH_DEADLINE_OK two native framing errors, seven writes, resume once only after both targets are repaired')
+    }
+    if(process.argv.includes('--patch-deadline'))return await checkPatchDeadline()
+    if(process.platform!=='win32'&&!process.argv.includes('--photo-site')){
+      const task='Проведи полный анализ и исправь баг в файле счётчика. Доведи значение до 26, проверь результат.'
+      const options={maxTaskRequests:72,research:false}
+      await scenario('round-stamp-write',options)
+      const saved=[]
+      for(const kind of ['write','rewrite','inode','link','hardlink','touch','unreadable','patch']){
+        if(kind==='unreadable'&&process.getuid()===0)continue
+        mode='round-stamp-'+kind;step=0
+        if(kind==='patch'){
+          provider.models['gpt-6.2-sol']={name:'gpt-6.2-sol',...def}
+          await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+          await scenario(mode,{...options,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+        }
+        const file=path.join(project,mode+'.txt')
+        const start=calls.length
+        const result=await prompt(task)
+        if(kind==='write'||kind==='patch'){
+          assert.match(result.out,/Astra Auto · выполнено.*автопродолжений 2/,result.out)
+          const trace=calls.slice(start)
+          assert.equal(trace.length,7)
+          assert.equal(trace.at(-1).model,'judge')
+          assert.deepEqual(reviewData(trace.at(-1)).steps.map(s=>s.operations.map(op=>op.tool)),
+            kind==='patch'?[['patch'],['patch'],['patch']]:[['write'],['edit'],['edit']])
+          assert.equal(await fs.readFile(file,'utf8'),'step 26\n')
+          saved.push({file,id:result.id})
+        }else{
+          assert.match(result.out,/файл изменён вне исполнителя или недоступен/,result.out)
+          assert.equal(calls.length-start,2,kind+' must block the next stage')
+          if(kind==='unreadable')await fs.chmod(file,0o600)
+          if(kind==='link')assert((await fs.lstat(file)).isSymbolicLink())
+          assert.equal(await fs.readFile(file,'utf8'),kind==='rewrite'?'step 9\n':'step 1\n')
+        }
+      }
+      const at=calls.length
+      for(const {file} of saved)await changeStamp(file,'chmod')
+      await restart()
+      for(const {id} of saved){
+        const check=await prompt('Astra: проверить',[],id)
+        assert.match(check.out,/Сохранённая точка · accepted/,check.out)
+      }
+      await fs.writeFile(saved[0].file,'step 99\n')
+      assert.match((await prompt('Astra: проверить',[],saved[0].id)).out,/файлы изменились или стали недоступны/)
+      shipped.agents['astra-auto'].permissions.push({action:'read',resource:'*',effect:'deny'})
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await restart()
+      const denied=await prompt('Astra: проверить',[],saved[1].id)
+      assert.match(denied.out,/файлы изменились или стали недоступны/,denied.out)
+      assert.equal(calls.length,at,'checkpoint checks must not replay the worker')
+      shipped.agents['astra-auto'].permissions.pop()
+      delete provider.models['gpt-6.2-sol']
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      console.log('STAMP_OK chmod across write, patch, two continuations and restart; changed bytes, inode, symlink and denied read blocked')
+    }
+    if(process.argv.includes('--file-stamps'))return
+    // Two independent reviewers must be available for the single-review assertion to be meaningful.
+    provider.models.arbiter={name:'arbiter',...def}
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    await scenario('photo-site-large',{maxOutput:4096,maxTaskRequests:72,research:false})
+    for(const name of ['photo-site-large','photo-site-stale','photo-site-input','photo-site-script','photo-site-single','photo-site-points','photo-site-separate']){
+      step=0;mode=name
+      await fs.writeFile(path.join(project,'photo-rules.md'),'# Editorial')
+      await fs.writeFile(path.join(project,'photo-data.js'),'window.DATA = [];')
+      await fs.writeFile(path.join(project,'existing.js'),'// LOCAL_JS_ONLY'+'x'.repeat(21800))
+      await fs.writeFile(path.join(project,'unlinked.js'),'// PRIVATE_UNUSED')
+      const at=calls.length
+      const points=name==='photo-site-points'?'\n1) Назови галерею «Фотографии».\n2) Размести счётчик под заголовком.':''
+      const separate=name==='photo-site-separate'
+      const request=separate?'Нужны две отдельные рецензии дизайна и кода.':'Нужна проверка.'
+      const output=await prompt('Создай на диске рабочий сайт для фотографий. Прочитай photo-rules.md и photo-data.js. Запиши четыре файла '+['.html','.css','.js','.md'].map(ext=>name+ext).join(', ')+'. Без shell, сети. '+request+points)
+      const flow=calls.slice(at)
+      assert.equal(flow.length,name==='photo-site-input'?9:separate?11:10,output.out)
+      assert(flow.slice(0,9).every(c=>c.model==='worker'),output.out)
+      assert.match(flow[0].messages,/цельные файлы/)
+      for(const call of flow.slice(0,9)){
+        assert.match(call.messages,/После восстановления вернись/)
+        assert.equal(call.messages.includes('Для пустого файла'),!separate)
+      }
+      assert(!flow[6].messages.includes('контроль записи'))
+      assert.equal(flow[8].messages.includes('контроль записи'),!separate)
+      if(name==='photo-site-input'){
+        assert.match(output.out,/НЕ ПРИНЯТО/)
+        continue
+      }
+      const reviewers=flow.slice(9)
+      assert(reviewers.every(c=>c.model!=='worker'&&!c.tools))
+      if(separate){
+        assert.notEqual(reviewers[0].model,reviewers[1].model)
+        assert(reviewers.every(c=>c.messages.includes('END-JS')))
+        assert.match(output.out,/Astra Auto · выполнено/,output.out)
+        continue
+      }
+      const reviewer=reviewers[0]
+      assert.match(reviewer.messages,points?/Всего 4,/:/Всего 2,/)
+      assert.match(reviewer.messages,points?/Назови галерею.*Размести счётчик.*Дизайн по разметке.*Техника по коду/:/Дизайн по разметке.*Техника по коду/)
+      assert.equal(reviewer.messages.split('END-JS').length,2,'only one copy of the large project per review')
+      const proof=reviewData(reviewer)
+      assert.equal(proof.observedFiles?.length,4,output.out)
+      assert(proof.observedFiles.some(f=>f.text.endsWith('END-JS')))
+      assert.deepEqual(proof.sourceFiles?.map(f=>f.path),['photo-rules.md','photo-data.js'])
+      const readOps=proof.steps.flatMap(s=>s.operations).filter(o=>o.tool==='read')
+      assert.deepEqual(readOps.map(o=>[o.paths[0],o.matchesFile]),[['photo-rules.md',true],['photo-data.js',true],['existing.js',true]])
+      assert.match(readOps[2].sha256,/^[0-9a-f]{64}$/)
+      assert.doesNotMatch(JSON.stringify(proof),/LOCAL_JS_ONLY|PRIVATE_UNUSED|unlinked\.js/)
+      if(name==='photo-site-large'||points)assert.match(output.out,/Astra Auto · выполнено/,output.out)
+      else assert.match(output.out,/НЕ ПРИНЯТО/)
+    }
+    delete provider.models.arbiter
+    // Distinct design and implementation models exercise the handoff to a non-creative worker task.
+    {
+      const previous=provider.models
+      const variants=['low','medium','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+      provider.models=Object.fromEntries(['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-sol','gpt-6.1-terra'].map(name=>[name,{name,...def,variants}]))
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('photo-concept',{prefer:[],maxOutput:4096,localSiteMaxOutput:12288,maxTaskRequests:72,research:false})
+      const at=calls.length
+      const result=await prompt('Создай на диске рабочий сайт для фотографий в album.html с раскрывающейся подписью. Без shell, сети. Нужна проверка.')
+      const flow=calls.slice(at)
+      assert.match(result.out,/Astra Auto · выполнено/,result.out)
+      assert.deepEqual(flow.map(c=>c.tools>0),[false,true,true,false])
+      assert.deepEqual(flow.map(c=>c.cap),[4096,8192,8192,4096],"only implementation can use the larger window, clamped to model capacity")
+      assert.match(flow[0].messages,/Этап концепции\./)
+      assert.notEqual(flow[0].model,flow[1].model)
+      assert.equal(flow[1].model,flow[2].model)
+      assert.notEqual(flow[2].model,flow[3].model)
+      for(const call of flow.slice(1,3)){
+        assert.match(call.messages,/CONCEPT-ALBUM/)
+        assert.match(call.messages,/отдельными вызовами в одном ответе/)
+        assert.match(call.messages,/менять работу прямо в ней/)
+        assert(JSON.parse(call.messages).some(m=>m.role==='system'&&JSON.stringify(m.content).includes('Для пустого файла')),
+          'local site guide missing from the implementation system prompt after the concept handoff')
+      }
+      const proof=reviewData(flow[3])
+      assert(Buffer.byteLength(proof.observedFiles[0].text)>40000)
+      assert.equal(flow[3].effort,'high','proof size alone must not raise the effort of a small local brief')
+      assert.match(proof.concept,/CONCEPT-ALBUM/)
+      assert.match(flow[3].messages,/Дизайн по разметке.*Техника по коду/)
+      assert.deepEqual(proof.observedFiles.map(f=>f.path),['album.html'])
+      assert.equal(proof.observedFiles[0].text,await fs.readFile(path.join(project,'album.html'),'utf8'))
+      provider.models=previous
+      console.log('WEB_CONCEPT_OK separate concept, local file guide retained on both implementation calls, one independent review')
+    }
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    console.log('WEB_OK one independent design and behavior review, user checks and explicit separate reviews preserved, incomplete checks and stale files blocked')
+    if(process.argv.includes('--photo-site'))return
+    await scenario('learning',{prefer:[]})
+    const query=n=>'Код заказа 42. Цвет товара '+n+'. Верни только целое число.'
+    const forecastRoute=async text=>JSON.parse((await prompt('Astra: маршрут '+text)).out)
+    const startLearning=calls.length
+    for(let i=1;i<=3;i++){
+      assert.equal((await forecastRoute(query(i))).stages[0].route.split('#')[0],'fixture/judge')
+      assert.equal((await prompt(query(i))).out,'42')
+    }
+    assert.deepEqual(calls.slice(startLearning).map(c=>c.model),['judge','worker','judge','worker','judge','worker'])
+    await scenario('learning',{prefer:[]})
+    const adjusted=await forecastRoute(query(4))
+    assert.equal(adjusted.stages[0].route.split('#')[0],'fixture/worker')
+    assert.equal(adjusted.adaptation.corrections,3)
+    assert.equal((await forecastRoute('Переведи: water')).stages[0].route.split('#')[0],'fixture/judge')
+    assert.equal((await prompt(query(4))).out,'42')
+    assert.equal(calls.length-startLearning,7)
+    const summary=JSON.parse((await prompt('Astra: статистика')).out).summary
+    assert.equal(summary.corrections,3)
+    assert.equal(summary.adapted,1)
+    assert(!JSON.stringify(summary).includes('товара'))
+    await scenario('learning',{prefer:[],research:false})
+    assert.equal((await forecastRoute(query(5))).stages[0].route.split('#')[0],'fixture/judge')
+    assert.equal(calls.length-startLearning,7)
+    await scenario('learning',{prefer:[]})
+    assert.match((await prompt(query(6))).out,/НЕ ПРИНЯТО/)
+    assert.deepEqual(calls.slice(startLearning+7).map(c=>c.model),['worker','judge'])
+    assert.equal((await forecastRoute(query(7))).stages[0].route.split('#')[0],'fixture/judge')
+    console.log('V219_LEARN_OK 3 verified corrections, new task 1 call after restart, isolation, opt-out and withdrawal')
+    await scenario('merit-revise')
+    for(const kind of ['revise','missing','fake']){
+      mode='merit-'+kind;step=0
+      const sample=require('./merit-architecture.cjs')[0]
+      const thread=await prompt(sample.prompt)
+      const flow=()=>calls.filter(c=>c.mode===mode)
+      assert.deepEqual(flow().map(c=>c.model),kind==='revise'?['worker','judge','worker','judge']:['worker','judge','judge'],thread.out)
+      if(kind==='revise'){
+        assert(flow()[2].messages.includes(sample.a))
+        assert(flow()[2].messages.includes('разрыв между записями'))
+      }
+      if(kind==='fake'){
+        assert.doesNotMatch(thread.out,/· выполнено/)
+        const again=await prompt('Astra: рецензия',[],thread.id)
+        assert.doesNotMatch(again.out,/· выполнено/)
+        assert.deepEqual(flow().map(c=>c.model),['worker','judge','judge','judge'],again.out)
+      }else{
+        assert.match(thread.out,/· выполнено/,thread.out)
+        assert(thread.out.includes(sample.b)&&!thread.out.includes(sample.a))
+      }
+      assert(flow().filter(c=>c.model==='judge').every(c=>!c.tools&&c.messages.includes('basis')))
+    }
+    console.log('V2110_MERIT_OK revise, reviewer-only repair, fabricated quotes rejected even on retry')
+    await scenario('quality-read-skip',{maxTaskRequests:72})
+    for(const test of ['done','veto','double']){
+      mode='quality-edit-'+test;step=0
+      await fs.writeFile(path.join(project,'plan.cjs'),'old\n')
+      const {out}=await prompt('Исправь функцию plan в файле plan.cjs. Используй read, затем один edit или patch. Без сети и shell. Не меняй вход.')
+      const flow=calls.filter(c=>c.mode===mode)
+      assert.equal(await fs.readFile(path.join(project,'plan.cjs'),'utf8'),'new\n')
+      if(test==='done'){
+        assert.match(out,/· выполнено/,out)
+        const evidence=reviewData(flow.at(-1))
+        assert.deepEqual(evidence.steps,[{operations:[
+          {tool:'read',reply:1,paths:['plan.cjs']},
+          {tool:'edit',reply:2,paths:['plan.cjs']},
+          {tool:'read',reply:3,paths:['plan.cjs'],matchesFile:true}
+        ]}])
+        assert(!flow.at(-1).messages.includes('oldString'))
+      }else{
+        assert.doesNotMatch(out,/· выполнено/,out)
+        if(test==='veto')assert.equal(flow.length,5,'review must not trigger a second edit')
+      }
+    }
+    console.log('V218_EDIT_OK one stage, verified read after edit, no retry after veto or duplicate edit')
+    const items=Array.from({length:6},(_,i)=>'item-'+(i+1)+'.txt')
+    for(const [i,name] of items.entries())await fs.writeFile(path.join(project,name),String(i+1))
+    for(const test of ['skip','recover','many']){
+      mode='quality-read-'+test;step=0
+      const names=test==='many'?items:items.slice(0,2)
+      const result=await prompt('Прочитай файлы '+names.join(', ')+'. Только чтение, без сети. Сложи числа.')
+      const trace=calls.filter(c=>c.mode===mode)
+      if(test==='skip'){
+        assert.doesNotMatch(result.out,/· выполнено/,result.out)
+        assert(trace.length<=4)
+      }else{
+        assert.match(result.out,/· выполнено/,result.out)
+        assert.equal(trace.at(-1).model,'judge')
+        const proof=reviewData(trace.at(-1))
+        assert.deepEqual(proof.observedFiles.map(f=>f.path),names)
+        assert.deepEqual(proof.steps.flatMap(x=>x.operations.map(t=>t.paths[0])),names)
+        if(test==='recover')assert.equal(proof.steps.length,2)
+      }
+    }
+    console.log('V218_FILES_OK skipped input cannot pass, resume reads only missing file, six files checked')
+    for(const test of ['wrong','bare','good','tie','split']){
+      if(test==='tie'){
+        provider.models.arbiter={name:'arbiter',...def}
+        await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+        await scenario('quality-calc-tie')
+      }
+      mode='quality-calc-'+test;step=0
+      const result=await prompt('Рассчитай минимальную стоимость. Нужно 37 единиц. A — коробки по 4 за 490, B — по 7 за 790. Если заказ у A, добавь за доставку 160, у B 190. Можно смешивать и брать лишнее. Только целое число.')
+      const trace=calls.filter(c=>c.mode===mode)
+      const multiple=test==='tie'||test==='split'
+      if(test==='good'||test==='tie')assert.equal(result.out,'4680')
+      else assert.doesNotMatch(result.out,/^(4790|4680)$|· выполнено/,result.out)
+      assert.deepEqual(trace.map(c=>c.model),multiple?['worker','judge','arbiter']:['worker','judge'])
+      if(multiple)assert.doesNotMatch(trace[2].messages,/4790|4680/)
+      if(test==='tie')assert.doesNotMatch((await prompt('Astra: проверить',[],result.id)).out,/4790/)
+      assert.doesNotMatch(trace[1].messages,/4790|4680/)
+      assert.match(trace[1].messages,/Реши исходную задачу независимо/)
+    }
+    delete provider.models.arbiter
+    await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+    console.log('V218_CALC_OK independent recomputation without candidate, disagreement and generic approval rejected')
     await scenario('delivery-split',{maxOutput:4096})
     const parts=await prompt('Только текст, без инструментов. Покажи выводы для проекта ALPHA-921 подробно. Нужна независимая проверка.')
     const delivery=()=>calls.filter(c=>c.mode===mode)
@@ -689,7 +1128,7 @@ async function main(){
     assert.equal(evidence.model,'judge')
     function reviewData(call){
       const request=JSON.parse(call.messages).find(m=>m.role==='user')
-      const content=typeof request.content==='string'?request.content:request.content.find(p=>p.type==='text').text
+      const content=typeof request.content==='string'?request.content:request.content.find(p=>p.type==='text'||p.type==='input_text').text
       return JSON.parse(content.slice(content.indexOf('{"task":')))
     }
     const receipt=reviewData(evidence)
@@ -941,6 +1380,7 @@ async function main(){
       assert.match(stalled.out,/тайм-аут/u,stalled.out)
       assert.equal(currentCalls().length,2)
       console.log('V215_DEADLINE_OK same child after timeout, one parent turn, stale and duplicate writes blocked, review only, stall bounded')
+      await checkPatchDeadline()
       await scenario('round-book-timeout',{maxChildSeconds:2,maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
       const goalCopy='Проанализируй Excel, создай новый лист с итогами.\nAttached file: '+String.fromCharCode(96)+path.join(project,'input.xlsx')+String.fromCharCode(96)
       const reviewed=await prompt(goalCopy)
