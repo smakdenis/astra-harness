@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
-const { parseArgs } = require('node:util')
+const { parseArgs, isDeepStrictEqual } = require('node:util')
 const { createHash, randomBytes } = require('node:crypto')
 const { measureWire, measureSystem } = require('./input-meter.cjs')
 const source = path.resolve(__dirname, '../package/project')
@@ -343,7 +343,8 @@ function summarize(pairs) {
     const sum = k => rows.some(r=>r[k]===null)?null:total(rows,r=>r[k])
     const uncached=sum('uncached'),all=sum('all'),cost=sum('cost')
     check(nat(all) && nat(uncached), 'Unsafe arm totals')
-    const firstPass=rows.every(r=>Array.isArray(r.turns))?rows.filter(r=>r.pass&&r.turns.every(t=>t.attempts.filter(a=>a.role==='worker').length<=1)).length:null
+    const firstPass=rows.every(r=>Array.isArray(r.turns))?rows.filter(r=>r.pass&&r.turns.every(t=>
+      total(t.attempts,a=>a.role==='worker'?a.requests:0)<=1)).length:null
     const requests=sum('requests')
     return {passed,firstPass,rate:passed/n,correct:count(p=>p[key].correct),accepted:count(p=>p[key].accepted),
       requiredReviews:rows.filter(r=>r.reviewRequired).length,
@@ -370,13 +371,32 @@ function summarize(pairs) {
 // A second effort level on the same model cannot satisfy a required review.
 // The trace proves a distinct request, not the independence of the weights.
 function modelIdentity(ref){
-  return ref.split('#')[0].split('/').at(-1).toLowerCase().replace(/-(fast|ultrafast|flex)$/,'')
+  return require('../package/project/.opencode/plugins/astra-auto/core.ts').upstream(ref.split('#')[0])
 }
 
 function hasReviewer(turn){
   const sends=turn.attempts.filter(a=>a.requests)
+  if(!sends.every(a=>nat(a.requests)&&validRef(a.actual)&&a.requested===a.actual))return false
   const reviewer=sends.at(-1),worker=sends.at(-2)
-  return reviewer?.role==='review'&&worker?.role==='worker'&&modelIdentity(worker.actual)!==modelIdentity(reviewer.actual)
+  // A participant in an earlier branch of this answer is not independent
+  // merely because another worker integrated the final draft.
+  return reviewer?.role==='review'&&worker?.role==='worker'&&
+    sends.every(a=>a.role!=='worker'||modelIdentity(a.actual)!==modelIdentity(reviewer.actual))
+}
+
+// Use the controller's rubric on the fixed baseline too. A checklist cannot
+// be certified with a bare "pass", and blind recomputation must hide the draft.
+function fixedReviewPlan(material,answer){
+  const core=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const {briefChecks}=require('../package/project/.opencode/plugins/astra-auto/parallel.ts')
+  const task=core.analyse(material.filter(m=>m.role==='user'))
+  const points=briefChecks(task,core.siteReviewPoints(task,core.requirements(material)),false)
+  const focus=core.meritDomain(task)
+  const blind=!points.length&&!task.tools?
+    task.strict==='json'?core.emptyContainer(answer):core.calculationTarget(task,answer):undefined
+  if(blind)return {prompt:core.independentPrompt(material),approve:text=>core.confirmsResult(text,blind)}
+  return {prompt:core.reviewPrompt(material,answer,undefined,points,focus),
+    approve:text=>core.reviewVerdict(text,points.length,focus?answer:undefined)}
 }
 
 // Keep the answer being graded separate from the verdict. The additional
@@ -392,29 +412,83 @@ function attachReview(worker,review,approved){
   return combined
 }
 
+// A saved percentage or a summary alone cannot certify savings. Rebuild both
+// comparisons from the same paired observations. Never replay any prompts.
+function reconcilePairs(report){
+  const baselines=[report.fixed,report.secondFixed]
+  if(![...baselines,report.reviewer].every(validRef)||
+    new Set([...baselines,report.reviewer].map(modelIdentity)).size!==3)return false
+  const {pairs,turns,maxRequests,requestCeiling,requiredReviewTasks}=report
+  if(!nat(turns)||!nat(requiredReviewTasks)||!nat(maxRequests)||!maxRequests||maxRequests>24||
+     !nat(requestCeiling)||requestCeiling!==turns*(2+maxRequests)+2*requiredReviewTasks||
+     !nat(report.totalGenerationRequests)||report.totalGenerationRequests>requestCeiling)return false
+  let sent=0,nTurns=0
+  for(const p of pairs){
+    if(!Array.isArray(p.auto.turns)||!p.auto.turns.length)return false
+    nTurns+=p.auto.turns.length
+    for(const key of ['fixed','secondFixed','auto']){
+      const arm=p[key],base=key!=='auto'
+      if(!Array.isArray(arm.turns)||arm.turns.length!==p.auto.turns.length||
+        typeof arm.reviewRequired!=='boolean'||arm.reviewRequired!==p.auto.reviewRequired)return false
+      for(const [index,t] of arm.turns.entries()){
+        const review=arm.reviewRequired&&index===arm.turns.length-1
+        if(typeof t.correct!=='boolean'||typeof t.accepted!=='boolean'||!nat(t.requests)||
+          !Array.isArray(t.attempts)||t.requests!==total(t.attempts,a=>a.requests))return false
+        if(base){
+          if(t.attempts.length!==1+Number(review)||
+            t.attempts[0].role!=='worker'||t.attempts[0].actual!==report[key]||
+            t.attempts.some(a=>a.requests!==1)||
+            (review?(t.attempts[1].actual!==report.reviewer||t.accepted!==t.reviewApproved):!t.accepted))return false
+        }else if(t.requests>maxRequests||!t.requests&&t.accepted&&t.localExact!==true)return false
+        if(review&&!hasReviewer(t))return false
+        for(const a of t.attempts){
+          const u=a.tokens
+          if(!tokenKeys.every(k=>nat(u?.[k]))||a.uncached!==u.input+u.output+u.reasoning||
+            a.all!==a.uncached+u.cacheRead+u.cacheWrite||!!a.requests!==(a.all>0)||
+            report.chatgptOnly&&a.requests&&(!standardGPT(a.actual)||!a.actual.includes('#')))return false
+        }
+        if(!isDeepStrictEqual(sumTokens(t.attempts),t.tokens)||
+          t.uncached!==total(t.attempts,a=>a.uncached)||t.all!==total(t.attempts,a=>a.all))return false
+        sent+=t.requests
+      }
+      if(arm.correct!==arm.turns.every(t=>t.correct)||arm.accepted!==arm.turns.every(t=>t.accepted)||
+         arm.pass!==(arm.correct&&arm.accepted)||arm.reviewObserved!==(arm.reviewRequired?true:null)||
+         !isDeepStrictEqual(sumTokens(arm.turns),arm.tokens)||
+         ['requests','all','uncached'].some(k=>arm[k]!==total(arm.turns,t=>t[k])))return false
+    }
+  }
+  const other=pairs.map(p=>({id:p.id,kind:p.kind,fixed:p.secondFixed,auto:p.auto}))
+  return nTurns===turns&&sent===report.totalGenerationRequests&&
+    isDeepStrictEqual(summarize(pairs),report.summary)&&isDeepStrictEqual(summarize(other),report.vsSecondFixed)
+}
+
 // A sample decision only. Exact integer comparison avoids rounding 19.999% up.
 // Each side pays for every request, including rejected tasks and reviews.
 function assessTarget(report){
-  const {summary:a,vsSecondFixed:b,requiredReviewTasks:required}=report
   const result={thresholdPct:20,scope:'sample-only',comparable:false,met:null}
   const unavailable=reason=>({...result,reason})
-  if(!report.complete||!a||!b||a.n!==report.limit||b.n!==report.limit||report.pairs.length!==report.limit)
-    return unavailable('incomplete-or-single-baseline')
-  const arms=[a.fixed,b.fixed,a.auto]
-  if(!report.equalReview||arms.some(r=>r.requiredReviews!==required||r.missingRequiredReview))
-    return unavailable('unmatched-or-missing-review')
-  if(arms.some(r=>!r.tokens||!r.wireEffort||r.wireEffort.verified+r.wireEffort.unverified!==r.requests||
-    report.chatgptOnly&&r.wireEffort.unverified))return unavailable('incomplete-telemetry')
-  if(arms.some(r=>!r.passed)||!a.fixed.uncached||!b.fixed.uncached)return unavailable('undefined-cost-per-pass')
-  const qualityPreserved=!a.losses&&!b.losses&&!a.auto.falseAccepted&&!a.auto.falseRejected&&
-    report.pairs.every(p=>p.auto.correct||(!p.fixed.correct&&!p.secondFixed.correct))
-  const against=s=>{
-    const meets=k=>5n*BigInt(s.auto[k])*BigInt(s.fixed.passed)<=4n*BigInt(s.fixed[k])*BigInt(s.auto.passed)
-    return {all:meets('all'),uncached:meets('uncached')}
-  }
-  const fixed=against(a),secondFixed=against(b)
-  return {...result,comparable:true,qualityPreserved,fixed,secondFixed,
-    met:qualityPreserved&&fixed.all&&fixed.uncached&&secondFixed.all&&secondFixed.uncached}
+  try{
+    const {summary:a,vsSecondFixed:b,requiredReviewTasks:required}=report
+    if(report.complete!==true||!a||!b||a.n!==report.limit||b.n!==report.limit||report.pairs.length!==report.limit)
+      return unavailable('incomplete-or-single-baseline')
+    const arms=[a.fixed,b.fixed,a.auto]
+    if(report.equalReview!==true||arms.some(r=>r.requiredReviews!==required||r.missingRequiredReview))
+      return unavailable('unmatched-or-missing-review')
+    if(arms.some(r=>!r.tokens||!r.wireEffort||r.wireEffort.verified+r.wireEffort.unverified!==r.requests||
+      report.chatgptOnly&&r.wireEffort.unverified))return unavailable('incomplete-telemetry')
+    if(arms.some(r=>!r.passed)||!a.fixed.uncached||!b.fixed.uncached)return unavailable('undefined-cost-per-pass')
+    if(!reconcilePairs(report))return unavailable('inconsistent-or-incomplete-pairs')
+    const qualityPreserved=!a.losses&&!b.losses&&!a.auto.falseAccepted&&!a.auto.falseRejected&&
+      report.pairs.every(p=>p.auto.turns.every((t,i)=>t.correct||
+        (!p.fixed.turns[i].correct&&!p.secondFixed.turns[i].correct)))
+    const against=s=>{
+      const meets=k=>5n*BigInt(s.auto[k])*BigInt(s.fixed.passed)<=4n*BigInt(s.fixed[k])*BigInt(s.auto.passed)
+      return {all:meets('all'),uncached:meets('uncached')}
+    }
+    const fixed=against(a),secondFixed=against(b)
+    return {...result,comparable:true,qualityPreserved,fixed,secondFixed,
+      met:qualityPreserved&&fixed.all&&fixed.uncached&&secondFixed.all&&secondFixed.uncached}
+  }catch{return unavailable('inconsistent-or-incomplete-pairs')}
 }
 
 // Split by the entire Auto task. An admission refusal is never a local success.
@@ -441,11 +515,12 @@ function runOrder(index,triple){
 }
 
 async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,seed=randomBytes(4).readUInt32LE(),offset=0,limit,maxRequests=8,run=false,
-  authorize=false,chatgptOnly=false,meterRoot,operations=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress,onSyntheticAnswer}={}) {
+  authorize=false,chatgptOnly=false,meterRoot,operations=false,workload=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress,onSyntheticAnswer}={}) {
   check(typeof operations==='boolean'&&!(operations&&(challenge||suite)),'Choose only one suite')
   check(typeof challenge==='boolean'&&!(challenge&&suite),'Do not override the challenge suite')
-  const suiteName=suite?'custom':operations?'operations':challenge?'review-challenge':'blind-suite'
-  suite??=operations?require('./operations.cjs'):challenge?require('./review-challenge.cjs'):require('./blind-suite.cjs')
+  check(typeof workload==='boolean'&&!(workload&&(suite||challenge||operations)),'Choose only one suite')
+  const suiteName=suite?'custom':workload?'workload':operations?'operations':challenge?'review-challenge':'blind-suite'
+  suite??=workload?require('./workload-suite.cjs'):operations?require('./operations.cjs'):challenge?require('./review-challenge.cjs'):require('./blind-suite.cjs')
   const triple=secondFixed!==undefined
   if(triple)check(validRef(fixed)&&validRef(secondFixed)&&fixed!==secondFixed,'--second-fixed needs two distinct fixed refs')
   const baselines=triple?[fixed,secondFixed]:[fixed]
@@ -458,7 +533,7 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
   check(nat(maxRequests)&&maxRequests>=1&&maxRequests<=24,'--max-requests 1–24 per Auto turn')
   // The independent suite already balances each block. Preserve its order.
   const tasks=suite.generate(seed)
-  const firstAnswers=challenge?suite.initialAnswers(seed):null
+  const firstAnswers=challenge||workload&&typeof suite.gradeTurn!=='function'?suite.initialAnswers(seed):null
   check(nat(offset)&&offset<tasks.length,'Invalid --offset')
   if (!run && limit===undefined) limit=tasks.length-offset
   check(nat(limit)&&limit>0&&limit<=tasks.length-offset,'Choose an explicit --limit between 1 and '+(tasks.length-offset))
@@ -535,10 +610,19 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
           const measured=await send(prompt,route,sessionID)
           sessionID=measured.sessionID
           answer=measured.text
-          if(challenge||operations){
-            const target=metrics.length===task.turns.length-1?task.expected:firstAnswers?.get(task.id)
-            check(target!==undefined,'Missing intermediate grading key')
-            measured.metrics.correct=suite.grade({expected:target},answer)===true
+          if(!isFixed&&!measured.metrics.requests&&measured.metrics.accepted){
+            const request=task.turns.slice(0,metrics.length+1).map(text=>({text}))
+            const local=require('../package/project/.opencode/plugins/astra-auto/core.ts').analyse(request)
+            measured.metrics.localExact=!local.tools&&!local.independent&&local.expected===answer.trim()
+          }
+          if(typeof suite.gradeTurn==='function'){
+            measured.metrics.correct=suite.gradeTurn(task,metrics.length,answer)===true
+          }else if(metrics.length===task.turns.length-1){
+            measured.metrics.correct=suite.grade(task,answer)===true
+          }else if(firstAnswers){
+            const expected=firstAnswers.get(task.id)
+            check(expected!==undefined&&task.turns.length===2,'Missing intermediate grading key')
+            measured.metrics.correct=suite.grade({expected},answer)===true
           }
           metrics.push(measured.metrics)
           if(isFixed&&reviewRequired){
@@ -548,10 +632,12 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
         }
         if(isFixed&&reviewRequired){
           report.pending.phase='review'
-          const opinion=await send(core.reviewPrompt(material,answer),reviewer,undefined,route)
-          metrics[metrics.length-1]=attachReview(metrics.at(-1),opinion.metrics,core.reviewVerdict(opinion.text))
+          const review=fixedReviewPlan(material,answer)
+          const opinion=await send(review.prompt,reviewer,undefined,route)
+          metrics[metrics.length-1]=attachReview(metrics.at(-1),opinion.metrics,review.approve(opinion.text))
         }
-        const correct=suite.grade(task,answer)===true&&metrics.every(m=>m.correct!==false),accepted=metrics.every(m=>m.accepted)
+        const correct=metrics.every(m=>m.correct!==false)&&
+          (typeof suite.gradeTurn!=='function'||suite.grade(task,answer)===true),accepted=metrics.every(m=>m.accepted)
         const reviewObserved=reviewRequired?hasReviewer(metrics.at(-1)):null
         // Optional isolated human ballot. Never include the answer in usage reports.
         if(onSyntheticAnswer&&suiteName==='custom')onSyntheticAnswer(task.id,key,answer)
@@ -596,14 +682,14 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
 async function cli() {
   const {values:v}=parseArgs({options:{
     fixed:{type:'string'},'second-fixed':{type:'string'},reviewer:{type:'string'},'equal-review':{type:'boolean'},ceiling:{type:'string'},seed:{type:'string'},offset:{type:'string'},limit:{type:'string'},out:{type:'string'},run:{type:'boolean'},
-    'dry-run':{type:'boolean'},'authorize-subscription-calls':{type:'boolean'},'max-requests':{type:'string'},'chatgpt-only':{type:'boolean'},challenge:{type:'boolean'},operations:{type:'boolean'},'meter-root':{type:'string'}
+    'dry-run':{type:'boolean'},'authorize-subscription-calls':{type:'boolean'},'max-requests':{type:'string'},'chatgpt-only':{type:'boolean'},challenge:{type:'boolean'},operations:{type:'boolean'},workload:{type:'boolean'},'meter-root':{type:'string'}
   }})
   check(!v.run||(!v['dry-run']&&v.out),'Use --run with a new --out path, never with --dry-run')
   const num=s=>s===undefined?undefined:Number(s)
   const r=await benchmark({fixed:v.fixed,secondFixed:v['second-fixed'],equalReview:v['equal-review'],reviewer:v.reviewer,ceiling:num(v.ceiling),seed:num(v.seed),offset:num(v.offset),limit:num(v.limit),maxRequests:num(v['max-requests']),
-    run:v.run,authorize:v['authorize-subscription-calls'],chatgptOnly:v['chatgpt-only'],challenge:v.challenge,operations:v.operations,meterRoot:v['meter-root'],out:v.out,progress:(n,total)=>console.error(n+'/'+total)})
+    run:v.run,authorize:v['authorize-subscription-calls'],chatgptOnly:v['chatgpt-only'],challenge:v.challenge,operations:v.operations,workload:v.workload,meterRoot:v['meter-root'],out:v.out,progress:(n,total)=>console.error(n+'/'+total)})
   console.log(JSON.stringify(r.dryRun?r:{suite:r.suite,seed:r.seed,complete:r.complete,target20:r.target20,summary:r.summary,byKind:r.byKind,vsSecondFixed:r.vsSecondFixed,totalGenerationRequests:r.totalGenerationRequests},null,2))
 }
 
-module.exports={benchmark,measure,inputBreakdown,summarize,chatgptGate,runOrder,hasReviewer,executionSplit,assessTarget}
+module.exports={benchmark,fixedReviewPlan,measure,inputBreakdown,summarize,chatgptGate,runOrder,hasReviewer,executionSplit,assessTarget}
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1})

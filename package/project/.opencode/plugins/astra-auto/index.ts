@@ -1,3 +1,4 @@
+import {routeAudit,renderAudit} from "./selftest"
 import {briefChecks,compoundSource,planTeam,teamPreview,findingsValid,joinFindings,teamReviewer,readChecklist} from "./parallel"
 import {spreadsheetCopy,inspectXlsx,readSheets,copyCandidates,temporaryWorkbookFailure} from "./xlsx"
 import { Plugin } from "@opencode/plugin"
@@ -164,6 +165,7 @@ function reviewFailure(answer:string){
   catch{}
   return "некорректный формат вердикта рецензента"
 }
+const auditCommand=/^(?:astra|астра)\s*:\s*(?:самотест|selftest)(?:\s+([\w.-]+))?$/iu
 const catalogCommand=/^(?:astra|астра)\s*:\s*(модели|models|каталог|catalog)(?:\s+([\w.-]+))?$/iu
 const quotaAPI=Rpc.define({id:"team-quota",methods:{
     availability:{
@@ -178,7 +180,7 @@ const checkpointCommand=/^(?:astra|астра)\s*:\s*(?:проверить|check
 const previewCommand=/^(?:astra|астра)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
 function isProbe(raw:string){
   const text=(raw??"").trim()
-  return taskCommand.test(text)||checkpointCommand.test(text)||reviewCommand.test(text)||previewCommand.test(text)||labCommand.test(text)||catalogCommand.test(text)
+  return taskCommand.test(text)||checkpointCommand.test(text)||reviewCommand.test(text)||previewCommand.test(text)||labCommand.test(text)||catalogCommand.test(text)||auditCommand.test(text)
 }
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
 const fileFrom=promptFile
@@ -2213,6 +2215,14 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
       const forecast=await candidates(p).then(pool=>compatibility(pool,p)).catch(()=>null)
       return JSON.stringify({...result,saved,forecast},null,2)
+    }
+    const audit=auditCommand.exec(task.last)
+    if(audit){
+      if(turns.at(-1)?.files?.length)return "Самотест не принимает вложения."
+      const pool=await candidates(p)
+      const report=routeAudit(pool,p,audit[1]?.toLowerCase()==="json"?undefined:audit[1])
+      ledger.accepted=true
+      return audit[1]?JSON.stringify(report):renderAudit(report)
     }
     const probe=previewCommand.exec(task.last)
     if(probe){

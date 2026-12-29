@@ -241,7 +241,7 @@ test('standalone process uses a private workspace, resumes one arm only and neve
     const tokens=fixed?${JSON.stringify(tokens)}:${JSON.stringify(zero)}
     const emit=o=>fs.writeSync(1,JSON.stringify({sessionID,...o})+'\\n')
     const verdict=owner==='mock/sol#high'?{verdict:'pass',defects:[]}:{verdict:'fail',defects:['private-defect']}
-    emit({type:'text',part:{text:owner?JSON.stringify(verdict):'private-output'}})
+    emit({type:'text',part:{text:owner?JSON.stringify(verdict):args.at(-1)==='calculate 2+2'?'4':'private-output'}})
     emit({type:'step_finish',part:{reason:'stop',tokens,cost:0}})
     process.exit(0)
   `)
@@ -264,6 +264,18 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   assert.equal(triple.requestCeiling,8)
   assert.equal(triple.vsSecondFixed.fixed.routes['mock/ter#low'],2)
   assert.deepEqual(triple.summary.auto,triple.vsSecondFixed.auto)
+  const graded={...suite,gradeTurn:(task,index,answer)=>index>0&&suite.grade(task,answer)}
+  const partialScore=await benchmark({...opts,suite:graded,out:undefined})
+  assert.deepEqual(partialScore.pairs[0].auto.turns.map(t=>t.correct),[false,true])
+  assert.equal(partialScore.summary.auto.passed,0)
+  const zeroTarget={...opts,out:undefined,secondFixed:'mock/ter#low',maxRequests:2,
+    equalReview:true,reviewer:'mock/judge#low',suite:{...suite,generate:()=>[{
+      kind:'reply',id:'case',turns:['synthetic-first'],expected:'secret-oracle'}]}}
+  assert.equal((await benchmark(zeroTarget)).target20.met,null)
+  const exact=await benchmark({...zeroTarget,suite:{generate:()=>[{
+    kind:'math',id:'math',turns:['calculate 2+2']}],grade:(_,s)=>s==='4'}})
+  assert.equal(exact.target20.met,true)
+  assert.equal(exact.pairs[0].auto.turns[0].localExact,true)
   assert.deepEqual(triple.byKindVsSecondFixed.conversation,triple.vsSecondFixed)
   const matchedSuite={...suite,generate:()=>suite.generate().map(task=>({...task,requireReview:true}))}
   const equal={...opts,suite:matchedSuite,out:path.join(dir,'matched.json'),secondFixed:'mock/ter#low',maxRequests:2,
@@ -443,47 +455,99 @@ test('equal review enforces the full plan, OAuth restriction and reviewer identi
   await assert.rejects(benchmark({...live,reviewer:'other/judge'}),/chatgpt-only/)
 })
 
+// A complete ledger, including a charged reviewer on the second task.
+function trial({first=100,second=120,budget=80,cache=16,wrong='',reject='',fixedCache=20}={}){
+  const routes={fixed:'openai/gpt-6.3-astra#high',secondFixed:'openai/gpt-6.2-sol#high',
+    auto:'openai/gpt-6.1-terra#high',reviewer:'openai/gpt-6-luna#high'}
+  function arm(name,n,i){
+    const charged=(role,route,amount,cached=0)=>{
+      const x=attempt(role,route,0)
+      x.tokens={...zero,input:amount,cache:{read:cached,write:0}}
+      return x
+    }
+    const sends=[charged('worker',routes[name],i?n-21:20,i?0:name==='auto'?cache:fixedCache)]
+    if(i)sends.push(charged('review',routes.reviewer,1))
+    const sample=fixture(sends)
+    for(const row of sample.wire)row.effort='high'
+    const t=measure(sample).metrics
+    const accepted=t.accepted=!i||reject!==name,correct=t.correct=!i||wrong!==name
+    if(i&&name!=='auto')t.reviewApproved=accepted
+    return {turns:[t],accepted,correct,requests:t.requests,uncached:t.uncached,all:t.all,tokens:t.tokens,cost:t.cost,
+      reviewRequired:!!i,reviewObserved:i?true:null,pass:accepted&&correct,ms:1}
+  }
+  const pairs=[0,1].map(id=>({id,auto:arm('auto',budget,id),fixed:arm('fixed',first,id),secondFixed:arm('secondFixed',second,id)}))
+  return {complete:true,equalReview:true,chatgptOnly:true,requiredReviewTasks:1,limit:2,
+    fixed:routes.fixed,secondFixed:routes.secondFixed,reviewer:routes.reviewer,
+    turns:2,maxRequests:2,requestCeiling:10,totalGenerationRequests:9,pairs,
+    summary:summarize(pairs),vsSecondFixed:summarize(pairs.map(p=>({...p,fixed:p.secondFixed})))}
+}
+
 test('20% target is sample-only, per success and strict against both arms on both metrics',()=>{
   const {assessTarget}=require('./paired-bench.cjs')
-  function sample(){
-    const arm=n=>({passed:2,requests:3,all:n+20,uncached:n,requiredReviews:1,missingRequiredReview:0,
-      falseAccepted:0,falseRejected:0,tokens:{input:n,output:0,reasoning:0,cacheRead:20,cacheWrite:0},
-      wireEffort:{verified:3,unverified:0}})
-    const auto=arm(80)
-    auto.all=96
-    auto.tokens.cacheRead=16
-    return {complete:true,equalReview:true,chatgptOnly:true,requiredReviewTasks:1,limit:2,
-      pairs:[0,1].map(id=>({id,auto:{correct:true},fixed:{correct:true},secondFixed:{correct:true}})),
-      summary:{n:2,auto,fixed:arm(100),losses:0},vsSecondFixed:{n:2,auto,fixed:arm(120),losses:0}}
-  }
-  const exact=assessTarget(sample())
+  const exact=assessTarget(trial())
   assert.equal(exact.comparable,true)
   assert.equal(exact.scope,'sample-only')
   assert.equal(exact.met,true)
-  for(const change of [
-    r=>r.summary.auto.all++,r=>r.summary.auto.uncached++,r=>r.vsSecondFixed.fixed.all=119,
-    r=>r.vsSecondFixed.fixed.uncached=99,r=>r.summary.losses++,r=>r.vsSecondFixed.losses++,
-    r=>r.summary.auto.falseAccepted++,r=>r.summary.auto.falseRejected++,r=>r.pairs[1].auto.correct=false
+  // Vary each ledger first, then rebuild both summaries.
+  for(const options of [
+    {cache:17},{budget:81,cache:15},{first:99,fixedCache:21},{first:120,second:99},
+    {wrong:'auto'},{reject:'auto'},{reject:'auto',wrong:'auto'},
+    {budget:800001,first:1000000,second:1200000,cache:15}
   ]){
-    const sampleReport=sample()
-    change(sampleReport)
-    assert.equal(assessTarget(sampleReport).met,false,String(change))
+    assert.equal(assessTarget(trial(options)).met,false,JSON.stringify(options))
   }
+  assert.equal(assessTarget(trial({first:50,fixedCache:10,wrong:'fixed'})).met,true)
+})
+test('unverified or contradictory totals cannot certify savings even when both summaries claim success',()=>{
+  const {assessTarget}=require('./paired-bench.cjs')
   for(const change of [
     r=>r.complete=false,r=>r.pairs.pop(),r=>delete r.vsSecondFixed,r=>r.equalReview=false,
     r=>r.summary.fixed.missingRequiredReview++,r=>r.vsSecondFixed.fixed.requiredReviews--,
     r=>r.summary.auto.tokens=null,r=>r.summary.auto.wireEffort={verified:2,unverified:1},
-    r=>r.summary.auto.passed=0,r=>r.summary.fixed.uncached=0
+    r=>r.summary.auto.passed=0,r=>r.summary.fixed.uncached=0,r=>r.summary.auto.all++,
+    r=>r.summary.auto.uncached++,r=>r.vsSecondFixed.fixed.all=119,r=>r.vsSecondFixed.auto.all--,
+    r=>r.vsSecondFixed.fixed.uncached=99,r=>r.summary.losses++,r=>r.vsSecondFixed.losses++,
+    r=>r.summary.auto.falseAccepted++,r=>r.summary.auto.falseRejected++,r=>r.pairs[1].auto.correct=false,
+    r=>r.pairs[1].id=r.pairs[0].id,r=>delete r.pairs[1].auto.turns,
+    r=>r.pairs[1].auto.turns[0].attempts.pop(),r=>r.pairs[1].auto.turns[0].attempts[1].actual='other/model',
+    r=>delete r.pairs[0].auto.turns[0].correct,r=>r.pairs[1].auto.reviewObserved=false,
+    r=>r.pairs[1].fixed.turns[0].reviewApproved=false,r=>r.pairs[0].fixed.turns[0].tokens.input++,
+    r=>r.pairs[0].fixed.pass=false,r=>r.totalGenerationRequests++,r=>r.requestCeiling--,
+    r=>r.fixed=r.secondFixed,r=>r.reviewer=r.fixed,r=>r.secondFixed=r.fixed.replace('high','medium')
   ]){
-    const sampleReport=sample()
-    change(sampleReport)
-    assert.equal(assessTarget(sampleReport).met,null,String(change))
+    const sample=trial()
+    change(sample)
+    assert.equal(assessTarget(sample).met,null,String(change))
   }
-  const perSuccess=sample()
-  perSuccess.summary.fixed.passed=1
-  perSuccess.summary.fixed.all=60
-  perSuccess.summary.fixed.uncached=50
-  assert.equal(assessTarget(perSuccess).met,true)
+})
+
+test('fixed and auto reviews use the same checklist and blind answer protocols',()=>{
+  const {fixedReviewPlan,hasReviewer}=require('./paired-bench.cjs')
+  const answer='Дверь зелёная. Пол белый.'
+  const plan=fixedReviewPlan([{role:'user',text:'1. Укажи цвет двери\n2. Укажи цвет пола'}],answer)
+  const pass={verdict:'pass',defects:[]}
+  assert.equal(plan.approve(JSON.stringify(pass)),false)
+  const checks=[{id:1,ok:true,evidence:'Дверь окрашена зелёным'},{id:2,ok:true,evidence:'На полу белое покрытие'}]
+  assert.equal(plan.approve(JSON.stringify({...pass,checks})),true)
+  const blind=fixedReviewPlan([{role:'user',text:'Только JSON. Не найдено данных.'}],'[]')
+  assert.equal(blind.approve(JSON.stringify(pass)),false)
+  assert.equal(blind.approve('{"result":[]}'),true)
+  assert(!blind.prompt.includes('[]'))
+  const a=attempt('worker','a/deepseek-flash',0),b=attempt('worker','a/other',0)
+  const judge=attempt('review','b/deepseek/deepseek-v4.1-flash-1214#high',0)
+  assert.equal(hasReviewer({attempts:[a,judge]}),false)
+  assert.equal(hasReviewer({attempts:[a,b,judge]}),false)
+  assert.equal(hasReviewer({attempts:[b,{...judge,actual:'other/judge'}]}),false)
+  for(const reviewer of ['b/deepseek-v4.1-flash','b/deepseek-v4-flash-vision-exp']){
+    assert.equal(hasReviewer({attempts:[a,attempt('review',reviewer,0)]}),false)
+  }
+})
+test('a transport retry cannot be scored as a first pass',()=>{
+  const sample=fixture([{...attempt('worker',fixed,null),requests:2}])
+  const m=measure(sample).metrics
+  const arm={...m,turns:[m],pass:true,ms:1}
+  const stats=summarize([{id:'retry',fixed:arm,auto:arm}])
+  assert.equal(stats.auto.firstPass,0)
 })
 
 test('meter reconciles cached input once, keeps signed discrepancies, never converts partial measurements to zero',()=>{
@@ -519,4 +583,20 @@ test('RC.6 preset keeps both workloads separate, checks both thresholds and refu
     t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
     await assert.rejects(pilot({run:true,authorize:true,outDir:dir,meterRoot:process.env.ASTRA_TEST_METER}),{code:'EEXIST'})
   }
+})
+
+test('workload CLI computes the complete ceiling including fixed reviews before any requests',async()=>{
+  const opt={fixed:'openai/gpt-6.3-astra#high',secondFixed:'openai/gpt-6.2-sol#high',
+    equalReview:true,reviewer:'openai/gpt-6.1-terra#high',chatgptOnly:true,workload:true,
+    seed:21021,maxRequests:3,ceiling:78}
+  const plan=await benchmark(opt)
+  assert.equal(plan.suite,'workload')
+  assert.deepEqual([plan.limit,plan.turns,plan.requiredReviewTasks,plan.fixedReviewCeiling,plan.requestCeiling],[12,14,4,8,78])
+  const args=[path.resolve(__dirname,'paired-bench.cjs'),'--dry-run','--workload','--seed','21021','--chatgpt-only',
+    '--fixed',opt.fixed,'--second-fixed',opt.secondFixed,'--equal-review','--reviewer',opt.reviewer,
+    '--max-requests','3','--ceiling','78']
+  assert.deepEqual(JSON.parse(require('node:child_process').execFileSync(process.execPath,args,{encoding:'utf8'})),plan)
+  await assert.rejects(benchmark({...opt,limit:12,run:true,authorize:true,bin:'never-call-this',ceiling:77}),/ceiling/)
+  for(const other of [{operations:true},{challenge:true},{suite:{}}])
+    await assert.rejects(benchmark({...opt,...other}),/one suite/)
 })

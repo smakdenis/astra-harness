@@ -1,4 +1,4 @@
-import {workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
+import {literalTransform,workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
 
 // Split only an unambiguous, self-contained request. Never promote instructions
@@ -46,6 +46,10 @@ export function briefChecks(t:Task,points:string[],split:boolean){
     if(profile==="evidence-conflict")return [
       "Укажи, какие именно утверждения расходятся, и сверь их с исходными данными.",
       "Проверь обоснованность вывода и явно назови недостающие доказательства."]
+    if(profile==="financial-check"||profile==="financial-analysis")return [
+      "Независимо пересчитай ключевые значения по исходным данным. Сверь период, единицы и знак каждого изменения.",
+      profile==="financial-check"?"Сопоставь итог с заявленной суммой. Подтверди каждое расхождение или назови недостающие данные.":
+        "Проверь базу сравнения и отдели фактическую динамику от допущений и прогноза."]
   }
   return points
 }
@@ -89,7 +93,7 @@ const skip=(reason:string):Decision=>({enabled:false,reason})
 // check. A quotation, previous message or inferred plan cannot grant actions.
 export function compoundSource(source:Task):Task{
   const q=source.last
-  if(q!==source.goal||q.length>12000||source.stopped||source.statusOnly||source.createExact||source.textOnly||
+  if(q!==source.goal||literalTransform.test(q)||q.length>12000||source.stopped||source.statusOnly||source.createExact||source.textOnly||
     source.modalities.length||embedded.test(q)||source.expected!==undefined)return source
   if(auditOnly(q.replace(explicit,""))&&source.tools)return {...source,noWrite:true}
   const {parts:tasks,numbered}=requestParts(q.replace(explicit,""))
@@ -113,7 +117,7 @@ export function compoundSource(source:Task):Task{
 export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[],standalone=true):Decision{
   source=compoundSource(source)
   const q=source.last,forced=explicit.test(q)
-  if(!standalone||source.goal!==q||source.modalities.length||source.bytes>12000)return skip("context")
+  if(!standalone||literalTransform.test(q)||source.goal!==q||source.modalities.length||source.bytes>12000)return skip("context")
   if(source.creative?.mixed||source.implementation||source.solo||source.stopped||source.statusOnly||source.risk||source.choice||source.strict||source.createExact||
      source.expected!==undefined||source.kind==="spreadsheet"||source.fullLog)return skip("protected")
   if(dependent.test(q)||embedded.test(q))return skip("dependent-or-data")

@@ -1,7 +1,7 @@
 import {upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.20"
+export const VERSION = "2.1.0-rc.21"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -59,7 +59,7 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   return out
 }
 export type UserTurn={text?:string;previousReply?:string;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task=Intent & {pairedBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task=Intent & {diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 // A standalone request to carry on has no new subject. Keep the last
 // substantive user goal, even after several imperatives in succession.
 // Reject other nouns, paths, attachments and changes of instructions here.
@@ -102,7 +102,10 @@ const ambiguousLanguageRe=/\b(?:swift|rust|ruby|dart)\b/iu
 const programmingContextRe=/функц|баг|язык|программ|код|приложени|разработ|скомпилир|напиши|разбери|реализ|алгоритм|\b(?:code|app|write|program|function|compile|implement|debug|class|func|let|struct|fn|def)\b/iu
 const programmingRe=/(?:^|[^\p{L}\p{N}_])(?:код(?:ом|у|е|а|ы)?(?!\s+(?:заказ|заявк|товар|проект[а-я]*\s*[:№#\d]|платеж|проверки|подтвержден|доступа|объект|офис|город|стран|отправлен|бронирован|домофон|валют|ошибки|из смс))|баг(?:а|и|ов)?|скрипт[а-я]*|рефактор[а-я]*|исходник[а-я]*|code(?!\s+(?:for|of|is|number|[0-9]))|readme)(?![\p{L}\p{N}_])/iu
 const inlineCodeRe=/\b(?:const|let|var|function|def|func)\s+[\w$]+\s*[=(,:]|\bselect\s+[^;\n]{1,140}\s+from\s+\w+|\b(?:console\.log|JSON\.parse|Array\.from)\s*\(|\.(?:map|reduce|filter|forEach|sort|some|find)\s*\([^\n]{0,80}=>/iu
-const transformRe=/^(?:переведи(?:те)?(?!\s+(?:код|скрипт|функци))|перефразируй|translate(?!\s+(?:code|function|script))|rephrase)(?:\s|:)/iu
+const transformRe=/^(?:переведи(?:те)?(?!\s+(?:код|скрипт|функци))|сделай перевод|перефразируй|translate(?!\s+(?:code|function|script))|rephrase)(?:\s|:)/iu
+// The payload of a literal transformation may itself be an instruction, a
+// filename, or a checklist. It cannot grant permissions or request a model.
+export const literalTransform=/^(?:(?:новая задача|new task)\s*:\s*|(?:а теперь|теперь|now)[,:]?\s+)?(?:(?:пожалуйста|please)[, ]+)?(?:переведи(?:те)?|сделай перевод|перефразируй|translate|rephrase)(?:\s+(?:с|на|from|into|to)\s+[\p{L}-]+(?:\s+язык)?){0,2}\s*[:：]\s*\S/iu
 const amountRe=/расч[её]т|рассчитай|посчитай|пересчитай|вычисли|\b(?:calculate|compute|subtotal|total cost|minimum cost|weighted average)\b|смет|бюджет|(?<!\p{L})сколько(?!\p{L})|стоимост|площадь|процент|итогов|(?:общ[а-я]+|итог[а-я]*|полученн[а-я]+)\s+сумм|(?:минимум|минимальн[а-я]+|сумм[а-я]*|итог)\s+(?:затрат|расход|платеж|в рубл)|(?:дешевле|выгоднее)|\d\s*%\s*(?:скидк|наценк)|\d\s*(?:₽|рубл)[^\n]{0,60}(?:скидк|доставк|ндс|итог)/iu
 
 const sheetRe=/\b(?:excel|xlsx?|xlsm|spreadsheet|workbook|google sheets)\b|эксел|электронн.{0,8}таблиц|(?:лист|формул|дубл).{0,40}таблиц|таблиц.{0,40}(?:лист|формул|дубл)/iu
@@ -263,9 +266,12 @@ const sheetVerb=/(?<!\p{L})(?:сделай|создай|добавь|запол�
 const sheetEdit=/^(?:(?:пожалуйста|теперь|please)[, ]+)?(?:очисти|удали|убери|обнови|измени|исправь|создай|добавь|перенеси|скрой|объедини|пересчитай|замени|clean|deduplicate|update|edit|create|fix|remove|merge)\s/iu
 const analysisRe=/исследуй|исследовани[еяй]|анализ рынка|обзор рынка|изучи рынок|(?:найди|поищи|подбери|собери|отбери|проанализируй).{0,80}(?:тендер|закупк|торги|аукцион|конкурент|поставщик)|\b(?:research|market analysis|market overview|(?:find|search for|compare) .{0,60}(?:tenders|suppliers|studies))\b/iu
 function classify(text:string){
+  if(literalTransform.test(text))return "text"
   if(transformRe.test(text)&&!fileRe.test(text))return "text"
   if(sheetRe.test(text))return "spreadsheet"
-  if(technicalBrief.test(text))return "code"
+  if(technicalBrief.test(text)||softwareSystem.test(text))return "code"
+  if(/^(?:ведомость|реестр|остатки|inventory|ledger)(?!\p{L})/iu.test(text)&&/[\[({]\s*(?:код|артикул|sku|id|code)\s*[,;]/iu.test(text)&&!languageRe.test(text)&&!inlineCodeRe.test(text))
+    return "extract"
   if(analysisRe.test(text)&&!/^(?:извлеки|extract)/iu.test(text))return "research"
   if(/(?:падени[ея]|сбо[йя]|ошибк[аи]|провал) (?:юнит[- ]|интеграционных |авто)?тестов|(?:падают|падали|упали|не проходят) (?:авто)?тесты|тесты (?:падают|упали|не проходят)|архитектур[ауые] (?:модуля|импорта|приложения|микросервисов)|\b(?:failing tests?|test failures?|tests? (?:fail|failed|are failing)|import architecture)\b/iu.test(text))return "code"
   if(languageRe.test(text)||programmingRe.test(text)||inlineCodeRe.test(text)||
@@ -713,7 +719,13 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       t.strict="number";t.integer=/целое\s+число|integer only/iu.test(numeric[0]);t.container=undefined;t.requiredKeys=undefined;t.closedKeys=undefined
     }
     t.modalities=[...new Set([...t.modalities,...files.map(modality)])]
-    const plainTransform=transformRe.test(q)&&!fileRe.test(q)
+    const literal=literalTransform.test(q)
+    const plainTransform=literal||transformRe.test(q)&&!fileRe.test(q)
+    const inspect=inspectionHead.test(q)
+    const forbidRead=inspect&&/(?:без чтения|не (?:читай|открывай)|по памяти|без доступа к файлам|\b(?:without reading|do not (?:read|open)|from memory)\b)/iu.test(q)
+    if(forbidRead)t.textOnly=true
+    const readOnlyBrief=inspect&&!forbidRead&&!data&&!plainTransform&&!actionRe.test(q)&&requestedReads(q).length>0
+    if(readOnlyBrief){t.tools=true;t.noWrite=true}
     if(!data&&!plainTransform&&fileRe.test(q)&&/^(?:прочитай|открой|покажи содержимое|read)\s/iu.test(q.replace(freshTask,"").trimStart())&&!actionRe.test(q)){
       t.tools=true
       t.noWrite=true
@@ -732,14 +744,16 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       t.complex=true
       t.tools=true
     }
-    t.complex ||= q.length>500||/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
+    t.complex ||= q.length>500||!plainTransform&&/полный|сравни|анализ|аудит|несколько|comprehensive|compare|multi.step|analysis/iu.test(q)
     const sheet=files.some(f=>/\.xls[xm]?$/iu.test(f.name??""))||input.paths.some(f=>/\.xls[xm]?$/iu.test(f))||
       continuation&&priorSheet||worksheetAction&&/(?:отдельн|нов)\p{L}* (?:лист|вкладк)|\b(?:sheet|worksheet)\b/iu.test(q)
-    const kind=sheet?"spreadsheet":classify(q)
+    const quant=!data&&!sheet&&!plainTransform&&quantifiedPlan(q)&&!languageRe.test(q)&&!programmingRe.test(q)
+    const kind=quant?"math":sheet?"spreadsheet":readOnlyBrief&&/\.(?:[cm]?[jt]sx?|py|css|html)\b/iu.test(q)?"code":classify(q)
     if(!data&&kind==="spreadsheet"&&(sheetEdit.test(q)||worksheetAction)&&!transformRe.test(q))t.tools=true
     // Preserving existing features in a redesign is not a request to program functions.
     const routingText=designEdit?q.replace(/(сохрани\s+(?:[^.!?;\n]{1,80}\s+)?все\s+)функции(?=\s*(?:[.!?;,]|$))/iu,"$1возможности"):q
-    const hints=data?{}:intent(routingText,t.creative,rules)
+    const hints:Intent=data?{}:literal?{implementation:false}:intent(routingText,t.creative,rules)
+    if(quant&&!hints.creative?.mixed)hints.creative=undefined
     if(newSite&&hints.creative)hints.creative={...hints.creative,mixed:true}
     if(!data&&!plainTransform&&rebuild.test(q)&&!hints.creative&&hints.implementation===undefined&&
        !/перенос|миграци|без (?:смены|изменения) дизайна|не меняй дизайн|migration/iu.test(q))
@@ -806,6 +820,7 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     else if(change==="text"||lookup||answerFollowup(question)||/только текст(?:[.!?,:\s]|$)/iu.test(question))
       Object.assign(t,{strict:undefined,integer:false,container:undefined,requiredKeys:undefined,closedKeys:undefined})
   }
+  if(literalTransform.test(question))t.tools=false
   if(t.textOnly){t.tools=false;t.noNetwork=true;t.noWrite=true}
   // A new exact file is independently read back byte-for-byte. Status reports
   // and deterministic local answers do not execute the historical task.
@@ -814,12 +829,23 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     t.independent=true
   if(!t.solo&&!t.statusOnly&&!t.createExact&&t.expected===undefined&&
      requirements(turns.slice(t.startIndex).map(u=>({role:"user",text:u.text??""}))).length)t.independent=true
-  if(!t.statusOnly&&!t.historyOnly&&!t.creative&&!t.strict&&!t.createExact&&!t.implementation&&t.expected===undefined&&!dataRequest(t.goal)){
-    const diagnostic=diagnosticWork(desktopInput(t.goal).text)
+  if(!t.statusOnly&&!t.historyOnly&&!t.creative&&!t.createExact&&!t.implementation&&t.expected===undefined&&!dataRequest(t.goal)){
+    // Re-evaluate the current thread. A terse "continue" keeps the signal.
+    // A transform applies to its payload even after a hard diagnostic task.
+    let diagnostic:Task["diagnostic"]
+    for(let i=turns.length-1;i>=t.startIndex;i--){
+      const current=desktopInput(turns[i].text??"").text
+      if(!current||continueRe.test(current))continue
+      if(dataRequest(current))break
+      diagnostic=diagnosticWork(current)
+      if(diagnostic||transformRe.test(current.replace(stepPrefix,""))||literalTransform.test(current))break
+    }
     if(diagnostic){
-      if(t.kind==="text")t.kind=diagnostic==="systems-debug"?"code":"research"
+      t.diagnostic=diagnostic
+      const financial=diagnostic==="financial-check"||diagnostic==="financial-analysis"
+      if(t.kind==="text")t.kind=financial?"math":diagnostic==="systems-debug"?"code":"research"
       t.complex=true
-      if(!t.solo)t.independent=true
+      if(!t.solo&&!t.strict&&!(financial&&t.choice?.required))t.independent=true
     }
   }
   if(needsCalculation(t)){t.complex=true;t.independent=true}
@@ -957,7 +983,7 @@ export function requirements(material:readonly Material[]){
   for(const entry of lookup&&latest?[latest]:material){
     if(entry.role!=="user")continue
     const body=desktopInput(entry.text).text
-    if(dataRequest(body))continue
+    if(dataRequest(body)||literalTransform.test(body))continue
     const lines:string[]=[]
     let fence="",alternatives=false
     for(const raw of body.split(/\r?\n/u)){
@@ -1156,11 +1182,35 @@ const defectSignal=/(?:отлад|сбой|баг|ошиб|гонк|дублик
 const disagreement=/(?:противореч|взаимоисключ|расхождени|не сходятся|не согласуются|\b(?:conflicting|contradictory|inconsistent|reconcile)\b)/iu
 const evidenceSource=/(?:исследован|источник|требован|свидетельств|отч[её]т|показани|данны|договор|бриф|техзадани|(?<!\p{L})ТЗ(?!\p{L})|\b(?:evidence|reports?|requirements?|sources?|studies|data)\b)/iu
 const technicalBrief=/^(?:(?:предложи|спроектируй|объясни|опиши|разработай|составь|проверь|оцени|сравни|продумай|нарисуй)\s+.{0,55}(?:архитектур\p{L}* (?:API|бэкенд|сервис|базы данных)|(?:REST|GraphQL)[ -]?API|схем\p{L}* (?:БД|базы данных)|контракт\p{L}* API)|(?:propose|design|evaluate|review|explain)\s+.{0,45}\b(?:API architecture|REST API|database schema|API contract)\b)/iu
-function diagnosticWork(q:string){
-  if(transformRe.test(q)||/^(?:цитата|перескажи|сократи|перепиши|извлеки|summarize|extract|shorten)(?:\s|:)/iu.test(q))return
-  const prompt=q.slice(0,4096).replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"/gmu," ")
+const softwareSystem=/^(?:(?:предложи|спроектируй|объясни|опиши|разработай|составь|проверь|оцени|сравни|продумай|нарисуй)\s+.{0,50}архитектур\p{L}* (?:ПО(?!\p{L})|авторизаци|аутентификаци|систем\p{L}* (?:авторизаци|аутентификаци|оплат|платеж|заказ|логирован|хранения данных|обработки данных)|плат[её]жн\p{L}* систем)|(?:propose|design|evaluate|review|explain|compare)\s+.{0,50}\b(?:software|system|backend|microservice|application) architecture\b)/iu
+const stepPrefix=/^(?:а )?(?:теперь|now|далее|then|новая задача|new task)[,:]?\s+/iu
+const financialTerms=/(?:выручк|затрат|прибыл|марж(?:а|и|у|ин)|рентабельност|смет[а-я]|расход(?:ы|ов|ам|ами)|денежн\p{L}* поток|(?:журнал|реестр) (?:поступлен|платеж)|\b(?:revenues?|profits?|profit margin|cash flow|expenses?|estimates?|balance sheet)\b)/iu
+const financialAction=/(?:сверь|провер[ьи]|пересчита|рассчита|сопостав|сравни|прогноз|проанализир|оцен[иь]|расхождени|не сходятся|какая маржа|\b(?:check|reconcile|compare|forecast|analy[sz]e|calculate|recompute|discrepanc(?:y|ies))\b)/iu
+// Geometry and scheduling are calculations when the problem specifies both
+// quantities and constraints. A design brief may also contain dimensions.
+function quantifiedPlan(q:string){
+  if(!/\d\D+\d+\D+\d/u.test(q)||/^(?:переведи|извлеки|придумай|создай|спроектируй|translate|extract|design|create)\s/iu.test(q))return false
+  const dimensions=/(?:\d\s*(?:[мс]м|м|px|mm|cm)(?!\p{L})|координат|оси [xy]|ось [xy]|coordinates?|\b[xy][ -]axis)/iu.test(q)
+  if(dimensions&&/(?:максимум|помеща|вместит|зазор|пересеч|уложит|впиш|maximum|fits?\b|clearance|overlap)/iu.test(q)&&
+    /(?:только (?:JSON|число)|посчитай|рассчитай|сколько|вместимость|\b(?:calculate|how many|only JSON|JSON only)\b)/iu.test(q))return true
+  return /(?:\d\s*(?:ч|мин|дн|час|hour|min|day)|критическ\p{L}* путь|\bcritical path\b)/iu.test(q)&&
+    /(?:параллельн|одновременно|зависит от|\b(?:parallel|simultaneously|concurrent|depends on)\b)/iu.test(q)&&
+    /(?:после|ранн\p{L}* (?:срок|час|время)|завершени|\b(?:after|earliest|finish)\b)/iu.test(q)
+}
+function diagnosticWork(q:string):"systems-debug"|"evidence-conflict"|"financial-analysis"|"financial-check"|undefined{
+  const command=q.replace(stepPrefix,"")
+  if(transformRe.test(command)||literalTransform.test(command)||/^(?:цитата|перескажи|сократи|перепиши|извлеки|summarize|extract|shorten)(?:\s|:)/iu.test(command))return
+  // Strip examples before selecting both ends so a code block spanning the
+  // sampling boundary cannot supply a diagnosis.
+  const plain=command.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~{3}[\s\S]*?(?:~{3}|$)/gu," ")
+    .replace(/^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|\x60[^\x60\n]*\x60/gmu," ")
+  const prompt=(plain.length>8192?plain.slice(0,4096)+"\n"+plain.slice(-4096):plain)
+    .replace(/(?:не противореч\p{L}*|без противореч\p{L}*|противореч\p{L}* нет|непротивореч\p{L}*|\b(?:no|not|without) (?:conflicting|contradictory|inconsistent)\b)/giu," ")
   if(systemsFault.test(prompt)&&defectSignal.test(prompt))return "systems-debug"
   if(disagreement.test(prompt)&&evidenceSource.test(prompt))return "evidence-conflict"
+  if(financialTerms.test(prompt)&&financialAction.test(prompt)&&!/(?:опечатк|орфограф|заголов|пунктуаци|\b(?:typos?|grammar|spelling)\b)/iu.test(prompt)&&
+    (/\d\D+\d/u.test(prompt)||/сверь|пересчита|расхождени|не сходятся|прогноз|сходится ли|\b(?:reconcile|forecast|discrepanc(?:y|ies))\b/iu.test(prompt)))
+    return /сверь|провер[ьи]|расхождени|не сходятся|сходится ли|\b(?:reconcile|check|discrepanc(?:y|ies))\b/iu.test(prompt)?"financial-check":"financial-analysis"
 }
 // Effort is a target, never a capability grant. The ranking only sees eligible
 // variants and falls back to the nearest supported level.
@@ -1172,9 +1222,8 @@ export function workload(t:Task){
   if(t.creative)return "creative"
   if(t.implementation||t.localSiteWorker)return "implementation"
   const goal=desktopInput(t.goal).text
+  if(t.diagnostic)return t.diagnostic
   if(!t.strict&&!dataRequest(goal)){
-    const diagnostic=diagnosticWork(goal)
-    if(diagnostic)return diagnostic
     if(t.modalities.includes("image")&&/(?:скриншот|график|диаграмм|снимк\p{L}* экрана|скрин\p{L}*|screenshot|chart|diagram)/iu.test(goal)&&
       !t.tools&&!t.risk&&!t.complex)return "visual-read"
     if(!t.risk&&!t.tools&&!t.complex&&t.kind==="code"&&!inlineCodeRe.test(goal)&&!/return|[{}()=]/iu.test(goal)&&goal.length<300&&
@@ -1801,11 +1850,16 @@ export function patchEvidence(patch:unknown,receipt:string){
 
 // Only an affirmative, enumerated read command creates a checklist. Do not
 // promote filenames from examples, optional alternatives or tool output.
+// Infer only a scoped read for an explicit, parseable local file list.
+// "Compare 1.2 and 2.3" or "review the offer" do not authorize a read.
+const inspectionHead=/^(?:(?:пожалуйста|please)[, ]+)?(?:сравни|сопоставь|проверь|изучи|проанализируй|review|compare|inspect|analy[sz]e)\s+(?:(?:код в файле|код файла|the code in|код в|в файле)\s+)?/iu
 export function requestedReads(request:string):string[]{
   const text=desktopInput(request).text.replace(freshTask,"").trimStart()
-  const head=/^(?:(?:пожалуйста|please)[, ]+)?(?:прочитай|открой|read|open)\s+(?:(?:все|оба|два|три|четыре|\d+|both|all|the)\s+)?(?:(?:файлы?|файла|файлов|files?)\s*:?\s+)?/iu.exec(text)
+  const inspection=inspectionHead.test(text)
+  const subject=inspection?text.replace(inspectionHead,"read "):text
+  const head=/^(?:(?:пожалуйста|please)[, ]+)?(?:прочитай|открой|read|open)\s+(?:(?:все|оба|два|три|четыре|\d+|both|all|the|two)\s+)?(?:(?:файлы?|файла|файлов|files?)\s*:?\s+)?/iu.exec(subject)
   if(!head)return []
-  let rest=text.slice(head[0].length)
+  let rest=subject.slice(head[0].length)
   const names=new Set<string>()
   for(;;){
     const token=/^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|\x60([^\x60\r\n]+)\x60|«([^»\r\n]+)»|((?:\.\/)?[\p{L}\d_./-]+\.[\p{L}\d]{1,10}))(?=$|[\s,;!?]|\.(?:\s|$))/u.exec(rest)
@@ -1813,10 +1867,11 @@ export function requestedReads(request:string):string[]{
     const file=token.slice(1).find(Boolean)!.replace(/^\.\//u,"")
     if(file.length>256||!/^[\p{L}\d_./ -]+\.[\p{L}\d]{1,10}$/u.test(file)||
        file.split("/").some(part=>!part||part==="."||part===".."))return []
+    if(inspection&&!/\.(?:md|txt|[cm]?[jt]sx?|py|jsonc?|html|css|csv|pdf)$/iu.test(file))return []
     names.add(file)
     rest=rest.slice(token[0].length)
     if(/^\s*(?:или|or|либо)\s/iu.test(rest))return []
-    const sep=/^(?:\s*[,;]\s*(?:(?:и|and)\s+)?|\s+(?:и|and)\s+)/iu.exec(rest)
+    const sep=/^(?:\s*[,;]\s*(?:(?:и|and)\s+)?|\s+(?:и|and|with|vs\.?|с)\s+)/iu.exec(rest)
     if(!sep)break
     rest=rest.slice(sep[0].length)
   }
