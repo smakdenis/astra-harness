@@ -1,7 +1,7 @@
 import {combineAvoid,upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.23"
+export const VERSION = "2.1.0-rc.24"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -47,6 +47,12 @@ export function disabledModel(p:Policy,provider:string,id:string,modelID?:string
 export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   const out:Candidate[]=[]
   for(const m of models){
+    // The catalog combines independently supplied metadata. Never infer a
+    // valid default route from a broken variant list or a malformed alias.
+    if(!m||typeof m.id!=="string"||typeof m.providerID!=="string"||
+       m.modelID!=null&&typeof m.modelID!=="string"||
+       !Array.isArray(m.capabilities?.input)||!Array.isArray(m.capabilities?.output)||
+       m.variants!=null&&(!Array.isArray(m.variants)||m.variants.some(v=>!v||typeof v.id!=="string")))continue
     if(m.providerID===ROUTER||m.disabled===true||disabledModel(p,m.providerID,m.id,m.modelID)||m.enabled!==true||m.status==="deprecated"||m.type&&m.type!=="chat"||!m.capabilities?.output?.includes("text"))continue
     const local=(p.discover||p.localProviders.includes(m.providerID))&&isLoopback(m.settings?.baseURL)
     if(!m.id||!m.providerID||/[#\s]/u.test(m.id)||/[#\s/]/u.test(m.providerID)||!m.capabilities.input?.includes("text"))continue
@@ -1176,7 +1182,8 @@ export function roundStatus(answer:string,closing=false,building=false){
 export function promptFile(f:any):{uri:string;name?:string}{
   if(typeof f?.uri==="string")return {uri:f.uri,name:f.name}
   // Stored inline bytes are a snapshot. A historical file URI can point at a later revision.
-  if(typeof f?.mime==="string"&&typeof f.data==="string"&&f.data.length>0&&f.data.length<=200000)
+  if(typeof f?.mime==="string"&&typeof f.data==="string"&&f.data.length>0&&
+    (f.data.length<=200000||/^image\/(?:jpeg|png)$/i.test(f.mime)))
     return {uri:"data:"+f.mime+";base64,"+f.data,name:f.name}
   if(f?.source?.type==="uri"&&typeof f.source.uri==="string")return {uri:f.source.uri,name:f.name}
   if(typeof f?.mime==="string"&&typeof f.data==="string")return {uri:"data:"+f.mime+";base64,"+f.data,name:f.name}
@@ -1834,12 +1841,22 @@ export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[
     }
   }
   const plan=select(catalog,task,p,obs)
-  const reviews=source.independent
-    ?select(original,reviewTask(source),p,obs).ranked:[]
   const minimum=(concept?1:0)+(source.tools?2:1)+1
-  const first=!source.independent?plan.ranked[0]:
-    source.solo||resources(source,p).requests<minimum?undefined:
-    plan.ranked.find(w=>reviews.some(x=>canReview(w.candidate,x.candidate,source,p)))
+  const canAfford=!source.solo&&resources(source,p).requests>=minimum
+  const primary=plan.ranked[0]
+  // Choose a viable pair before sending anything. An optional review may
+  // improve the initial selection but cannot override a user choice, move
+  // an attachment, or turn a local job into a cloud job.
+  const preferPair=primary&&canAfford&&!source.independent&&wantsReview(source)&&!source.choice&&
+    !concept&&!source.tools&&!source.risk&&!source.modalities.length&&!source.historyOnly&&!source.statusOnly
+  let first=source.independent?undefined:primary
+  if(canAfford&&(source.independent||preferPair)){
+    const reviews=select(original,reviewTask(source),p,obs).ranked
+    const pair=plan.ranked.find(w=>(source.independent||
+        w.preference===primary.preference&&w.evidence===primary.evidence&&w.candidate.local===primary.candidate.local)&&
+      reviews.some(x=>canReview(w.candidate,x.candidate,source,p)))
+    if(pair)first=pair
+  }
   return {task,first,plan,concept}
 }
 // Prefer another family to a dated revision of the same upstream model.

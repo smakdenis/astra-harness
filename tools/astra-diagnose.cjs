@@ -31,6 +31,9 @@ function sameDirectory(a,b){
   const canonical=value=>{try{return fs.realpathSync(value)}catch{return path.resolve(value)}}
   return canonical(a)===canonical(b)
 }
+// A receipt is data, never a free-form error message for the public report.
+const publicFailures=new Set(['POLICY_INVALID','CATALOG_UNAVAILABLE','NO_MODELS','NO_COMPATIBLE_MODEL','NO_REVIEWER',
+  'ATTACHMENT','CONTEXT_LIMIT','OUTSIDE_PROJECT','HISTORY_ROUTE','CONTROLLER_ERROR','POLICY_CLOSED'])
 function diagnose(db,project){
   const records=db.prepare("SELECT key,value,time_created,time_updated FROM kv WHERE instr(key,'astra-auto/v2/')>0 AND instr(key,'/turn/')>0 ORDER BY time_created").all()
   const turns=records.flatMap(row=>{
@@ -45,12 +48,15 @@ function diagnose(db,project){
   const user=db.prepare("SELECT 1 FROM session_message WHERE session_id=? AND id=? AND type='user'")
   const failures=[]
   for(const t of turns){
-    if(!['unverified','cancelled','running'].includes(t.v.state)||project&&!sameDirectory(t.dir,project))continue
+    if(!['unverified','cancelled','running','timeout','blocked'].includes(t.v.state)||project&&!sameDirectory(t.dir,project))continue
     const peers=turns.filter(r=>r.parent===t.parent&&r.dir===t.dir)
     const next=peers.find(r=>r.time_created>t.time_created)
     const boundsEnd=Math.min(next?.time_created??Infinity,t.v.state==='running'?Infinity:t.time_updated+1000)
     const ids=new Set([...(t.v.trace??[]).map(e=>e.child),t.v.checkpoint?.worker,t.v.checkpoint?.review].filter(Boolean))
-    const rows=children.all(t.parent).filter(c=>{
+    // A blocked preflight never launches a worker. A nearby child without
+    // a matching tag belongs to some other turn, even within the same second.
+    const blocked=t.v.state==='blocked'
+    const rows=blocked?[]:children.all(t.parent).filter(c=>{
       const tag=parse(c.metadata)?.astraAutoTurn
       return tag?tag===t.user:ids.has(c.id)||c.time_created>=t.time_created&&c.time_created<boundsEnd
     })
@@ -61,7 +67,7 @@ function diagnose(db,project){
     const duration=t.time_updated-t.time_created
     if(code==='INTERRUPTED'&&v.version==='2.0.0-rc.6'&&v.state==='cancelled'&&duration>=120000&&duration<121000)
       code='INTERRUPTED_AT_RC6_DEADLINE'
-    if(v.checkpoint?.cause){
+    if(typeof v.checkpoint?.cause==='string'){
       const why=v.checkpoint.cause
       if(why.includes('тайм-аут'))code='ASTRA_TIMEOUT'
       else if(why.includes('локальный бюджет'))code='ASTRA_BUDGET'
@@ -70,9 +76,12 @@ function diagnose(db,project){
       else if(!last?.code&&why.includes('инструмент'))code='TOOL_ERROR'
       else if(why.includes('недоступн'))code='UNAVAILABLE'
     }
+    if(v.state==='timeout')code='ASTRA_TIMEOUT'
+    else if(!steps.length&&publicFailures.has(v.failureCode))code=v.failureCode
+    else if(blocked)code='PREFLIGHT_BLOCKED'
     failures.push({utc:new Date(t.time_created).toISOString(),durationSeconds:Math.round((t.time_updated-t.time_created)/1000),
       state:v.state,parent:safeID(t.parent),message:safeID(t.user),parentMessagePresent:Boolean(user.get(t.parent,t.user)),
-      code,requests,budget,steps,possibleChanges:steps.length?steps.some(s=>s.possibleChanges):null})
+      code,requests,budget,steps,possibleChanges:blocked?false:steps.length?steps.some(s=>s.possibleChanges):null})
   }
   return {matched:failures.length>0,code:failures.length?'FOUND':'NO_MATCHING_CONTROLLER_RECORD',failures}
 }

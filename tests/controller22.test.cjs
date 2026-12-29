@@ -38,9 +38,10 @@ function fixture(t){
           children.set(id,{...info,id})
           return {id}
         },
-        async prompt({sessionID:id,text}){
+        async prompt({sessionID:id,text,files}){
           const c=children.get(id)
           options.hits++
+          options.onFiles?.(files)
           options.log.push([c.model.id,c.metadata.astraStage])
           const answer=options.answer?.(c)??'Дом'
           const request={sessionID:id,agent:'astra-worker',model:c.model,kind:'primary',
@@ -48,6 +49,13 @@ function fixture(t){
           await hooks['model.request'](request)
           if(!options.missingTransport)await hooks['http.request'](request)
           assert(!request.response)
+          const status=options.status?.(c)
+          if(status){
+            await hooks['http.response']({...request,response:new Response('{}',{status})})
+            c.log=[{type:'user',text},{type:'assistant',id:'error',model:c.model,error:{status},content:[]},
+              {type:'idle',outcome:'failed'}]
+            return
+          }
           c.log=[{type:'user',text},{type:'assistant',id:'reply',model:c.model,finish:'stop',
             content:[{type:'text',text:answer}],tokens:{input:options.input?.(c)??7,output:1,reasoning:0,cache:{read:0,write:0}}},
             {type:'idle',outcome:'succeeded'}]
@@ -60,15 +68,15 @@ function fixture(t){
       }},
       permission:{hook},tool:{hook},event:{async *subscribe(){}},
       agent:{list:async()=>({data:[{id:'astra-auto',permissions:[]}]})},
-      model:{list:async()=>({data:options.catalog??[{providerID:'fixture',id:'fixture',enabled:true,
+      model:{list:async()=>({data:options.cold?.()??(options.catalogError?await Promise.reject(Error('private catalog details')):options.catalog??[{providerID:'fixture',id:'fixture',enabled:true,
         settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:['text'],output:['text']},
-        limit:{context:64000,output:8192}}]})},
+        limit:{context:64000,output:8192}}])})},
       provider:{list:async()=>({data:[{id:'fixture'}]})},integration:{connection:{active:async()=>null}}
     }
     await plugin.setup(controller)
-    return async(sessionID='main',text='Переведи: house')=>{
-      sessions.set(sessionID,[{type:'user',id:'message',text,files:[]}])
-      const req={sessionID,agent:'astra-auto',kind:'primary',model:parent(sessionID).model,
+    return async(sessionID='main',text='Переведи: house',files=[])=>{
+      sessions.set(sessionID,[...(options.history??[]),{type:'user',id:options.messageID??'message',text,files}])
+      const req={sessionID,agent:options.agent??'astra-auto',kind:'primary',model:parent(sessionID).model,
         request:new Request('http://127.0.0.1:1/v1/chat/completions')}
       await hooks['http.request'](req)
       const data=await req.response.text()
@@ -149,4 +157,181 @@ test('review history switches a first worker, never the independent reviewer or 
   change({research:false})
   assert.equal(JSON.parse(await again('off','Astra: эффективность json')).summary,null)
   assert.equal(options.hits,22)
+})
+
+test('an inline phone image retains its snapshot and the preview agrees with both child sessions',async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  const data=require('./phone-image.cjs')().toString('base64')
+  const file={name:'private.png',mime:'image/png',data,source:{type:'uri',uri:'file:///stale.png'}}
+  const files=[{uri:'data:image/png;base64,'+data,name:file.name}]
+  assert(data.length>400000)
+  const model=(id,context=64000,vision=true)=>({id,providerID:'fixture',enabled:true,
+    settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:vision?['text','image']:['text'],output:['text']},
+    limit:{context,output:8192}})
+  options.catalog=[model('gpt-6.3-astra'),model('gpt-6.2-sol'),model('gpt-6.1-terra',64000,false)]
+  const task='Придумай интерьер квартиры по референсу. Нужна независимая проверка.'
+  options.answer=c=>c.metadata.astraStage==='review'?'{"verdict":"pass","defects":[]}':'Терракотовая стена у входа подчеркивает нишу.'
+  const delivered=[]
+  options.onFiles=input=>delivered.push(input)
+  const result=await run('photo',task,files)
+  assert.match(result,/Терракотовая стена/,result)
+  assert.equal(options.hits,2)
+  const plan=JSON.parse(await run('route-photo','Astra: маршрут '+task,files))
+  assert.equal(plan.requests,0)
+  assert.equal(options.hits,2)
+  assert.deepEqual(plan.stages.map(s=>s.route),options.log.map(([id])=>'fixture/'+id))
+  await run('snapshot',task,[file])
+  assert.equal(options.hits,4)
+  for(const actual of delivered)assert(actual.length===1&&actual[0].uri===files[0].uri)
+  assert.doesNotMatch(JSON.stringify([plan,...store.values()]),/private.png|stale.png|iVBORw0KGgo/)
+  // A solid grey, 64×64 JPEG with metadata and a baseline frame.
+  const jpeg='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/wAALCABAAEABAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKGAAAAAAAAAAAAAAAAAAAAA/9k='
+  await run('camera',task,[{name:'camera.jpg',uri:jpeg}])
+  assert.equal(options.hits,6)
+  assert(delivered.slice(-2).every(input=>input[0].uri===jpeg))
+  options.catalog=[model('tiny',9000),model('text',64000,false)]
+  const unsupported=JSON.parse(await run('route-small','Astra: маршрут '+task,files))
+  assert.equal(unsupported.blocked,true)
+  assert(unsupported.excludedReasons.includes('modality')&&unsupported.excludedReasons.includes('window'))
+  assert.equal(options.hits,6)
+})
+
+test('oversized, damaged or mislabeled images fail before any child request',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  const png=require('./phone-image.cjs')()
+  const uri=(bytes,type='png')=>'data:image/'+type+';base64,'+bytes.toString('base64')
+  const wide=Buffer.from(png);wide.writeUInt32BE(12000,16)
+  const inputs=[uri(png.subarray(0,-50)),uri(png,'jpeg'),uri(wide),uri(png).replace(/.{6}$/,'######'),
+    uri(Buffer.alloc(8*1024*1024+1))]
+  for(const [i,value] of inputs.entries()){
+    const error=await run('bad'+i,'Опиши изображение.',[{uri:value}])
+    assert.match(error,/изображени/iu,error)
+    assert.doesNotMatch(error,/base64|iVBORw0KGgo/)
+  }
+  assert.equal(options.hits,0)
+})
+
+test('a closed or unreadable policy is diagnosed without model calls and early blocks leave a receipt',async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  const config=path.join(options.root,'opencode','astra-auto-policy.json')
+  fs.mkdirSync(path.dirname(config),{recursive:true})
+  fs.writeFileSync(config,'{"maxRequests":4}')
+  assert.match(await run('blocked','Переведи: sensitive-123'),/POLICY_CLOSED/)
+  const report=JSON.parse(await run('snapshot','Astra: диагностика json'))
+  assert.equal(report.status,'blocked')
+  assert.equal(report.code,'POLICY_CLOSED')
+  assert.equal(report.projectShape,require('node:crypto').createHash('sha256').update(fs.realpathSync(options.root)).digest('hex').slice(0,24))
+  const row=[...store.values()].find(v=>v.state==='blocked')
+  assert.equal(row.failureCode,'POLICY_CLOSED')
+  assert.equal(row.requests,0)
+  assert.doesNotMatch(JSON.stringify([report,row]),/fixture|sensitive-123|astra-controller-/)
+  fs.writeFileSync(config,'{INVALID:do-not-print}')
+  const bad=JSON.parse(await run('bad','Astra: диагностика json'))
+  assert.equal(bad.code,'POLICY_INVALID')
+  assert.equal(bad.requests,0)
+  assert.doesNotMatch(JSON.stringify(bad),/INVALID:do-not-print|astra-controller-/)
+  fs.writeFileSync(config,'{"localProviders":["fixture"]}')
+  assert.equal((await run('fresh')).startsWith('Дом'),true)
+  assert.equal(options.hits,1)
+})
+test('catalog failures do not turn remote diagnostics into an unhandled rejection',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  options.catalogError=true
+  const report=JSON.parse(await run('broken','Astra: диагностика json'))
+  assert.equal(report.code,'CATALOG_UNAVAILABLE')
+  assert.equal(report.status,'blocked')
+  assert.equal(options.hits,0)
+  assert.match(await run('ordinary'),/CATALOG_UNAVAILABLE/)
+  assert.equal(await run('arithmetic','Вычисли: 12 × 7'),'84')
+  assert.equal(options.hits,0)
+})
+
+test('single-model ideation exposes a draft without claiming review, mandatory checks still stop before execution',async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  options.answer=()=>'Белая линия'
+  const q='Придумай название для отеля'
+  const res=await run('draft',q)
+  assert.match(res,/Белая линия/)
+  assert.match(res,/черновик без независимой проверки/iu)
+  assert.doesNotMatch(res,/НЕ ПРИНЯТО|· выполнено/)
+  assert.equal(options.hits,1)
+  assert.equal([...store.values()].find(v=>v.checkpoint)?.state,'unverified')
+  const required=await run('strict-review',q+'. Нужна независимая проверка.')
+  assert.match(required,/NO_REVIEWER/)
+  assert.equal(options.hits,1)
+})
+test('reviewer Markdown is unwrapped only as a single complete JSON block, no words or second verdict',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  options.catalog=['first','second'].map(id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+    capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+  const q='Переведи: house. Нужна независимая проверка.'
+  const fence=x=>'\x60\x60\x60json\n'+x+'\n\x60\x60\x60'
+  const pass=fence('{"verdict":"pass","defects":[]}')
+  let review=pass
+  options.answer=c=>c.metadata.astraStage==='review'?review:'Дом'
+  assert.match(await run('wrapped',q),/· выполнено/)
+  assert.equal(options.hits,2)
+  for(const [i,bad] of ['ошибка\n'+pass,pass+'\nfail',pass+'\n'+pass,
+    fence('{"verdict":"fail","verdict":"pass","defects":[]}'),fence('{"verdict":"pass","defects":["нет ответа"]}')].entries()){
+    review=bad
+    const output=await run('negative-'+i,q)
+    assert.match(output,/НЕ ПРИНЯТО/,output)
+    assert.equal(options.hits,4+2*i)
+  }
+})
+
+test('mobile incident report reads only the last local task and never replays it',async t=>{
+  const {options,store,boot}=fixture(t),run=await boot()
+  options.agent='build'
+  assert.match(await run('mismatch'),/AGENT_MISMATCH/)
+  options.agent='astra-auto'
+  options.catalog=[]
+  assert.match(await run('mine','Переведи: private-text'),/NO_MODELS/)
+  const task={type:'user',id:'message',text:'Переведи: private-text'}
+  options.history=[task,{type:'user',id:'test',text:'Astra: диагностика json'}]
+  options.messageID='next'
+  const result=JSON.parse(await run('mine','Astra: сбой json'))
+  assert.equal(result.code,'NO_MODELS')
+  assert.equal(result.stage,'preflight')
+  assert.equal(result.possibleChanges,false)
+  assert.equal(result.previousRequests,0)
+  assert.equal(JSON.parse(await run('other','Astra: сбой json')).code,'NO_RECEIPT')
+  const key=[...store.keys()].find(k=>k.endsWith('/turn/mine/message'))
+  store.set(key,{state:'unverified',checkpoint:{stage:'review',cause:'провайдер HTTP 429',mutations:1,requests:4,model:'private-model'}})
+  options.messageID='third'
+  const status=JSON.parse(await run('mine','Astra: сбой json'))
+  assert.equal(status.code,'HTTP_429')
+  assert.equal(status.possibleChanges,true)
+  assert.doesNotMatch(JSON.stringify(status),/private|fixture|mine|message/)
+  options.history.push({type:'location-switched'})
+  options.messageID='fourth'
+  assert.equal(JSON.parse(await run('mine','Astra: сбой json')).code,'NO_RECEIPT')
+  assert.equal(options.hits,0)
+})
+
+test('a missing reviewer can be replaced once on the same connection, with no worker replay or extra budget',async t=>{
+  for(const [status,maxRequests,works] of [[404,3,true],[404,2,false],[401,3,false],[429,3,false]]){
+    const {boot,options}=fixture(t),run=await boot()
+    fs.mkdirSync(path.join(options.root,'opencode'))
+    fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),JSON.stringify({maxRequests,discover:true}))
+    options.catalog=['alpha','beta','gamma'].map(id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+      capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+    options.answer=c=>c.metadata.astraStage==='review'?'{"verdict":"pass","defects":[]}':'Дом'
+    options.status=c=>options.hits===2?status:null
+    const out=await run('test','Переведи: house. Нужна независимая проверка.')
+    assert.equal(options.hits,works?3:2,out)
+    assert.equal(options.log.filter(x=>x[1]==='execution').length,1)
+    assert.equal(new Set(options.log.map(x=>x[0])).size,options.hits)
+    assert.match(out,works?/· выполнено/:/НЕ ПРИНЯТО/)
+  }
+})
+
+test('a cold project exposing only the controller can warm up before the first generation',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  let probes=0
+  options.cold=()=>++probes===1?[{id:'auto',providerID:'astra-auto'}]:undefined
+  const answer=await run('cold-start')
+  assert.match(answer,/Дом/)
+  assert.ok(probes>=2)
+  assert.equal(options.hits,1)
 })

@@ -438,3 +438,29 @@ test('preserving features does not turn a requested website redesign into pure e
   assert(!analyse([{text:'Исправь алгоритм и внеси изменения в код. Сохрани все функции.'}]).creative)
   assert(!analyse([{text:text+' Сначала согласуй макет.'}]).tools)
 })
+
+test('RC.24 diagnoses worker timeouts and preflight rejections without mixing nearby child actions or printing raw failures',()=>{
+  const db=new DatabaseSync(':memory:')
+  try{
+    db.exec(`CREATE TABLE kv(key,value,time_created,time_updated);
+    CREATE TABLE session_v2(id,model,metadata,agent,time_created,time_archived,idle_outcome,title);
+    CREATE TABLE session_message(session_id,id,type,seq,data);
+    CREATE TABLE session_part(session_id,type,data,time_created,ordinal);`)
+    const insert=db.prepare('INSERT INTO kv VALUES(?,?,?,?)')
+    const prefix='plugin:fixture:astra-auto/v2/%2Flab/turn/ses_parent/'
+    insert.run(prefix+'msg_slow',JSON.stringify({state:'timeout',requests:1,checkpoint:{cause:'PRIVATE',budget:3}}),10,60010)
+    insert.run(prefix+'msg_blocked',JSON.stringify({state:'blocked',failureCode:'NO_MODELS',requests:0}),61000,61000)
+    insert.run(prefix+'msg_unknown',JSON.stringify({state:'blocked',failureCode:'PRIVATE',requests:0}),62000,62000)
+    insert.run(prefix+'msg_unverified',JSON.stringify({state:'unverified',failureCode:'CONTROLLER_ERROR'}),64000,64000)
+    insert.run(prefix+'msg_ok',JSON.stringify({state:'accepted'}),66000,66000)
+    db.prepare('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?)').run('ses_stale',null,JSON.stringify({astraAutoParent:'ses_parent'}),'astra-worker',61040,null,'failed','PRIVATE')
+    db.prepare('INSERT INTO session_part VALUES(?,?,?,?,?)').run('ses_stale','tool',JSON.stringify({name:'shell',state:{status:'completed'}}),61050,1)
+    db.exec('PRAGMA query_only=ON')
+    const result=diagnose(db,'/lab')
+    assert.deepEqual(result.failures.map(f=>[f.code,f.possibleChanges,f.steps.length]),[
+      ['ASTRA_TIMEOUT',null,0],['NO_MODELS',false,0],['PREFLIGHT_BLOCKED',false,0],['CONTROLLER_ERROR',null,0]
+    ])
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|ses_stale/)
+    assert.equal(diagnose(db,'/other').matched,false)
+  }finally{db.close()}
+})

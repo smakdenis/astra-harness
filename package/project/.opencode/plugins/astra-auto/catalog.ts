@@ -13,9 +13,20 @@ type Source={models:readonly RawModel[];providers:readonly Provider[];
 const excludedOAuth=/-(?:fast|ultrafast|flex|healthcare|pro|persistent|cyber)(?:-|$)/i
 const meteredPlan=(id:string)=>id==="vercel"||id==="xiaomi-token-plan-sgp"
 type Status={connection:string;quota:string;oauth:boolean;active:boolean}
+// A connector can stall while refreshing credentials. Bound each lookup
+// independently and ignore late results instead of blocking healthy providers.
+async function bounded<T>(lookup:Promise<T>,ms:number){
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try{
+    return await Promise.race([lookup,new Promise<never>((_,reject)=>{
+      timer=setTimeout(()=>reject(Error("Catalog lookup timed out")),ms)
+    })])
+  }finally{if(timer!==undefined)clearTimeout(timer)}
+}
 export async function inspect(source:Source,p:Policy,full=false){
-  const models=source.models.filter(m=>m.providerID!==ROUTER&&(!m.type||m.type==="chat"))
-  const providers=new Map(source.providers.map(x=>[x.id,x]))
+  const models=source.models.filter(m=>m&&typeof m.id==="string"&&typeof m.providerID==="string"&&
+    m.providerID!==ROUTER&&(!m.type||m.type==="chat"))
+  const providers=new Map(source.providers.filter(x=>x&&typeof x.id==="string").map(x=>[x.id,x]))
   const status=new Map<string,Status>()
   const cooling=(key:string)=>(source.cooldown.get(key)??0)>Date.now()
   const enabled=(m:RawModel)=>m.enabled===true&&!m.disabled&&m.status!=="deprecated"&&!disabledModel(p,m.providerID,m.id,m.modelID)
@@ -29,13 +40,13 @@ export async function inspect(source:Source,p:Policy,full=false){
     const explicit=p.providers.includes(id),approved=explicit||p.connected||p.plans?.includes(id)||here.some(m=>p.allowModels?.includes(id+"/"+m.id))
     if(!full&&!approved&&!(p.discover&&id==="openai")&&!here.some(local))return
     let link:Link,unavailable=false
-    try{link=await source.connection(provider)}catch{unavailable=true}
+    try{link=await bounded(source.connection(provider),2500)}catch{unavailable=true}
     const needs=link?.status?.status==="needs_auth"
     const active=!needs&&(link?.type==="credential"||link?.type==="env")
     const oauth=!!(p.discover&&id==="openai"&&(provider.integrationID??id)===id&&active&&link?.type==="credential"&&link.method==="oauth")
     let quota="not-checked"
     if(plan&&approved&&active&&here.length&&(provider.integrationID??id)===id){
-      try{quota=await source.quota(id)}catch{quota="unavailable"}
+      try{quota=await bounded(source.quota(id),8000)}catch{quota="unavailable"}
     }
     status.set(id,{connection:unavailable?"unknown":needs?"needs-auth":active?oauth?"oauth":"active":"none",quota,oauth,active})
   }))
@@ -72,7 +83,7 @@ export async function inspect(source:Source,p:Policy,full=false){
     }
     return {provider:id,model:m.id,enabled:m.enabled===true&&!m.disabled,
       connection:loop?"local":s?.connection??"unchecked",quota:s?.quota??"not-checked",
-      status:reason||"eligible",variants,tools:m.capabilities?.tools===true,input:m.capabilities?.input??[],context:m.limit?.context??0}
+      status:reason||"eligible",variants,tools:m.capabilities?.tools===true,input:Array.isArray(m.capabilities?.input)?m.capabilities.input:[],context:m.limit?.context??0}
   })
   return {pool,rows}
 }

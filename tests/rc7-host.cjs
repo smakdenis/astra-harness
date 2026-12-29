@@ -1657,6 +1657,33 @@ async function main(){
     assert.deepEqual(calls.slice(startImage).map(c=>c.model+'#'+c.effort),[astra+'#max',sol+'#high'])
     assert(calls.slice(startImage).every(c=>c.messages.includes(png)&&!c.tools))
     console.log('RC8_HOST_OK remote vision input survived both stages, direct effort verified')
+    const remote=require('./phone-image.cjs')().toString('base64')
+    const photo=[{name:'mobile.png',uri:'data:image/png;base64,'+remote}]
+    const mobileTask='Придумай интерьер квартиры по референсу. Используй Astra Max'
+    const beforeMobile=calls.length
+    const previewPhoto=JSON.parse((await prompt('Astra: маршрут '+mobileTask,photo)).out)
+    assert.equal(previewPhoto.requests,0)
+    assert.equal(previewPhoto.blocked,false)
+    assert.equal(calls.length,beforeMobile)
+    const mobile=await prompt(mobileTask,photo)
+    assert.match(mobile.out,/Astra Auto · выполнено/,mobile.out)
+    const flowPhoto=calls.slice(beforeMobile)
+    assert.equal(flowPhoto.length,2)
+    assert.deepEqual(flowPhoto.map(c=>'fixture/'+c.model+'#'+c.effort),previewPhoto.stages.map(x=>x.route))
+    // OpenCode 2.6.7 may recompress PNG photos into JPEG after our
+    // session.prompt call. Both HTTP inputs must have the same image.
+    const sent=flowPhoto.map(c=>c.messages.match(/data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)/)?.[1])
+    assert(flowPhoto.every(c=>!c.tools))
+    assert(sent[0]&&sent[0]===sent[1])
+    if(sent[0]!==remote){
+      const jpeg=Buffer.from(sent[0],'base64')
+      assert.equal(jpeg.readUInt16BE(0),0xffd8)
+      const sof=jpeg.indexOf(Buffer.from([0xff,0xc0]))
+      assert(sof>0)
+      assert.equal(jpeg.readUInt16BE(sof+5),320)
+      assert.equal(jpeg.readUInt16BE(sof+7),320)
+    }
+    console.log('RC24_MOBILE_OK 300 KiB PNG, forecast with zero sends, same 320x320 image delivered to both stages')
     await fs.writeFile(path.join(project,'render.png'),Buffer.from(png,'base64'))
     mode='creative-screen';step=0
     const snapshot=calls.length

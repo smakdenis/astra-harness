@@ -26,6 +26,7 @@ try{
  function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=path.join(d,e.name);if(e.isDirectory())walk(f);else if(f.endsWith('.ts'))files.push(f)}}
  walk(work)
  run(process.execPath,[path.join(home,'node_modules/typescript/bin/tsc'),'--noEmit','--allowImportingTsExtensions','--target','es2023','--module','esnext','--moduleResolution','bundler','--skipLibCheck','--strict',...files],{cwd:home})
+ run(process.execPath,[path.join(root,'tests/doctor-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/auto-host.cjs')],{timeout:600000,env:{...process.env,OPENCODE_BIN:bin}})
  // End-to-end suite includes deliberate timeouts, restarts and background jobs.
  run(process.execPath,[path.join(root,'tests/rc7-host.cjs')],{timeout:1200000,env:{...process.env,OPENCODE_BIN:bin}})

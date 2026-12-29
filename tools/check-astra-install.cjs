@@ -52,21 +52,55 @@ function check(project,config){
     }catch{issues.push(scope+':unreadable-config')}
   }
   const policyFile=path.join(config,'astra-auto-policy.json')
+  result.access={status:'requires-catalog'}
   if(fs.existsSync(policyFile)){
+    result.access={status:'unconfirmed'}
     let policy
     try{policy=require('../package/project/.opencode/plugins/astra-auto/core.ts').policy}
     catch{issues.push('runtime:use-node-24')}
     if(policy)try{
       const parsed=policy(JSON.parse(read(policyFile)),fs.realpathSync(project))
       result.localSiteMaxOutput=parsed.localSiteMaxOutput??parsed.maxOutput
+      // Absence of a policy permits discovery. A policy file containing just
+      // a budget does not. Never enable new connections as part of a check.
+      const routeSource=parsed.discover||parsed.connected||parsed.providers.length||parsed.localProviders.length||
+        parsed.plans?.length||parsed.allowModels?.some(key=>!parsed.disabledModels?.includes(key))
+      result.access=routeSource?{status:'requires-catalog'}:{
+        status:'blocked-by-policy',code:'POLICY_CLOSED',
+        hint:'В astra-auto-policy.json для проекта закрыты все модели. Проверьте discover и разрешённые подключения. Локальные расчёты могут по-прежнему работать.'
+      }
     }catch{issues.push('global:invalid-policy-or-missing-project')}
   }else result.localSiteMaxOutput='default'
   return result
 }
-module.exports={check}
+// Compare a fresh, independently supplied JSON reply from the intended
+// Desktop/remote session. This never invokes a CLI, infers liveness from
+// files, sends a model request, or prints any supplied paths or identifiers.
+function compareRuntime(result,project,config,raw){
+  let issue='unconfirmed'
+  try{
+    const report=JSON.parse(raw)
+    if(report?.mode==='route-health'&&report.requests===0&&typeof report.version==='string'){
+      if(report.version!==result.version)issue='version-mismatch'
+      else if([report.projectShape,report.profileShape].every(v=>typeof v==='string'&&/^[0-9a-f]{24}$/.test(v))&&
+        ['planned','limited','blocked'].includes(report.status)){
+        const shape=dir=>require('node:crypto').createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0,24)
+        if(shape(project)!==report.projectShape)issue='project-mismatch'
+        else if(shape(config)!==report.profileShape)issue='profile-mismatch'
+        else{
+          result.runtime={status:report.status}
+          issue=report.status==='blocked'?'routes-blocked':result.access.status==='blocked-by-policy'?'policy-mismatch':null
+        }
+      }
+    }
+  }catch{}
+  if(issue)result.issues.push('runtime:'+issue)
+}
+module.exports={check,compareRuntime}
 if(require.main===module){
-  const [project=path.join(os.homedir(),'AI-Team-Lab'),config=path.join(process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config'),'opencode')]=process.argv.slice(2)
+  const [project=path.join(os.homedir(),'AI-Team-Lab'),config=path.join(process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config'),'opencode')]=process.argv.slice(2).filter(v=>v!=='--runtime')
   const result=check(path.resolve(project),path.resolve(config))
+  if(process.argv.slice(2).includes('--runtime'))compareRuntime(result,project,config,fs.readFileSync(0,'utf8'))
   console.log(JSON.stringify(result))
   if(result.issues.length)process.exitCode=1
 }
