@@ -1,3 +1,4 @@
+import {combineAvoid} from "./creative.ts"
 import {literalTransform,workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
 
@@ -140,7 +141,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     const prompt="Astra Auto · подзадача "+(i+1)+". "+(read?"Только чтение проекта. Сошлись на проверенных файлах. ":"Без инструментов. ")+
       "Реши только свою часть. Дай конкретный результат, ограничения и способ проверки до 160 слов. Не меняй файлы, не делегируй, не утверждай выполнение действий. Для изменений предложи решение интегратору.\n"+text
     const task:Task={...t,kind:audit?(i===0?"code":"research"):t.kind==="text"&&technical.test(text)?"code":t.kind,
-      avoid:source.avoid??t.avoid,local:source.local||t.local,tools:read,noWrite:true,noNetwork:true,textOnly:!read,
+      avoid:combineAvoid(source.avoid,t.avoid),local:source.local||t.local,tools:read,noWrite:true,noNetwork:true,textOnly:!read,
       independent:false,solo:true,bytes:bytes(prompt)}
     return {task,prompt,needsReview:t.independent,requests:read?3:1,policy:{...p,maxOutput:Math.min(p.maxOutput,1024)}}
   })
@@ -155,7 +156,9 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
   const task:Task={...source,independent:true,complex:true,creative,implementation:false,
     kind:kinds.has("code")?"code":kinds.has("research")?"research":source.kind,
     bytes:source.bytes+items.length*(limit+96)+1024}
-  const serial:Task={...source,complex:true,kind:task.kind}
+  // Once a multi-part brief is admitted, a smaller budget may reduce fan-out,
+  // but must never waive the review or omit an unnumbered requirement.
+  const serial:Task={...source,complex:true,kind:task.kind,independent:true,splitBrief:!source.tools}
   const fallback=(reason:string):Decision=>({enabled:false,reason,serial})
   // The cheap path still covers every instruction and must get an independent
   // review. Explicit fan-out, file work and in-depth briefs have a separate budget.
@@ -180,10 +183,10 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
   if(!forced&&!audit&&new Set(lanes.map(l=>l.candidate.alias)).size<2)return fallback("no-specialization")
   return {enabled:true,lanes,task,minimum,automatic:!forced}
 }
-export function findingsValid(t:Task,s:string){
+export function findingsValid(t:Task,s:string,maxBytes=limit){
   // Even a creative specialist owes the integrator findings. A request to
   // write dialogue or a sample message still permits the requested wording.
-  return bytes(JSON.stringify(s))<=limit&&validate(t,s).ok&&!incomplete(s)&&roundStatus(s)==="final"&&
+  return bytes(JSON.stringify(s))<=maxBytes&&validate(t,s).ok&&!incomplete(s)&&roundStatus(s)==="final"&&
     !needsDelivery({...t,creative:undefined},s)&&!printedTool(s)&&
     !/^(?:не могу|невозможно выполнить|i (?:can.?t|cannot)|unable to|error\b)/iu.test(s.trim())
 }

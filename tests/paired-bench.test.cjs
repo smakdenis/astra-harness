@@ -81,7 +81,7 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
   const model={providerID:'openai',id:'gpt-6.2-sol',variant:'high'}
   const ref=m=>m.providerID+'/'+m.id+'#'+m.variant
   const core={sessionID:'unit',kind:'primary',model}
-  const request=(payload={},url='https://api.openai.com/v1/responses')=>({...core,request:new Request(url,{
+  const request=(payload={},url='https://chatgpt.com/backend-api/codex/responses')=>({...core,request:new Request(url,{
     method:'POST',body:JSON.stringify({model:model.id,...payload})
   })})
   const socket={...core,url:'wss://chatgpt.com/backend-api/codex/responses'}
@@ -90,7 +90,7 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
     const records=[]
     const ctx={provider:{list:async()=>({data:[{id:'openai',...opts.provider}]})},
       integration:{connection:{active:async()=>({type:'credential',method:'oauth',...opts.link})}}}
-    return {...chatgptGate(ctx,x=>records.push(x),ref),records}
+    return {...chatgptGate(ctx,x=>records.push(x),ref,opts.routes),records}
   }
   const ok=mock()
   const post=request({service_tier:'default'})
@@ -103,6 +103,13 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
   assert.equal(await ok.wire(request({reasoning:{effort:'high'},input:'private'})),'high')
   assert.equal(await ok.wire(request({reasoning_effort:'high'})),'high')
   assert.equal(ok.records.length,0)
+  const routes=new Set([ref(model)])
+  const locked=mock({routes})
+  assert.equal(await locked.wire(request({reasoning:{effort:'high'},tools:[]})),'high')
+  await assert.rejects(locked.wire(request()),/rejected/)
+  await assert.rejects(mock({routes:new Set()}).wire(request({reasoning_effort:'high'})),/rejected/)
+  await assert.rejects(mock({routes:new Set()}).handshake(socket),/rejected/)
+  await assert.rejects(mock().handshake({...socket,url:socket.url.replace('wss:','https:')}),/rejected/)
   const wrongWS=mock()
   await wrongWS.handshake(socket)
   await assert.rejects(wrongWS.wire(ws({effort:'low'})),/rejected/)
@@ -117,6 +124,8 @@ test('ChatGPT-only gates both transports before sending and denies fallback afte
   for(const msg of [send,request({service_tier:'priority'}),request({fast:true}),request({model:'other'}),
     request({reasoning:{effort:'xhigh'}}),request({reasoning_effort:'medium'}),
     request({reasoning:{effort:'high'},reasoning_effort:'low'}),request({reasoning:{effort:[]}}),
+    request({},'https://api.openai.com/v1/responses'),request({},'https://chatgpt.com/unrelated'),
+    request({tools:[{type:'web_search'}]}),request({models:['backup']}),request({background:true}),
     request({},'https://example.test/'),{...request(),model:{...model,providerID:'other'}},
     {...request(),model:{...model,id:'gpt-6.2-sol-ultrafast'}}]){
     const bad=mock()
@@ -224,6 +233,14 @@ test('standalone process uses a private workspace, resumes one arm only and neve
     assert.deepEqual(fs.readdirSync('.').sort(),['.opencode','opencode.jsonc'])
     assert.ok(fs.existsSync('.opencode/plugins/paired-gate/index.ts'))
     assert.ok(!JSON.stringify(args).includes('secret-oracle'))
+    if(owner&&env.INTERRUPT_REVIEW==='yes'){
+      const partial=JSON.parse(fs.readFileSync(env.CHECKPOINT,'utf8'))
+      assert.equal(partial.complete,false)
+      assert.equal(partial.pending.phase,'review')
+      assert.equal(partial.pending.finishedTurns.length,2)
+      fs.writeFileSync(env.CHECKPOINT+'.checked','seen')
+      process.exit(1)
+    }
     if(owner){
       assert.equal(fixed,'mock/judge#low')
       assert.equal(env.ASTRA_PAIR_LIMIT,'1')
@@ -297,6 +314,15 @@ test('standalone process uses a private workspace, resumes one arm only and neve
     assert.equal(item.turns.at(-1).attempts.at(-1).actual,equal.reviewer)
   }
   assert.doesNotMatch(fs.readFileSync(equal.out,'utf8'),/private-output|private-defect|synthetic-first|fixed-id|auto-id/)
+  const interruptedReview=path.join(dir,'review.json')
+  await assert.rejects(benchmark({...equal,out:interruptedReview,
+    env:{...opts.env,INTERRUPT_REVIEW:'yes',CHECKPOINT:interruptedReview}}),/fixed turn 2/)
+  assert.equal(fs.readFileSync(interruptedReview+'.checked','utf8'),'seen')
+  const checkpoint=JSON.parse(fs.readFileSync(interruptedReview,'utf8'))
+  assert.equal(checkpoint.pending.phase,'review')
+  assert.equal(checkpoint.pending.inFlightLimit,1)
+  assert.deepEqual(checkpoint.pending.finishedTurns.map(t=>t.requests),[1,1])
+  assert.doesNotMatch(JSON.stringify(checkpoint),/private-output|private-defect|synthetic-first|fixed-id|auto-id/)
   await assert.rejects(benchmark({...equal,out:undefined,reviewer:'other/judge#low',bin:'never-call-this'}),/Cross-provider/)
   const config=path.join(dir,'opencode'),policyFile=path.join(config,'astra-auto-policy.json')
   fs.mkdirSync(config,{recursive:true})
@@ -310,6 +336,9 @@ test('standalone process uses a private workspace, resumes one arm only and neve
   await assert.rejects(benchmark({...opts,out:interrupted,bin:path.join(dir,'missing')}),/fixed turn 1/)
   const partial=JSON.parse(fs.readFileSync(interrupted,'utf8'))
   assert.equal(partial.complete,false)
+  assert.equal(partial.pending.inFlightLimit,1)
+  assert.equal(partial.pending.turn,1)
+  assert.deepEqual(partial.pending.finishedTurns,[])
   assert.equal(partial.summary,undefined)
 })
 
@@ -318,7 +347,8 @@ test('actual OpenCode on loopback reconciles fixed, local, follow-up, review and
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'paired-host-'))
   const env={PATH:process.env.PATH,HOME:dir,USERPROFILE:dir,XDG_CONFIG_HOME:path.join(dir,'config'),
     XDG_CACHE_HOME:path.join(dir,'cache'),XDG_DATA_HOME:path.join(dir,'data'),XDG_STATE_HOME:path.join(dir,'state'),
-    APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'localappdata'),OPENCODE_DISABLE_MODELS_FETCH:'1'}
+    APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'localappdata'),OPENCODE_DISABLE_MODELS_FETCH:'1',
+    OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   const calls=[]
   const server=require('node:http').createServer(async(req,res)=>{
@@ -419,6 +449,23 @@ test('three arms share one Auto run, rotate order, enforce total before spawning
   await assert.rejects(benchmark({...opt,secondFixed:'other/route'}),/chatgpt-only/)
 })
 
+test('request slots remain consumed across monitor reloads and rejected writes',t=>{
+  const {reserveRequest}=require('./paired-bench.cjs')
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'paired-budget-'))
+  t.after(()=>fs.rmSync(dir,{force:true,recursive:true}))
+  const log=path.join(dir,'wire')
+  for(const limit of [undefined,0,1.5,NaN,25])
+    assert.throws(()=>reserveRequest(log,limit,fs.writeFileSync),/Missing request limit/)
+  for(let i=0;i<3;i++)reserveRequest(log,3,fs.writeFileSync)
+  const child=require('node:child_process').spawnSync(process.execPath,['-e',
+    "require('./tests/paired-bench.cjs').reserveRequest(process.argv[1],3,require('node:fs').writeFileSync)",log],
+    {cwd:path.resolve(__dirname,'..'),encoding:'utf8'})
+  assert.equal(child.status,1)
+  assert.match(child.stderr,/limit reached/)
+  assert.throws(()=>reserveRequest(log,3,()=>{throw Error('Disk unavailable')}),/Disk unavailable/)
+  assert.equal(fs.readdirSync(dir).length,3)
+})
+
 test('required review is tied to the last answer, not an earlier review or a second level',()=>{
   const {hasReviewer}=require('./paired-bench.cjs')
   const work=attempt('worker','a/sample#low',0)
@@ -447,6 +494,8 @@ test('equal review enforces the full plan, OAuth restriction and reviewer identi
     '--limit','6','--max-requests','2','--ceiling','36']
   assert.deepEqual(JSON.parse(require('node:child_process').execFileSync(process.execPath,args,{encoding:'utf8'})),plan)
   const live={...opt,run:true,authorize:true,bin:'never-call-this'}
+  await assert.rejects(benchmark({...live,allowedRoutes:[opt.fixed,opt.secondFixed]}),/prepared catalog/)
+  await assert.rejects(benchmark({...live,allowedRoutes:[opt.fixed,opt.secondFixed,opt.reviewer,'openai/gpt-6.2-sol-fast#high']}),/prepared catalog/)
   await assert.rejects(benchmark({...live,ceiling:35}),/ceiling/)
   await assert.rejects(benchmark({...live,maxRequests:1}),/at least two/)
   await assert.rejects(benchmark({...live,equalReview:false}),/reviewer/)
@@ -462,11 +511,11 @@ function trial({first=100,second=120,budget=80,cache=16,wrong='',reject='',fixed
   function arm(name,n,i){
     const charged=(role,route,amount,cached=0)=>{
       const x=attempt(role,route,0)
-      x.tokens={...zero,input:amount,cache:{read:cached,write:0}}
+      x.tokens={...zero,input:amount-1,output:1,cache:{read:cached,write:0}}
       return x
     }
-    const sends=[charged('worker',routes[name],i?n-21:20,i?0:name==='auto'?cache:fixedCache)]
-    if(i)sends.push(charged('review',routes.reviewer,1))
+    const sends=[charged('worker',routes[name],i?n-22:20,i?0:name==='auto'?cache:fixedCache)]
+    if(i)sends.push(charged('review',routes.reviewer,2))
     const sample=fixture(sends)
     for(const row of sample.wire)row.effort='high'
     const t=measure(sample).metrics
@@ -498,6 +547,40 @@ test('20% target is sample-only, per success and strict against both arms on bot
   }
   assert.equal(assessTarget(trial({first:50,fixedCache:10,wrong:'fixed'})).met,true)
 })
+test('partial token counters and a route outside the frozen catalog cannot certify an economy',()=>{
+  const {assessTarget}=require('./paired-bench.cjs')
+  const r=trial()
+  r.allowedRoutes=[r.fixed,r.secondFixed,r.reviewer]
+  assert.equal(assessTarget(r).met,null)
+  r.allowedRoutes.push(r.pairs[0].auto.turns[0].attempts[0].actual)
+  assert.equal(assessTarget(r).met,true)
+  const arm=r.pairs[0].auto,t=arm.turns[0]
+  for(const entry of [arm,t,t.attempts[0]]){
+    entry.tokens={...entry.tokens,input:entry.tokens.input+entry.tokens.output,output:0}
+  }
+  r.summary=summarize(r.pairs)
+  r.vsSecondFixed=summarize(r.pairs.map(p=>({...p,fixed:p.secondFixed})))
+  assert.equal(assessTarget(r).met,null)
+})
+
+test('a shared failure cannot meet the strict target even when total token use beats both arms',()=>{
+  const {assessTarget}=require('./paired-bench.cjs')
+  const r=trial()
+  for(const name of ['fixed','secondFixed','auto']){
+    const row=r.pairs[1][name]
+    row.pass=row.accepted=row.correct=false
+    row.turns[0].accepted=row.turns[0].correct=false
+    if(name!=='auto')row.turns[0].reviewApproved=false
+  }
+  r.summary=summarize(r.pairs)
+  r.vsSecondFixed=summarize(r.pairs.map(p=>({...p,fixed:p.secondFixed})))
+  const target=assessTarget(r)
+  assert.equal(target.comparable,true)
+  assert.equal(target.fixed.all,true)
+  assert.equal(target.secondFixed.uncached,true)
+  assert.equal(target.met,false)
+})
+
 test('unverified or contradictory totals cannot certify savings even when both summaries claim success',()=>{
   const {assessTarget}=require('./paired-bench.cjs')
   for(const change of [

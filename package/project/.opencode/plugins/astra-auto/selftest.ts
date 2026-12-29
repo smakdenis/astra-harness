@@ -94,3 +94,48 @@ export function renderAudit(a:ReturnType<typeof routeAudit>){
     "Полный отчёт по команде «Astra: самотест json».")
   return lines.join("\n")
 }
+
+// Shareable diagnostics omit paths, identifiers, connection details, model
+// names and user messages. Availability is a property of a plan, not uptime.
+const capabilities=[
+  ["translation","Текст"],["facade","Концепция"],["estimate","Сверка сметы"],
+  ["debug","Работа с кодом"],["screenshot","Изображения"],["parallel","Параллельная команда"]
+] as const
+export function routeHealth(pool:Candidate[],p:Policy){
+  const audit=routeAudit(pool,p)
+  const byKey=new Map(pool.map(c=>[refKey(c.ref),c]))
+  const capabilitiesChecked=capabilities.map(([id])=>{
+    const row=audit.rows.find(r=>r.id===id)!
+    const available=!row.blocked&&!row.issues?.length&&(id!=="parallel"||row.stages.includes("parallel"))
+    const judge=row.routes[row.stages.indexOf("review")]
+    const fresh=judge&&row.routes.every((key,i)=>row.stages[i]==="review"||
+      byKey.get(key)?.alias!==byKey.get(judge)?.alias)
+    return {id,available,review:!available||!judge?"none":fresh?"separate":"also-specialist"}
+  })
+  const executable=audit.rows.filter(r=>!r.blocked&&!r.issues?.length&&r.routes.some(k=>k!=="local")).length
+  const warnings:string[]=[]
+  if(!audit.models)warnings.push("no-models")
+  else if(!executable)warnings.push("no-compatible-route")
+  if(audit.issues)warnings.push("route-invariant")
+  if(!capabilitiesChecked.some(c=>c.review==="separate"))warnings.push("no-separate-review-in-sample")
+  if(capabilitiesChecked.some(c=>c.review==="also-specialist"))warnings.push("specialist-reused")
+  if(capabilitiesChecked.some(c=>!c.available))warnings.push("limited-coverage")
+  const status=audit.issues||!executable?"blocked":warnings.length?"limited":"planned"
+  return {version:VERSION,mode:"route-health",status,requests:0,qualityMeasured:false,
+    models:audit.models,variants:audit.variants,issues:audit.issues,maxRequests:p.maxRequests,
+    checked:audit.count,capabilities:capabilitiesChecked,warnings}
+}
+export function renderHealth(h:ReturnType<typeof routeHealth>){
+  const lines=["Astra Auto "+h.version+" · 0 генераций",
+    h.status==="blocked"?"Проверка маршрутов не пройдена.":h.status==="limited"?"Есть ограничения выбора.":"Для всех шести примеров найдены маршруты.",
+    "Моделей "+h.models+", вариантов "+h.variants+". Лимит первого этапа "+h.maxRequests+"."]
+  for(const [id,title] of capabilities){
+    const c=h.capabilities.find(row=>row.id===id)!
+    lines.push(title+" — "+(!c.available?"нет маршрута":c.review==="separate"?"есть отдельная проверка":
+      c.review==="also-specialist"?"проверяет один из специалистов":"есть маршрут"))
+  }
+  if(h.issues)lines.push("Нарушений правил выбора "+h.issues+". Проверь «Astra: самотест json».")
+  if(h.status!=="planned")lines.push("Проверь «Astra: модели» и «Astra: маршрут <задача>».")
+  lines.push("Способность моделей отвечать, качество и остаток квоты не проверялись.")
+  return lines.join("\n")
+}

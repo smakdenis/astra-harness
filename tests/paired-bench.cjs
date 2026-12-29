@@ -21,7 +21,7 @@ function standardGPT(route) {
   return /^openai\/gpt-\d+(?:\.\d+)?(?:-(?:sol|terra|astra|luna))?(?:#(?:none|low|medium|high|xhigh|max))?$/.test(route)
 }
 
-function chatgptGate(ctx,log,ref) {
+function chatgptGate(ctx,log,ref,routes) {
   const sockets=new Map()
   let blocked=false
   function deny(){
@@ -32,10 +32,12 @@ function chatgptGate(ctx,log,ref) {
   function checkURL(s){
     let url
     try { url=new URL(s) } catch { deny() }
-    if(!['https://chatgpt.com','https://api.openai.com'].includes(url.origin)||url.username||url.password)deny()
+    if(url.origin!=='https://chatgpt.com'||url.username||url.password||url.search||url.hash||
+      !/^\/backend-api\/codex\/responses\/?$/.test(url.pathname))deny()
   }
   async function checkRoute(e){
-    if(blocked||e.kind!=='primary'||e.model.providerID!=='openai'||!standardGPT(ref(e.model)))deny()
+    if(blocked||e.kind!=='primary'||e.model.providerID!=='openai'||!standardGPT(ref(e.model))||
+      routes&&!routes.has(ref(e.model)))deny()
     const provider=(await ctx.provider.list().catch(deny)).data.find(p=>p.id==='openai')
     if(!provider||provider.activation==='disabled'||(provider.integrationID??provider.id)!=='openai')deny()
     const link=await ctx.integration.connection.active('openai').catch(deny)
@@ -44,6 +46,7 @@ function chatgptGate(ctx,log,ref) {
   return {
     async handshake(e){
       await checkRoute(e)
+      if(!e.url.startsWith('wss://'))deny()
       checkURL(e.url.replace(/^wss:/,'https:'))
       sockets.set(e.sessionID,ref(e.model))
     },
@@ -60,19 +63,32 @@ function chatgptGate(ctx,log,ref) {
         try { payload=JSON.parse(e.frame) } catch { deny() }
         if(payload?.type!=='response.create')deny()
       }
-      if(payload?.model!==e.model.id||payload.fast||
+      if(blocked||payload?.model!==e.model.id||payload.fast||payload.background||
+        [payload.models,payload.fallback,payload.fallbacks].some(x=>x!=null)||
+        payload.tools!=null&&(!Array.isArray(payload.tools)||payload.tools.length>0)||
         [payload.service_tier,payload.serviceTier].some(tier=>tier!=null&&!['default','standard'].includes(tier)))deny()
       // Check the final serialized request, not just OpenCode's selected ref.
       // A missing value does not prove which default the service applied.
       const expected=ref(e.model).split('#')[1]
       const fields=[payload.reasoning?.effort,payload.reasoning_effort].filter(v=>v!=null)
       const effort=fields[0]??null
-      if(fields.some(v=>!['none','low','medium','high','xhigh','max'].includes(v)||
+      if((routes&&(!expected||!effort))||fields.some(v=>!['none','low','medium','high','xhigh','max'].includes(v)||
         v!==effort||(expected&&v!==expected)))deny()
       inspect?.(payload)
       return effort
     }
   }
+}
+
+// Multiple hook instances (or concurrent sends) share the same per-turn cap.
+// A reservation survives reloads. A failed send never gives the slot back.
+function reserveRequest(log,limit,write){
+  if(typeof log!=='string'||!log||!Number.isSafeInteger(limit)||limit<1||limit>24)throw Error('Missing request limit')
+  for(let i=0;i<limit;i++){
+    try { write(log+'.slot-'+i,'',{flag:'wx',mode:0o600});return }
+    catch(e){if(e.code!=='EEXIST')throw e}
+  }
+  throw Error('Request limit reached')
 }
 
 // Standalone process per turn. Independently count wire-level inference requests
@@ -81,10 +97,10 @@ async function monitor(ctx) {
   const fixed = process.env.ASTRA_PAIR_FIXED
   const log = row => appendFileSync(process.env.ASTRA_PAIR_LOG, JSON.stringify(row) + '\n')
   const ref = m => m.providerID + '/' + m.id + (m.variant && m.variant !== 'default' ? '#' + m.variant : '')
-  const guard = process.env.ASTRA_PAIR_CHATGPT_ONLY==='1' ? chatgptGate(ctx,log,ref) : null
+  const routes=process.env.ASTRA_PAIR_ROUTES
+  const guard = process.env.ASTRA_PAIR_CHATGPT_ONLY==='1' ? chatgptGate(ctx,log,ref,routes?new Set(JSON.parse(routes)):null) : null
   if(guard)await ctx.session.hook('experimental.ws.handshake',guard.handshake)
   const profiles=new Map()
-  let requests = 0
   await ctx.session.hook('title', e => { e.result = 'Synthetic test' })
   await ctx.session.hook('context', e => {
     for (const k of Object.keys(e.tools)) delete e.tools[k]
@@ -140,7 +156,7 @@ async function monitor(ctx) {
       if(e.request?!allowedURL(e.request.url):!checkedSocket)throw Error('Unexpected baseline endpoint')
       if(e.request)e.request=new Request(e.request,{redirect:'error'})
     }
-    if (++requests > Number(process.env.ASTRA_PAIR_LIMIT)) throw Error('Request limit reached')
+    reserveRequest(process.env.ASTRA_PAIR_LOG,Number(process.env.ASTRA_PAIR_LIMIT),writeFileSync)
     log({ request:ref(e.model), effort, meter })
   }
   await ctx.session.hook('http.request', wire)
@@ -177,10 +193,10 @@ function setup(project,meterRoot) {
   }
   fs.mkdirSync(path.join(dir,'paired-gate'))
   fs.writeFileSync(path.join(dir,'paired-gate','index.ts'),
-    'import { Plugin } from "@opencode/plugin"\nimport { appendFileSync,readFileSync } from "node:fs"\n' +
+    'import { Plugin } from "@opencode/plugin"\nimport { appendFileSync,readFileSync,writeFileSync } from "node:fs"\n' +
     'import { policy,defaultPolicy,inventory,isLoopback } from "../astra-auto/core"\n' +
     (meterRoot?'import {getEncoding} from '+JSON.stringify(tokenizer(meterRoot))+'\nconst bpe=getEncoding("o200k_base"),encode=s=>bpe.encode(s,[],[]).length\n':'const encode=null\n') +
-    [measureSystem,measureWire,standardGPT,chatgptGate,monitor].map(f=>f.toString()).join('\n') + '\nexport default Plugin.define({id:"paired-gate",setup:monitor})\n')
+    [measureSystem,measureWire,standardGPT,chatgptGate,reserveRequest,monitor].map(f=>f.toString()).join('\n') + '\nexport default Plugin.define({id:"paired-gate",setup:monitor})\n')
 }
 
 function invoke(bin, args, cwd, env) {
@@ -418,7 +434,10 @@ function reconcilePairs(report){
   const baselines=[report.fixed,report.secondFixed]
   if(![...baselines,report.reviewer].every(validRef)||
     new Set([...baselines,report.reviewer].map(modelIdentity)).size!==3)return false
-  const {pairs,turns,maxRequests,requestCeiling,requiredReviewTasks}=report
+  const {pairs,turns,maxRequests,requestCeiling,requiredReviewTasks,allowedRoutes}=report
+  if(allowedRoutes!==undefined&&(!report.chatgptOnly||!Array.isArray(allowedRoutes)||
+    !allowedRoutes.every(s=>validRef(s)&&standardGPT(s)&&s.includes('#'))||
+    ![...baselines,report.reviewer].every(ref=>allowedRoutes.includes(ref))))return false
   if(!nat(turns)||!nat(requiredReviewTasks)||!nat(maxRequests)||!maxRequests||maxRequests>24||
      !nat(requestCeiling)||requestCeiling!==turns*(2+maxRequests)+2*requiredReviewTasks||
      !nat(report.totalGenerationRequests)||report.totalGenerationRequests>requestCeiling)return false
@@ -441,10 +460,13 @@ function reconcilePairs(report){
             (review?(t.attempts[1].actual!==report.reviewer||t.accepted!==t.reviewApproved):!t.accepted))return false
         }else if(t.requests>maxRequests||!t.requests&&t.accepted&&t.localExact!==true)return false
         if(review&&!hasReviewer(t))return false
+        if(t.requests&&t.accepted&&!t.attempts.some(a=>a.role==='worker'&&a.requests))return false
         for(const a of t.attempts){
           const u=a.tokens
           if(!tokenKeys.every(k=>nat(u?.[k]))||a.uncached!==u.input+u.output+u.reasoning||
             a.all!==a.uncached+u.cacheRead+u.cacheWrite||!!a.requests!==(a.all>0)||
+            a.requests&&(!u.output||!(u.input+u.cacheRead+u.cacheWrite))||
+            allowedRoutes&&a.requests&&!allowedRoutes.includes(a.actual)||
             report.chatgptOnly&&a.requests&&(!standardGPT(a.actual)||!a.actual.includes('#')))return false
         }
         if(!isDeepStrictEqual(sumTokens(t.attempts),t.tokens)||
@@ -478,7 +500,7 @@ function assessTarget(report){
       report.chatgptOnly&&r.wireEffort.unverified))return unavailable('incomplete-telemetry')
     if(arms.some(r=>!r.passed)||!a.fixed.uncached||!b.fixed.uncached)return unavailable('undefined-cost-per-pass')
     if(!reconcilePairs(report))return unavailable('inconsistent-or-incomplete-pairs')
-    const qualityPreserved=!a.losses&&!b.losses&&!a.auto.falseAccepted&&!a.auto.falseRejected&&
+    const qualityPreserved=a.auto.passed===report.limit&&!a.losses&&!b.losses&&!a.auto.falseAccepted&&!a.auto.falseRejected&&
       report.pairs.every(p=>p.auto.turns.every((t,i)=>t.correct||
         (!p.fixed.turns[i].correct&&!p.secondFixed.turns[i].correct)))
     const against=s=>{
@@ -515,7 +537,7 @@ function runOrder(index,triple){
 }
 
 async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,seed=randomBytes(4).readUInt32LE(),offset=0,limit,maxRequests=8,run=false,
-  authorize=false,chatgptOnly=false,meterRoot,operations=false,workload=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress,onSyntheticAnswer}={}) {
+  authorize=false,chatgptOnly=false,allowedRoutes,meterRoot,operations=false,workload=false,out,env=process.env,bin=env.OPENCODE_BIN||'opencode',suite,challenge=false,progress,onSyntheticAnswer}={}) {
   check(typeof operations==='boolean'&&!(operations&&(challenge||suite)),'Choose only one suite')
   check(typeof challenge==='boolean'&&!(challenge&&suite),'Do not override the challenge suite')
   check(typeof workload==='boolean'&&!(workload&&(suite||challenge||operations)),'Choose only one suite')
@@ -529,6 +551,11 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
     'Use --equal-review with a --reviewer distinct from each fixed model')
   check(typeof chatgptOnly==='boolean'&&(!chatgptOnly||baselines.every(standardGPT)&&(!equalReview||standardGPT(reviewer))),
     '--chatgpt-only needs standard OpenAI routes')
+  if(allowedRoutes!==undefined){
+    check(chatgptOnly&&Array.isArray(allowedRoutes)&&allowedRoutes.every(s=>validRef(s)&&standardGPT(s)&&s.includes('#'))&&
+      baselines.every(s=>allowedRoutes.includes(s))&&(!equalReview||allowedRoutes.includes(reviewer)),'Routes outside prepared catalog')
+    allowedRoutes=Object.freeze([...new Set(allowedRoutes)].sort())
+  }
   check(nat(seed)&&seed<=0xffffffff,'Use a 32-bit unsigned seed')
   check(nat(maxRequests)&&maxRequests>=1&&maxRequests<=24,'--max-requests 1–24 per Auto turn')
   // The independent suite already balances each block. Preserve its order.
@@ -548,16 +575,23 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
   const harnessVersion=fs.readFileSync(path.resolve(__dirname,'../VERSION'),'utf8').trim()
   if(meterRoot!==undefined)tokenizer(meterRoot)
   const plan={harnessVersion,meter:meterRoot?"js-tiktoken@1.0.21/o200k_base":null,suite:suiteName,seed,offset,limit,turns,fixed,...(triple?{secondFixed}:{}),auto:autoModel,chatgptOnly,maxRequests,requestCeiling,
-    equalReview,...(equalReview?{reviewer}:{}),requiredReviewTasks,fixedReviewCeiling,
+    ...(allowedRoutes?{allowedRoutes}:{}),equalReview,...(equalReview?{reviewer}:{}),requiredReviewTasks,fixedReviewCeiling,
     families:[...new Set(chosen.map(t=>t.kind))],suiteHash:createHash('sha256').update(JSON.stringify(chosen)).digest('hex')}
   if(!run)return {dryRun:true,...plan}
   check(run===true && authorize===true && validRef(fixed),'Specify --fixed provider/model#variant and --authorize-subscription-calls')
-  const output=out ? fs.openSync(out,'wx',0o600) : null
+  // Reserve the path exclusively, then publish complete JSON checkpoints by
+  // same-directory rename. A hard exit cannot truncate the previous snapshot.
+  if(out)fs.closeSync(fs.openSync(out,'wx',0o600))
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'astra-pair-'))
   const project=path.join(root,'project')
   const pairs=[],sessions=new Set()
   const report={...plan,complete:false,pairs}
-  const write=()=>{if(output!==null){const buf=Buffer.from(JSON.stringify(report,null,2)+'\n');fs.writeSync(output,buf,0,buf.length,0);fs.ftruncateSync(output,buf.length)}}
+  const write=()=>{
+    if(!out)return
+    const next=out+'.'+randomBytes(12).toString('hex')+'.tmp'
+    fs.writeFileSync(next,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600,flush:true})
+    try{fs.renameSync(next,out)}finally{fs.rmSync(next,{force:true})}
+  }
   try {
     write()
     fs.mkdirSync(project)
@@ -593,11 +627,17 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
           const args=['run','--standalone','--format','json','--archived','--title','Synthetic test','--agent',model?'astra-benchmark':'astra-auto',
             '--model',model??autoModel,...(prior?['--session',prior]:[]),prompt]
           check(snapshot()===original,'Policy changed during the benchmark')
-          const stdout=await invoke(bin,args,project,{...env,ASTRA_PAIR_LOG:wire,ASTRA_PAIR_FIXED:model??'',ASTRA_PAIR_REVIEW_OF:reviewOf,
+          // Never infer that an interrupted request was free. Save its upper
+          // bound before spawning, including the extra fixed-review process.
+          report.pending.inFlightLimit=cap
+          write()
+          const stdout=await invoke(bin,args,project,{...env,ASTRA_PAIR_LOG:wire,ASTRA_PAIR_ROUTES:allowedRoutes?JSON.stringify(allowedRoutes):'',ASTRA_PAIR_FIXED:model??'',ASTRA_PAIR_REVIEW_OF:reviewOf,
             ASTRA_PAIR_POLICY:original?path.resolve(policyFile):'',ASTRA_PAIR_CHATGPT_ONLY:chatgptOnly?'1':'0',
             ASTRA_PAIR_LIMIT:String(cap),ASTRA_PAIR_OUTPUT:String(maxOutput),ASTRA_BENCH_TRACE:model?'':trace})
           const measured=measure({stdout,prior,limit:cap,fixed:model,metered:!!meterRoot,
             wire:jsonLines(fs.readFileSync(wire,'utf8')),trace:jsonLines(fs.readFileSync(trace,'utf8'))})
+          if(allowedRoutes)check(measured.metrics.attempts.every(a=>!a.requests||allowedRoutes.includes(a.actual)),
+            'Route outside prepared catalog')
           if(!prior){
             check(!sessions.has(measured.sessionID),'Unexpected session reuse')
             sessions.add(measured.sessionID)
@@ -625,6 +665,7 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
             measured.metrics.correct=suite.grade({expected},answer)===true
           }
           metrics.push(measured.metrics)
+          delete report.pending.inFlightLimit
           if(isFixed&&reviewRequired){
             material.push({role:'user',text:prompt})
             if(metrics.length<task.turns.length)material.push({role:'assistant',text:answer})
@@ -635,6 +676,7 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
           const review=fixedReviewPlan(material,answer)
           const opinion=await send(review.prompt,reviewer,undefined,route)
           metrics[metrics.length-1]=attachReview(metrics.at(-1),opinion.metrics,review.approve(opinion.text))
+          delete report.pending.inFlightLimit
         }
         const correct=metrics.every(m=>m.correct!==false)&&
           (typeof suite.gradeTurn!=='function'||suite.grade(task,answer)===true),accepted=metrics.every(m=>m.accepted)
@@ -674,7 +716,6 @@ async function benchmark({fixed,secondFixed,reviewer,equalReview=false,ceiling,s
     }
     throw e
   } finally {
-    if(output!==null)fs.closeSync(output)
     fs.rmSync(root,{recursive:true,force:true})
   }
 }
@@ -691,5 +732,5 @@ async function cli() {
   console.log(JSON.stringify(r.dryRun?r:{suite:r.suite,seed:r.seed,complete:r.complete,target20:r.target20,summary:r.summary,byKind:r.byKind,vsSecondFixed:r.vsSecondFixed,totalGenerationRequests:r.totalGenerationRequests},null,2))
 }
 
-module.exports={benchmark,fixedReviewPlan,measure,inputBreakdown,summarize,chatgptGate,runOrder,hasReviewer,executionSplit,assessTarget}
+module.exports={standardGPT,reserveRequest,benchmark,fixedReviewPlan,measure,inputBreakdown,summarize,chatgptGate,runOrder,hasReviewer,executionSplit,assessTarget}
 if(require.main===module)cli().catch(e=>{console.error(e.message);process.exitCode=1})

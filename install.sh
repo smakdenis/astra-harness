@@ -14,21 +14,12 @@ while [ "$#" -gt 0 ]; do
         *) echo 'Usage: bash install.sh [--project PATH] [--config-dir PATH] [--local-model plan|auto|ID]' >&2; exit 2 ;;
     esac
 done
-[ ! -L "$project" ] || { echo 'Choose a normal project directory.' >&2; exit 1; }
-"$runtime" "$root/package/global-team.cjs" "$config_dir" "$project" --check
+[ -n "$project" ] && [ -n "$config_dir" ] || { echo 'Choose project and configuration directories.' >&2; exit 1; }
 "$runtime" "$root/tools/safe-update.cjs" --install "$project" 0 "$config_dir"
-args=(--files-only)
-[ -z "$config_dir" ] || args+=(--config-dir "$config_dir")
-if [ -e "$project/opencode.json" ] || [ -e "$project/opencode.jsonc" ]; then
-    bash "$root/package/Migrate-Team.sh" --project "$project" "${args[@]}"
-else
-    if [ -e "$project" ]; then
-        [ -d "$project" ] || exit 1
-        [ -z "$(ls -A "$project")" ] || { echo 'This directory contains other files. Specify --project.' >&2; exit 1; }
-    fi
-    bash "$root/package/Install-Team.sh" --target "$project" "${args[@]}"
-fi
-"$runtime" "$root/package/global-team.cjs" "$config_dir" "$project"
-"$runtime" "$project/.opencode/helpers/local.cjs" install "$local_model"
-printf 'Astra Harness %s\n' "$(cat "$root/VERSION")"
+"$runtime" "$root/package/install-transaction.cjs" --install "$project" "$config_dir" "$local_model"
+printf 'Astra Harness %s installed\n' "$(cat "$root/VERSION")"
+"$runtime" "$root/package/project/.opencode/helpers/local.cjs" install "$local_model" || {
+    echo 'Harness installed. The separate local model step failed.' >&2
+    exit 1
+}
 echo 'Open TEAM_PROJECT in OpenCode. Reload configuration when current tasks finish.'

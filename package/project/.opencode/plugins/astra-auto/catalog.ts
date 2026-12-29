@@ -1,6 +1,6 @@
 // Only project-scoped OpenCode metadata is consumed here. No keys, URLs, or
 // provider settings are returned to the user or passed down as model input.
-import {inventory,isLoopback,refKey,ROUTER,type Policy,type RawModel,type Candidate} from "./core.ts"
+import {disabledModel,inventory,isLoopback,refKey,ROUTER,type Policy,type RawModel,type Candidate} from "./core.ts"
 export const passModels:ReadonlySet<string>=new Set([
   "zai/glm-5.3-flash","zai/glm-5.3","zai/glm-5.4","deepseek/deepseek-v4.1-flash",
   "deepseek/deepseek-v4.1-flash-1017","deepseek/deepseek-v4.1-flash-1214",
@@ -18,7 +18,7 @@ export async function inspect(source:Source,p:Policy,full=false){
   const providers=new Map(source.providers.map(x=>[x.id,x]))
   const status=new Map<string,Status>()
   const cooling=(key:string)=>(source.cooldown.get(key)??0)>Date.now()
-  const enabled=(m:RawModel)=>m.enabled===true&&!m.disabled&&m.status!=="deprecated"&&!p.disabledModels?.includes(m.providerID+"/"+m.id)
+  const enabled=(m:RawModel)=>m.enabled===true&&!m.disabled&&m.status!=="deprecated"&&!disabledModel(p,m.providerID,m.id,m.modelID)
   const local=(m:RawModel)=>(p.discover||p.localProviders.includes(m.providerID))&&isLoopback(m.settings?.baseURL)
   await Promise.all([...new Set(models.map(m=>m.providerID))].map(async id=>{
     const provider=providers.get(id)
@@ -49,7 +49,7 @@ export async function inspect(source:Source,p:Policy,full=false){
     if(!provider||provider.activation==="disabled"||id==="zidos-flash")reason="provider-disabled"
     else if(m.enabled!==true||m.disabled)reason="model-disabled"
     else if(m.status==="deprecated")reason="deprecated"
-    else if(p.disabledModels?.includes(key))reason="policy-disabled"
+    else if(disabledModel(p,id,m.id,m.modelID))reason="policy-disabled"
     else if(cooling(id)||cooling(key))reason="cooldown"
     else if(id==="vercel"&&!passModels.has(m.id))reason="outside-token-pass"
     else if(s?.connection==="needs-auth")reason="needs-auth"
@@ -59,7 +59,7 @@ export async function inspect(source:Source,p:Policy,full=false){
     else if(plan&&s?.quota!=="ready")reason="plan-"+(s?.quota??"unavailable")
     else if(!loop&&!s?.active&&!(explicit&&isLoopback(m.settings?.baseURL)))reason="not-connected"
     else if(!loop&&!approved&&!subscription)reason="policy"
-    else if(subscription&&excludedOAuth.test(m.id))reason="nonstandard-oauth"
+    else if(subscription&&(excludedOAuth.test(m.id)||!!m.modelID&&excludedOAuth.test(m.modelID)))reason="nonstandard-oauth"
     const variants:string[]=[]
     if(!reason){
       const eligible=inventory([m],{...p,providers:[id]})

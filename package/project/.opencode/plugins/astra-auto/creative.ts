@@ -1,6 +1,6 @@
 // Local, explainable intent signals. They never add a provider or a permission.
 export type Creative = {domain:"ideas"|"story"|"space"|"visual"; effort:"high"|"xhigh"|"max"; reason:"ideation"|"design"|"direction"|"expressive"; mixed:boolean}
-export type Choice = {alias?:string;family?:string; generation?:string; route?:string; effort?:string; required:boolean}
+export type Choice = {alias?:string;family?:string; generation?:string; route?:string; effort?:string; required:boolean;also?:Choice[]}
 export type Intent = {creative?:Creative; choice?:Choice; avoid?:Choice; implementation?:boolean}
 export const familyRe=/(?:^|-)gpt-(\d+)(?:\.(\d+))?-(terra|sol|luna|astra)(?:-|$)/i
 const names:Record<string,string>={"астра":"astra","сол":"sol","терра":"terra","луна":"luna"}
@@ -8,6 +8,9 @@ const levels:Record<string,string>={"макс":"max","хай":"high","иксха
 
 // Recognize an instruction at a clause boundary, never just a model name in prose.
 function choice(text:string):Choice|undefined {
+  // Normalize only positive commands at clause boundaries. In particular,
+  // "do not use model X" must never become a positive request for X.
+  text=text.replace(/(^|[.!?;\n,]\s*|(?<!\s)\s+и\s+)(?:используй(?:те)?|выбери|задействуй|возьми|use|select)\s+(только\s+|only\s+)?(?:модель|model)(?:\s*:\s*|\s+)/giu,"$1Модель: $2")
   const matches=text.matchAll(/(?:^|[.!?;\n,]\s*|(?<!\s)\s+и\s+)(?:(?:пожалуйста[ ,]+)?(?:используй(?:те)?|выбери|задействуй|возьми|use|select|модель\s*:|model\s*:)\s+)?(только\s+|only\s+)?(?:(?:gpt[- ]?)?(\d+(?:\.\d+)?)?[- ]?(astra|sol|terra|luna|астра|сол|терра|луна)(?:[ #_-]+(xhigh|high|medium|low|none|max|макс|хай|иксхай))?|([a-z0-9._-]+\/[a-z0-9._/-]+(?:#[a-z0-9._-]+)?))(?=$|[\s:;,.!?])/giu)
   let result:Choice|undefined,last=-1
   for(const match of matches){
@@ -37,6 +40,7 @@ export function upstream(alias:string){
     ?"deepseek-v4.1-flash-1214":name
 }
 export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string,ignoreEffort=false,exactName=false){
+  if(pin.also?.some(other=>matchesChoice(other,key,alias,variant,ignoreEffort,exactName)))return true
   if(pin.route)return pin.route===key||(!pin.route.includes("#")||ignoreEffort)&&pin.route.split("#")[0]===key.split("#")[0]
   if(pin.alias){
     const same=alias===pin.alias||!exactName&&upstream(alias)===upstream(pin.alias)||!pin.alias.includes("-")&&alias.startsWith(pin.alias+"-")||
@@ -46,6 +50,40 @@ export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string
   const family=familyRe.exec(alias)
   return !!family&&family[3]===pin.family&&(!pin.generation||pin.generation===[family[1],family[2]].filter(Boolean).join("."))&&
     (ignoreEffort||!pin.effort||pin.effort===variant?.toLowerCase())
+}
+// Keep the first exclusion in the original receipt shape. Additional items
+// are flat, so reloading a long conversation does not build a recursive chain.
+export function combineAvoid(a?:Choice,b?:Choice):Choice|undefined {
+  if(!a||!b)return a??b
+  const {also:first=[],...head}=a,{also:more=[],...next}=b
+  const seen=new Set<string>([JSON.stringify(head)])
+  const also=[...first,next,...more].filter(x=>{
+    const key=JSON.stringify(x)
+    if(seen.has(key))return false
+    seen.add(key)
+    return true
+  })
+  return also.length?{...head,also}:head
+}
+function exclusions(q:string):Choice|undefined{
+  // Only parse direct prohibitions, never mere names in the rest of the text.
+  // A decimal point inside a generation is part of the name.
+  const found=new Map<string,Choice>()
+  for(const clause of q.split(/[;!?\n]|\.(?=\s|$)/u)){
+    const parts=clause.split(/,|\s(?:и|или|and|or)\s/iu)
+    let active=false
+    for(const part of parts){
+      const instruction=/^(?:не используй(?:те)?|do not use|don['’]t use)\s+/iu.exec(part.trim())
+      if(instruction)active=true
+      if(!active)continue
+      const name=part.trim().slice(instruction?.[0].length??0).replace(/^(?:модел[ьи]|models?)(?:\s*:\s*|\s+)/iu,"")
+      const item=choice("Модель: "+name)
+      if(!item){active=false;continue}
+      found.set(JSON.stringify(item),item)
+    }
+  }
+  const [head,...also]=found.values()
+  return also.length?{...head,also}:head
 }
 export const designFollow=/^(?:(?:а |давай |теперь )?(?:реализуй|сверстай|воплоти|доработай|бер[её]м|оставляем|выбираю|развей|раскрой|сделай (?:его|е[её]|это|теплее|смелее|спокойнее|дороже|светлее|темнее|выразительнее))|вариант [1-9]|(?:make it|implement it|go with|refine it)\b)/iu
 const creativeVerb=/(?:придум|предлож|созда[йт]|создание|разработ|спроектиру|нарису|сочини|напиши|продум|подбери|подготовь|сгенерир|сделай|переосмысл|сформиру|доработай|развей|переделай|хочу|нуж(?:ен|на|но|ны)|давай|набросай|преврати|оформи|\b(?:design|invent|brainstorm|imagine|write|create|propose|redesign|develop|make|compose|come up with)\b)/iu
@@ -73,8 +111,7 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   if(/^(?:переведи|перефразируй|извлеки|скопируй|translate|extract|rephrase)(?:\s|:)/iu.test(raw))return {implementation:false}
   const q=raw.replace(/[\x60]{3}[\s\S]*?(?:[\x60]{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"|[\x60][^\x60\n]*[\x60]/gmu," ").trim()
   const pin=choice(q.replace(/^(?:новая задача|new task)\s*:\s*/iu,""))
-  const negative=/(?:^|[.!?;,\n]\s*)(?:не используй|do not use|don't use)\s+([^,;!\n]+)/iu.exec(q)
-  const avoid=negative?choice("Используй "+negative[1].split(/\.\s/u)[0]):undefined
+  const avoid=/(?:не используй|do not use|don['’]t use)\s/iu.test(q)?exclusions(q):undefined
   const base={choice:pin,avoid}
   const x=q.replace(/^(?:(?:новая задача|new task)\s*:\s*|(?:а )?(?:теперь|now)\s+)/iu,"")
   if(mechanical.test(x)&&!/(?:[.;]\s*| и )(?:придумай|разработай|переосмысли|design|invent)\s/iu.test(x))return {...base,implementation:false}

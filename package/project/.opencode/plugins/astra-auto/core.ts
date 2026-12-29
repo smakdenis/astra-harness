@@ -1,7 +1,7 @@
-import {upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
+import {combineAvoid,upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.21"
+export const VERSION = "2.1.0-rc.22"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -36,14 +36,20 @@ export function policy(value:unknown,directory?:string):Policy {
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
-export type Candidate = {ref:Ref;alias:string;declaredAlias?:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
+export type Candidate = {ref:Ref;alias:string;modelID?:string;declaredAlias?:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
 export {upstream} from "./creative.ts"
+// A provider may expose a route under a local nickname. A block applies to
+// both its visible address and the actual model ID on that same provider.
+// An allowlist, on the other hand, must match the visible address exactly.
+export function disabledModel(p:Policy,provider:string,id:string,modelID?:string){
+  return !!p.disabledModels?.some(key=>key===provider+"/"+id||!!modelID&&key===provider+"/"+modelID)
+}
 export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   const out:Candidate[]=[]
   for(const m of models){
-    if(m.providerID===ROUTER||m.disabled===true||p.disabledModels?.includes(m.providerID+"/"+m.id)||m.enabled!==true||m.status==="deprecated"||m.type&&m.type!=="chat"||!m.capabilities?.output?.includes("text"))continue
+    if(m.providerID===ROUTER||m.disabled===true||disabledModel(p,m.providerID,m.id,m.modelID)||m.enabled!==true||m.status==="deprecated"||m.type&&m.type!=="chat"||!m.capabilities?.output?.includes("text"))continue
     const local=(p.discover||p.localProviders.includes(m.providerID))&&isLoopback(m.settings?.baseURL)
-    if(!m.id||!m.providerID||m.id.includes("#")||m.providerID.includes("/")||!m.capabilities.input?.includes("text"))continue
+    if(!m.id||!m.providerID||/[#\s]/u.test(m.id)||/[#\s/]/u.test(m.providerID)||!m.capabilities.input?.includes("text"))continue
     if(!local&&!p.providers.includes(m.providerID))continue
     const levels=[...new Set((m.variants??[]).filter(v=>v.enabled!==false&&v.id&&!v.id.includes("#")&&v.id!=="persistent"&&v.settings?.reasoningEffort!=="disabled").map(v=>v.id))]
     if(m.variants?.length&&!levels.length)continue
@@ -53,13 +59,13 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
     const declaredAlias=(m.modelID||m.id).split("/").at(-1)!.toLowerCase().replace(/-(?:fast|ultrafast|flex)$/,"")
     const alias=upstream(declaredAlias)
     for(const variant of levels.length?levels:[undefined]){
-      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,...(declaredAlias!==alias?{declaredAlias}:{}),price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
+      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,...(m.modelID&&m.modelID!==m.id?{modelID:m.modelID}:{}),...(declaredAlias!==alias?{declaredAlias}:{}),price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
     }
   }
   return out
 }
 export type UserTurn={text?:string;previousReply?:string;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task=Intent & {diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task=Intent & {diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;splitBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 // A standalone request to carry on has no new subject. Keep the last
 // substantive user goal, even after several imperatives in succession.
 // Reject other nouns, paths, attachments and changes of instructions here.
@@ -759,7 +765,7 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
        !/перенос|миграци|без (?:смены|изменения) дизайна|не меняй дизайн|migration/iu.test(q))
       hints.creative={domain:"visual",effort:"xhigh",reason:"design",mixed:false}
     if(hints.choice)t.choice=hints.choice
-    if(hints.avoid)t.avoid=hints.avoid
+    if(hints.avoid)t.avoid=combineAvoid(t.avoid,hints.avoid)
     if(hints.creative){
       t.creative=hints.creative
       t.implementation=false
@@ -1302,13 +1308,16 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     const key=refKey(c.ref)
     let reason=""
     const reserve=task.tools?8192:2048
-    if(excluded.includes(key))reason="excluded"
-    else if(task.avoid&&matchesChoice(task.avoid,key,c.alias,c.ref.variant))reason="excluded"
+    if(disabledModel(p,c.ref.providerID,c.ref.id,c.modelID))reason="policy-disabled"
+    else if(excluded.includes(key))reason="excluded"
+    else if(task.avoid&&(matchesChoice(task.avoid,key,c.alias,c.ref.variant)||
+      c.modelID&&matchesChoice(task.avoid,refKey({...c.ref,id:c.modelID}),c.alias,c.ref.variant)))reason="excluded"
     else if(task.choice?.required&&!matchesRequest(task,c))reason="required"
     else if(task.local&&!c.local)reason="local-only"
     else if(task.tools&&!c.tools)reason="tools"
     else if(task.modalities.some(m=>m!=="file"&&!c.input.includes(m)))reason="modality"
-    else if(c.context<task.bytes+reserve+Math.min(cap,c.output)||c.maxInput<task.bytes+reserve||c.output<Math.min(cap,512))reason="window"
+    else if(![c.context,c.maxInput,c.output].every(n=>Number.isSafeInteger(n)&&n>0)||
+      c.context<task.bytes+reserve+Math.min(cap,c.output)||c.maxInput<task.bytes+reserve||c.output<Math.min(cap,512))reason="window"
     if(reason){skip[key]=reason;return []}
     const rows=[...unique.values()].filter(o=>o.ref===key).slice(-100)
     const wins=rows.filter(o=>o.ok).length,n=rows.length
@@ -1410,12 +1419,18 @@ function contradictsApproval(value:string){
   if(/^(?:ошибка|провал|error|incorrect|wrong)[.!\s]*$/u.test(text.trim()))return true
   for(const raw of text.split(/[.!?;:\n]+|,\s*(?:но|однако|but|however)\s+/u)){
     const s=raw.trim().replace(/\s+/gu," ").replace(/^(?:однако|но|however|but)[, ]+/u,"")
+    // Partial completion or a missing check is a veto, even if the reviewer
+    // sets ok=true. Do not treat quoted failures or "zero errors" as vetoes.
+    if(/^(?:проверка не (?:пройдена|проводилась|выполнена|завершена)|(?:доказательств|подтверждений|подтверждения) нет|нет (?:доказательств|подтверждения) (?:выполнения|соблюдения)|не все (?:критерии|пункты|требования) (?:соблюдены|выполнены|пройдены)|частично выполнен[оыа]?)(?!\p{L})/u.test(s))return true
+    if(/^(?:not all (?:requirements|checks|criteria|tasks) (?:are |were |have been )?(?:met|satisfied|completed|passed)|partial (?:success|completion))\b/u.test(s))return true
     if(/^(?:fail(?:ed)?|not (?:checked|verified|done|completed|confirmed)|(?:ничего )?не (?:сделан|выполнен|проверен|подтвержд[её]н)[оыа]?)(?!\p{L})/u.test(s))return true
     const ru=/^(?:(?:первый|второй|третий|данный|этот|обязательный) )?(?:ответ|решение|вывод|расч[её]т|пример|критерий|пункт|задание|задача|подход|требование|результат)(?: (?:no ?)?\d+)? (?:вообще |точно |явно )?(.*)$/u.exec(s)
     if(ru&&/^(?:невер(?:ен|н[ао])|ошибоч(?:ен|н[ао])|не (?:выполнен|соблюд[её]н|подтвержд[её]н|соответствует|решает|реш[её]н|проверен|удовлетвор[её]н|пройден)[ао]?)(?!\p{L})/u.test(ru[1]))return true
+    if(ru&&/^(?:(?:выполнен|соблюд[её]н|проверен|реализован|реш[её]н)[ао]? (?:лишь |только )?(?:частично|не полностью)|частично (?:выполнен|соблюд[её]н|реш[её]н|проверен)[ао]?|неполн(?:ый|ая|ое|а|о)?|неполон)(?!\p{L})/u.test(ru[1]))return true
     if(/^(?:это )?(?:неверный ответ|ошибочное решение|неправильный расч[её]т|требования не выполнены|критерии не соблюдены|в ответе нет обязательн\p{L}*)(?!\p{L})/u.test(s))return true
     if(/^в ответе .{0,180}(?:ошибок несколько|несколько ошибок|допущена ошибка)(?!\p{L})/u.test(s))return true
-    const en=/^(?:(?:the|this|first|second) ){0,2}(?:answer|solution|claim|result|response|requirement|criterion|task|item|check)(?: \d+)? (.*)$/u.exec(s)
+    const en=/^(?:(?:the|this|first|second|one|third) ){0,2}(?:answer|solution|claim|result|response|requirement|criterion|task|item|check)(?: \d+)? (.*)$/u.exec(s)
+    if(en&&/^(?:failed|(?:is |was )?(?:incomplete|unmet|unverified|(?:only )?partially (?:met|fulfilled|satisfied|completed)|not (?:met|satisfied|checked|completed|verified)))\b/u.test(en[1]))return true
     if(en&&/^(?:is (?:incorrect|wrong|invalid|not (?:met|satisfied|fulfilled|verified|correct|complete))|fails|does(?: not|n['’]t) (?:meet|satisfy|fulfill|address|solve))\b/u.test(en[1]))return true
   }
   return false
@@ -1428,6 +1443,7 @@ function concreteEvidence(value:unknown){
   const s=value.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/[^\p{L}\p{N}]+/gu," ").trim()
     .replace(/^(?:(?:пункт|шаг|требование|item|step)(?: \d+)?|все пункты|вс[её]|запрос|да|yes)(?: |$)/iu,"")
   if(!s||/^(?:ok|ок|готово|pass|факт|нет|n a|нет подтверждения|подтверждения нет|проверка пройдена|no evidence)$/iu.test(s))return false
+  if(/^(?:(?:требования|пункты|критерии) (?:выполнены|соблюдены|пройдены)|(?:all )?(?:checks|requirements|criteria) (?:are )?(?:passed|met|satisfied)|(?:checked|verified|completed) successfully)$/iu.test(s))return false
   if(/^(?:не (?:проверен|выполнен|подтвержд[её]н|сделан)[оыа]?|not (?:checked|verified|done|completed|confirmed))(?: |$)/iu.test(s))return false
   if(/^(?:не )?(?:(?:проверен|выполнен|подтвержд[её]н|сделан|указан)[оыа]?|проверялось)$/iu.test(s))return false
   return !/^(?:not )?(?:checked|done|verified|completed|confirmed)$/iu.test(s)
@@ -1758,7 +1774,8 @@ export function reviewTask(t:Task,extraBytes=0,art=false):Task{
     complex:t.complex||!!t.creative}
 }
 export function canReview(worker:Candidate,other:Candidate,t:Task,p:Policy){
-  return upstream(worker.alias)!==upstream(other.alias)&&(worker.ref.providerID===other.ref.providerID||
+  return !(worker.ref.providerID===other.ref.providerID&&worker.ref.id===other.ref.id)&&
+    upstream(worker.alias)!==upstream(other.alias)&&(worker.ref.providerID===other.ref.providerID||
     p.crossProviderReview&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
 }
 export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){

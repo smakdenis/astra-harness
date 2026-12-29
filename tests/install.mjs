@@ -17,6 +17,7 @@ function run(target=project,ok=true,enableAuto=false){
     : [bashPath(path.join(root,'install.sh')),'--project',bashPath(target),'--config-dir',bashPath(global)]
   const env={...process.env}
   delete env.ASTRA_ENABLE_AUTO
+  delete env.OPENCODE_BIN // never contact the user’s OpenCode server for an isolated install
   if(enableAuto)env.ASTRA_ENABLE_AUTO='1'
   const key=Object.keys(env).find(k=>k.toLowerCase()==='path')||'PATH'
   env[key]=path.dirname(process.execPath)+path.delimiter+(env[key]||'')
@@ -139,7 +140,86 @@ try{
   fs.writeFileSync(path.join(unrelated,'opencode.json'),'{"agents":{"other":{}}}')
   run(unrelated,false)
   assert.equal(fs.readFileSync(path.join(unrelated,'opencode.json'),'utf8'),'{"agents":{"other":{}}}')
-  console.log('PASS install, migration, backups, personal settings, auth preservation and repeat update')
+  const {roots,install,rollback}=require('../package/install-transaction.cjs')
+  const locations=roots(project,global)
+  assert.throws(()=>roots(project,project),/separate directories/)
+  assert.throws(()=>roots(project,path.join(project,'.opencode')),/separate directories/)
+  // RC.21 changed the project before discovering it could not save the global backup.
+  const blocked=roots(path.join(temp,'Existing project'),path.join(temp,'Blocked profile'))
+  fs.mkdirSync(blocked.project)
+  fs.mkdirSync(blocked.global)
+  fs.writeFileSync(path.join(blocked.global,'team-backups'),'occupied')
+  const existing='{"agents":{"team-lead":{"model":"local/custom"}}}\n'
+  fs.writeFileSync(path.join(blocked.project,'opencode.json'),existing)
+  assert.throws(()=>install(blocked),/Invalid managed path/)
+  assert.deepEqual(fs.readdirSync(blocked.project),['opencode.json'])
+  assert.equal(fs.readFileSync(path.join(blocked.project,'opencode.json'),'utf8'),existing)
+  const duplicate=path.join(project,'opencode.json')
+  fs.writeFileSync(duplicate,'{}')
+  run(project,false)
+  assert.equal(fs.readFileSync(configFile,'utf8'),before)
+  fs.unlinkSync(duplicate)
+  const projectCore=path.join(locations.project,'.opencode/plugins/astra-auto/core.ts')
+  const globalCore=path.join(locations.global,'plugins/astra-auto/core.ts')
+  const missing=path.join(locations.project,'.opencode/plugins/astra-auto/selftest.ts')
+  const obsolete=path.join(locations.project,'.opencode/plugins/zidos-compat/index.ts')
+  fs.mkdirSync(path.dirname(obsolete),{recursive:true})
+  fs.writeFileSync(obsolete,'legacy')
+  fs.unlinkSync(missing)
+  fs.writeFileSync(projectCore,'old project')
+  fs.writeFileSync(globalCore,'old global')
+  const rename=fs.renameSync
+  let fault=false
+  try{
+    // Simulate a disk failure after updating the project, before committing the profile.
+    fs.renameSync=(from,to)=>{
+      if(to===globalCore){
+        assert.deepEqual(fs.readFileSync(projectCore),good)
+        fault=true
+        throw Error('fixture write failure')
+      }
+      return rename(from,to)
+    }
+    assert.throws(()=>install(locations),/fixture write failure/)
+  }finally{fs.renameSync=rename}
+  assert(fault)
+  const verifyRestored=()=>{
+    assert.equal(fs.readFileSync(projectCore,'utf8'),'old project')
+    assert.equal(fs.readFileSync(globalCore,'utf8'),'old global')
+    assert(!fs.existsSync(missing))
+    assert.equal(fs.readFileSync(obsolete,'utf8'),'legacy')
+    assert.equal(fs.readFileSync(configFile,'utf8'),before)
+    assert.equal(fs.readFileSync(note,'utf8'),'keep personal file')
+    assert.equal(fs.readFileSync(memory,'utf8'),'keep local experience')
+  }
+  verifyRestored()
+  const txn=install(locations)
+  assert.deepEqual(fs.readFileSync(projectCore),good)
+  assert.ok(fs.existsSync(missing))
+  assert(!fs.existsSync(obsolete))
+  const globalNew=fs.readFileSync(globalCore)
+  fs.writeFileSync(globalCore,'later user edits')
+  assert.throws(()=>rollback(locations,txn),/later edits/)
+  assert.deepEqual(fs.readFileSync(projectCore),good)
+  assert.equal(fs.readFileSync(globalCore,'utf8'),'later user edits')
+  fs.writeFileSync(globalCore,globalNew)
+  const saved=path.join(txn,'project/.opencode/plugins/astra-auto/core.ts')
+  fs.writeFileSync(saved,'damaged')
+  assert.throws(()=>rollback(locations,txn),/Backup verification/)
+  assert.deepEqual(fs.readFileSync(globalCore),globalNew)
+  fs.writeFileSync(saved,'old project')
+  rollback(locations,txn)
+  verifyRestored()
+  rollback(locations,txn)
+  verifyRestored()
+  const freshRoots=roots(path.join(temp,'New $& Project'),path.join(temp,'New Global'))
+  const journal=install(freshRoots)
+  assert(fs.readFileSync(path.join(freshRoots.global,'plugins/team-dots/init.js'),'utf8').includes(JSON.stringify(freshRoots.project)))
+  const revert=spawnSync(process.execPath,[path.join(root,'package/install-transaction.cjs'),'--rollback',freshRoots.project,freshRoots.global,journal],{env:{...process.env,OPENCODE_BIN:''},encoding:'utf8'})
+  assert.equal(revert.status,0,revert.stderr)
+  assert.deepEqual(fs.readdirSync(freshRoots.project),[])
+  assert.deepEqual(fs.readdirSync(freshRoots.global),['team-backups'])
+  console.log('PASS install, migration, rollback after failed global write, stale or damaged rollback refusal, repeated recovery')
 }finally{
   // temp is a directory returned by mkdtemp in the OS temporary directory.
   assert.equal(fs.realpathSync(path.dirname(temp)),fs.realpathSync(os.tmpdir()))

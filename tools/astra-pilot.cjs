@@ -4,25 +4,31 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
 const {parseArgs,promisify}=require('node:util')
 const exec=promisify(require('node:child_process').execFile)
 const {createHash,randomBytes}=require('node:crypto')
-const {benchmark,measure,assessTarget}=require('../tests/paired-bench.cjs')
+const {benchmark,measure,assessTarget,standardGPT}=require('../tests/paired-bench.cjs')
 const suite=require('../tests/workload-suite.cjs')
 const root=path.resolve(__dirname,'..'),source=path.join(root,'package/project')
 const plugins=path.join(source,'.opencode/plugins'),version=fs.readFileSync(path.join(root,'VERSION'),'utf8').trim()
 const check=(value,message)=>{if(!value)throw Error(message)}
 const hash=x=>createHash('sha256').update(x).digest('hex')
-const save=(file,data)=>fs.writeFileSync(file,JSON.stringify(data,null,2)+'\n',{flag:'wx',mode:0o600})
+const save=(file,data)=>fs.writeFileSync(file,JSON.stringify(data,null,2)+'\n',{flag:'wx',mode:0o600,flush:true})
 const supported=/^openai\/(gpt-(\d+)(?:\.(\d+))?-(astra|sol|terra|luna))#(high|medium|xhigh|low|max)$/
-function choose(catalog){
+function routes(catalog){
   check(catalog?.version===version&&catalog.mode==='catalog-only'&&catalog.requests===0&&catalog.filter==='openai'&&
     Array.isArray(catalog.eligible)&&Array.isArray(catalog.models),'Missing current OpenAI catalog')
   check(Number.isSafeInteger(catalog.maxRequests)&&catalog.maxRequests>=3,'Policy must already allow three requests per Auto turn')
+  return [...new Set(catalog.eligible)].filter(key=>{
+    if(typeof key!=='string'||!standardGPT(key)||!key.includes('#'))return false
+    const [model,effort]=key.slice(7).split('#')
+    return catalog.models.some(m=>m.provider==='openai'&&m.model===model&&m.status==='eligible'&&m.enabled===true&&
+      m.connection==='oauth'&&Array.isArray(m.input)&&m.input.includes('text')&&Array.isArray(m.variants)&&m.variants.includes(effort))
+  }).sort()
+}
+function choose(catalog){
   const rows=[]
-  for(const key of new Set(catalog.eligible)){
+  for(const key of routes(catalog)){
     const match=typeof key==='string'&&supported.exec(key)
     if(!match)continue
     const [,id,major,minor,family,effort]=match
-    if(!catalog.models.some(m=>m.provider==='openai'&&m.model===id&&m.status==='eligible'&&m.enabled===true&&
-       m.connection==='oauth'&&m.input?.includes('text')&&m.variants?.includes(effort)))continue
     rows.push({key,id,family,generation:Number(major)*100+Number(minor||0),
       rank:['high','xhigh','medium','low','max'].indexOf(effort)})
   }
@@ -96,7 +102,7 @@ function fingerprint(env){
 }
 function options(catalog,seed){
   const limit=suite.generate(seed).length
-  return {...choose(catalog),seed,limit,maxRequests:3,offset:0,ceiling:78,workload:true,equalReview:true,chatgptOnly:true}
+  return {...choose(catalog),allowedRoutes:routes(catalog),seed,limit,maxRequests:3,offset:0,ceiling:78,workload:true,equalReview:true,chatgptOnly:true}
 }
 async function plan(catalog,seed,env=process.env){
   const dry=await benchmark(options(catalog,seed))
@@ -141,7 +147,8 @@ async function main(args,{env=process.env,inspect=snapshot,execute=benchmark}={}
   check(meterRoot&&path.isAbsolute(meterRoot),'Use --meter-root with js-tiktoken 1.0.21')
   check(fs.lstatSync(dir).isDirectory()&&fs.lstatSync(file).isFile(),'Invalid pilot directory')
   const claim=path.join(dir,'started.json')
-  check(!fs.existsSync(claim)&&!fs.existsSync(path.join(dir,'report.json')),'Pilot already started. Do not replay')
+  check(!fs.existsSync(claim)&&!fs.existsSync(path.join(dir,'report.json'))&&
+    !fs.existsSync(path.join(dir,'summary.json')),'Pilot already started. Do not replay')
   const saved=JSON.parse(fs.readFileSync(file,'utf8'))
   const catalog=await inspect(bin,env)
   const current=await plan(catalog,saved.seed,env)
@@ -156,10 +163,14 @@ async function main(args,{env=process.env,inspect=snapshot,execute=benchmark}={}
   for(const field of ['seed','offset','limit','turns','fixed','secondFixed','reviewer','maxRequests','requestCeiling',
     'requiredReviewTasks','fixedReviewCeiling','equalReview','chatgptOnly','suite','auto'])
     check(report[field]===current[field],'Comparison differs from the prepared plan')
+  check(report.meter==='js-tiktoken@1.0.21/o200k_base'&&
+    JSON.stringify(report.allowedRoutes)===JSON.stringify(current.allowedRoutes),'Changed pilot routes or meter')
   const tasks=suite.generate(current.seed)
   check(report.pairs.length===tasks.length&&report.pairs.every((row,i)=>row.id===tasks[i].id&&
     row.kind===tasks[i].kind&&row.auto.turns.length===tasks[i].turns.length&&
     row.auto.reviewRequired===tasks[i].requireReview),'Mismatched paired tasks')
+  check(report.pairs.every(p=>['fixed','secondFixed','auto'].every(name=>p[name].turns.every(t=>
+    t.attempts.every(a=>!a.requests||current.allowedRoutes.includes(a.actual))))),'Route outside prepared plan')
   const summary=result(report)
   save(path.join(dir,'summary.json'),summary)
   return summary

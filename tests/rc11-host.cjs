@@ -52,6 +52,14 @@ async function main(){
       names:(body.tools??[]).map(t=>t.function.name),results:JSON.stringify(body.messages.filter(m=>m.role==='tool')),
       tools:body.tools?.length??0,response:res}
     calls.push(call)
+    if(mode==='budget-drop'&&stage==='other'){
+      await policy(1)
+      return reply(call,'SERIAL-RESULT')
+    }
+    if(mode==='writer-revoked'&&stage==='other'&&call.results==='[]'){
+      await policy(9,call.model)
+      return reply(call,null,{name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: forbidden.txt\n+UNEXPECTED\n*** End Patch'})})
+    }
     if(mode==='file'){
       if(stage==='1'&&call.results!=='[]')return reply(call,'CONE-ONE '+(call.results.includes('SOURCE-MARKER')?'READ-OK':'READ-FAILED'))
       if(stage==='synthesis'&&call.results==='[]')
@@ -145,6 +153,30 @@ async function main(){
     assert.equal(calls.length,0)
     assert(audit.rows.every(r=>r.routes.every(s=>s==='local'||s.startsWith('fixture/'))))
     console.log('RC21_AUDIT_OK thirty catalog-only plans, no model calls')
+    const health=JSON.parse(await prompt('health','Astra: диагностика json'))
+    assert.equal(health.mode,'route-health')
+    assert.equal(health.models,3)
+    assert.equal(health.status,'limited')
+    assert.equal(health.requests,0)
+    assert.doesNotMatch(JSON.stringify(health),/fixture|gpt-|127\.0\.0\.1/)
+    assert.equal(calls.length,0)
+    const mixed='Придумай концепцию фасада отеля и предложи архитектуру API каталога'
+    const reduced=await prompt('budget-drop',mixed)
+    assert.equal(calls.length,1,reduced)
+    assert.match(reduced,/НЕ ПРИНЯТО.*(лимит|политик)/)
+    await policy(9)
+    const revoked=await prompt('writer-revoked','Создай файл forbidden.txt с кратким описанием проекта')
+    await assert.rejects(fs.stat(path.join(project,'forbidden.txt')),{code:'ENOENT'})
+    assert.equal(calls.length,1,revoked)
+    assert.match(revoked,/НЕ ПРИНЯТО/)
+    await policy()
+    console.log('RC22_POLICY_OK lower budget stops review and revoked writer cannot apply a patch')
+    for(const input of ['Astra: самотест vercel json','Астра: рецензия!','Astra: models fixture extra','Astra: несуществующая команда']){
+      const invalid=await prompt('invalid-command',input)
+      assert.equal(calls.length,0,input)
+      assert.match(invalid,/команд/iu)
+    }
+    console.log('RC22_COMMANDS_OK invalid controller commands never reach a provider')
     await prompt('zero','Переведи: house')
     assert.equal(calls.length,1)
     const blankUsage=JSON.parse(await fs.readFile(traceFile,'utf8'))
