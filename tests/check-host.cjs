@@ -26,7 +26,8 @@ try{
  walk(work)
  run(process.execPath,[path.join(home,'node_modules/typescript/bin/tsc'),'--noEmit','--allowImportingTsExtensions','--target','es2023','--module','esnext','--moduleResolution','bundler','--skipLibCheck','--strict',...files],{cwd:home})
  run(process.execPath,[path.join(root,'tests/auto-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
- run(process.execPath,[path.join(root,'tests/rc7-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
+ // End-to-end suite includes deliberate timeouts, restarts and background jobs.
+ run(process.execPath,[path.join(root,'tests/rc7-host.cjs')],{timeout:600000,env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/rc10-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/rc11-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/auto-ws.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})

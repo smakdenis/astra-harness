@@ -11,14 +11,14 @@ const source=(models,extra={})=>({models,providers:[...new Set(models.map(m=>m.p
 const read=(...texts)=>analyse(texts.map(text=>({text})))
 const plan=(pool,text,p=base)=>preview(pool,read(text),p)
 const first=(pool,text,p=base)=>plan(pool,text,p).stages[0]?.route
-test('seven enabled Vercel models, mixed catalog, creative and independent review',async()=>{
+test('eight enabled Vercel models, mixed catalog, creative and independent review',async()=>{
   const {pool,rows}=await inspect(source([...gpt,...v]),base)
-  assert.equal(rows.filter(m=>m.provider==='vercel'&&m.status==='eligible').length,7)
+  assert.equal(rows.filter(m=>m.provider==='vercel'&&m.status==='eligible').length,8)
   assert.equal(rows.find(m=>m.model===off).status,'model-disabled')
   const expected=[
     ['Привет','amazon/ergo-1.0#low'],['Переведи: house',best+'#low'],
     ['Извлеки данные. Только JSON',best+'#low'],
-    ['Исправь баг в файле','zai/glm-5.3#high'],['Полный аудит проекта','moonshotai/kimi-k3.1-pro#xhigh']
+    ['Исправь баг в файле','zai/glm-5.4#high'],['Полный аудит проекта','moonshotai/kimi-k3.1-pro#xhigh']
   ]
   for(const [text,route] of expected){
     assert.equal(first(pool,text),'vercel/'+route)
@@ -32,8 +32,22 @@ test('seven enabled Vercel models, mixed catalog, creative and independent revie
   assert(review[1].route.startsWith('vercel/')&&!review[1].route.includes('deepseek'))
   assert.equal(first(pool,'Вычисли: 321 × 123'),'local')
 })
-test('all 256 switch combinations apply to every stage, including strict model pins',async()=>{
-  for(let mask=0;mask<256;mask++){
+test('GLM 5.4 needs live eligibility and cannot be substituted for an explicit pin',async()=>{
+  const latest='zai/glm-5.4'
+  assert.equal(passModels.size,9)
+  const {pool}=await inspect(source(v),base)
+  assert.equal(first(pool,'Используй только GLM 5.4'),'vercel/'+latest+'#low')
+  const disabled=v.map(m=>m.id===latest?{...m,enabled:false}:m)
+  const old=await inspect(source([...gpt,...disabled]),base)
+  assert.equal(first(old.pool,'Исправь баг в файле'),'vercel/zai/glm-5.3#high')
+  assert.equal(first(old.pool,'Используй только GLM 5.4'),undefined)
+  for(const p of [policy({discover:true}),policy({plans:['vercel'],disabledModels:['vercel/'+latest]})]){
+    const excluded=await inspect(source(v),p)
+    assert(!excluded.pool.some(c=>c.ref.id===latest))
+  }
+})
+test('all 512 switch combinations apply to every stage, including strict model pins',async()=>{
+  for(let mask=0;mask<2**v.length;mask++){
     const models=v.map((m,i)=>({...m,enabled:!!(mask&1<<i)}))
     const {pool}=await inspect(source(models),base)
     const allowed=new Set(models.filter(m=>m.enabled).map(m=>'vercel/'+m.id))
@@ -105,6 +119,25 @@ test('Token Pass HTTP envelope forbids mismatched models, other hosts, redirects
   await assert.rejects(passRequest(make(best,'https://example.test/v1/messages'),best))
   await assert.rejects(passRequest(make(best,'https://ai-gateway.vercel.sh/v1/other'),best))
 })
+test('Token Pass locks all three wire formats without altering local tool or reasoning definitions',async()=>{
+  const model='zai/glm-5.4'
+  for(const [path,tool] of [['messages',{name:'read',input_schema:{type:'object'}}],
+    ['responses',{type:'function',name:'read',parameters:{type:'object'}}],
+    ['chat/completions',{type:'function',function:{name:'read'}}]]){
+    const url='https://ai-gateway.vercel.sh/v1/'+path
+    const routes={byok:{other:[]},order:['elsewhere'],only:['other'],fallback:'other',fallbacks:['other'],
+      models:['other'],fast:true,sort:'cost',provider_options:{gateway:{only:['other']}}}
+    const request=(tools,endpoint=url)=>new Request(endpoint,{method:'POST',body:JSON.stringify({
+      model,tools,...routes,provider:'other',gateway:routes,serviceTier:'priority',
+      providerOptions:{gateway:{...routes,caching:'auto',zeroDataRetention:true},zai:{thinking:true}}
+    })})
+    const locked=await passRequest(await passRequest(request([tool]),model),model)
+    assert.deepEqual(await locked.json(),{model,tools:[tool],providerOptions:{
+      gateway:{only:['token-pass'],caching:'auto',zeroDataRetention:true},zai:{thinking:true}}})
+    await assert.rejects(passRequest(request([],url+'?provider=other'),model))
+    await assert.rejects(passRequest(request([{type:'web_search'}]),model))
+  }
+})
 test('plan helper is project-scoped, dry by default, idempotent and preserves the existing policy',t=>{
   const {enable}=require('../tools/enable-plan.cjs')
   const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
@@ -139,7 +172,7 @@ test('mixed catalog: creative comparison, analysis, extraction and spreadsheet w
     ['Исследуй рынок оконных систем Москвы','research','vercel/moonshotai/kimi-k3.1-pro#high'],
     ['Найди свежие тендеры на проектирование школ','research','vercel/moonshotai/kimi-k3.1-pro#high'],
     ['Очисти Excel-файл от дублей и проверь формулы','spreadsheet','openai/gpt-6.2-sol#xhigh'],
-    ['Исправь баг в файле calc.py','code','vercel/zai/glm-5.3#high'],
+    ['Исправь баг в файле calc.py','code','vercel/zai/glm-5.4#high'],
     ['Извлеки адреса и площади из списка лотов. Только JSON','extract','vercel/'+best+'#low']
   ]
   for(const [text,kind,route] of expected){

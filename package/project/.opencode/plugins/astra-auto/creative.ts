@@ -29,10 +29,17 @@ function choice(text:string):Choice|undefined {
   }
   return result
 }
-export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string,ignoreEffort=false){
+// Canonicalize only documented aliases. Preserve the actual ID on the wire,
+// in the allowlist, and when resolving an explicit route. Apply to old receipts too.
+export function upstream(alias:string){
+  const name=alias.split("/").at(-1)!.toLowerCase().replace(/-(?:fast|ultrafast|flex)$/,"")
+  return /^(?:deepseek-v4\.1-flash|deepseek-flash|deepseek-v4-flash(?:-vision-exp)?)$/.test(name)
+    ?"deepseek-v4.1-flash-1214":name
+}
+export function matchesChoice(pin:Choice,key:string,alias:string,variant?:string,ignoreEffort=false,exactName=false){
   if(pin.route)return pin.route===key||(!pin.route.includes("#")||ignoreEffort)&&pin.route.split("#")[0]===key.split("#")[0]
   if(pin.alias){
-    const same=alias===pin.alias||!pin.alias.includes("-")&&alias.startsWith(pin.alias+"-")||
+    const same=alias===pin.alias||!exactName&&upstream(alias)===upstream(pin.alias)||!pin.alias.includes("-")&&alias.startsWith(pin.alias+"-")||
       /^deepseek-\d{4}$/u.test(pin.alias)&&alias.startsWith("deepseek-")&&alias.endsWith(pin.alias.slice(-5))
     return same&&(ignoreEffort||!pin.effort||pin.effort===variant?.toLowerCase())
   }

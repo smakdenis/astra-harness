@@ -100,3 +100,34 @@ test('short exact answers can support two different reasons without lengthening 
   assert(!reviewVerdict(proof('5%'),0,'15%'))
   assert(!reviewVerdict(proof(''),0,''))
 })
+
+test('a positive label cannot supersede a negative judgment or invite a second vote',()=>{
+  for(const statement of ['Первый критерий не выполнен.','**Критерий №2** не соблюдён.',
+    'Сумма верна, но ответ неверен.','В ответе нет расчётов, ошибок несколько.',
+    'В ответе нет обязательного сравнения.','Ошибка','Ничего не сделано.',
+    'Не выполнено важное условие.','Not verified: no source.',
+    'Answer does not satisfy the requirements.','The second criterion is not met.',
+    'The response is wrong.','The sum is correct. The solution fails the other check.']){
+    const basis=vote([first,{...second,reason:statement}])
+    const checks=vote(undefined,{checks:[{id:1,ok:true,evidence:statement}]})
+    for(const [json,n] of [[basis,0],[checks,1]]){
+      assert(!reviewVerdict(json,n,answer),statement)
+      assert(!missingBasis(json,n,answer),statement)
+    }
+  }
+})
+
+test('negated defects and quotes from the source can support a proper decision',()=>{
+  for(const statement of ['В ответе нет повторов и арифметических ошибок.',
+    'В ответе ошибка не обнаружена.','Исходный вывод «Ответ неверен» исправлен.',
+    'Пользователь написал «Да. Критерий не выполнен». Это учтено.',
+    'Текст “The answer is wrong” переведён дословно.',
+    'Сохранена строка \x60Error: the solution is wrong\x60 в исходных данных.',
+    'No evidence of duplicates in the input.','The answer does not repeat the error.',
+    'The error is zero. Error: 0.','Ошибка: 0 процентов.']){
+    const json=vote([first,{...second,reason:statement}],{checks:[{id:1,ok:true,evidence:statement}]})
+    assert(reviewVerdict(json,1,answer),statement)
+  }
+  const quote='Пункт не выполнен'
+  assert(reviewVerdict(vote([{quote,reason:'Сохранено точное исходное сообщение.'},second]),0,quote+'. '+answer))
+})

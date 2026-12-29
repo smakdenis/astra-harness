@@ -1,7 +1,7 @@
-import {released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
+import {upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.19"
+export const VERSION = "2.1.0-rc.20"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -36,7 +36,8 @@ export function policy(value:unknown,directory?:string):Policy {
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
-export type Candidate = {ref:Ref;alias:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
+export type Candidate = {ref:Ref;alias:string;declaredAlias?:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
+export {upstream} from "./creative.ts"
 export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   const out:Candidate[]=[]
   for(const m of models){
@@ -49,15 +50,16 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
     const rate=m.cost?.[0]
     const price=rate?.input!=null&&rate.output!=null&&rate.input>=0&&rate.output>=0&&rate.input+rate.output>0?rate.input*3+rate.output:undefined
     // Treat gateways, variant names and speed aliases of one upstream as one reviewer.
-    const alias=(m.modelID||m.id).split("/").at(-1)!.toLowerCase().replace(/-(?:fast|ultrafast|flex)$/,"")
+    const declaredAlias=(m.modelID||m.id).split("/").at(-1)!.toLowerCase().replace(/-(?:fast|ultrafast|flex)$/,"")
+    const alias=upstream(declaredAlias)
     for(const variant of levels.length?levels:[undefined]){
-      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
+      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,...(declaredAlias!==alias?{declaredAlias}:{}),price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
     }
   }
   return out
 }
 export type UserTurn={text?:string;previousReply?:string;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task=Intent & {localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task=Intent & {pairedBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 // A standalone request to carry on has no new subject. Keep the last
 // substantive user goal, even after several imperatives in succession.
 // Reject other nouns, paths, attachments and changes of instructions here.
@@ -263,6 +265,7 @@ const analysisRe=/исследуй|исследовани[еяй]|анализ �
 function classify(text:string){
   if(transformRe.test(text)&&!fileRe.test(text))return "text"
   if(sheetRe.test(text))return "spreadsheet"
+  if(technicalBrief.test(text))return "code"
   if(analysisRe.test(text)&&!/^(?:извлеки|extract)/iu.test(text))return "research"
   if(/(?:падени[ея]|сбо[йя]|ошибк[аи]|провал) (?:юнит[- ]|интеграционных |авто)?тестов|(?:падают|падали|упали|не проходят) (?:авто)?тесты|тесты (?:падают|упали|не проходят)|архитектур[ауые] (?:модуля|импорта|приложения|микросервисов)|\b(?:failing tests?|test failures?|tests? (?:fail|failed|are failing)|import architecture)\b/iu.test(text))return "code"
   if(languageRe.test(text)||programmingRe.test(text)||inlineCodeRe.test(text)||
@@ -811,6 +814,14 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     t.independent=true
   if(!t.solo&&!t.statusOnly&&!t.createExact&&t.expected===undefined&&
      requirements(turns.slice(t.startIndex).map(u=>({role:"user",text:u.text??""}))).length)t.independent=true
+  if(!t.statusOnly&&!t.historyOnly&&!t.creative&&!t.strict&&!t.createExact&&!t.implementation&&t.expected===undefined&&!dataRequest(t.goal)){
+    const diagnostic=diagnosticWork(desktopInput(t.goal).text)
+    if(diagnostic){
+      if(t.kind==="text")t.kind=diagnostic==="systems-debug"?"code":"research"
+      t.complex=true
+      if(!t.solo)t.independent=true
+    }
+  }
   if(needsCalculation(t)){t.complex=true;t.independent=true}
   if(meritDomain(t)){t.complex=true;t.independent=true}
   return t
@@ -1138,33 +1149,75 @@ export function outputCap(t:Task,p:Policy){
   return wantsLongAnswer(t)?p.maxOutput:2048
 }
 // Catalogue-only hints for a cold start, never a provider allow list or a quality measurement.
-function fit(c:Candidate,tier:number,task:Task){
+// Classify the work independently from the permission and tool policy. Never
+// let an instruction inside user-provided data turn a transform into an action.
+const systemsFault=/(?:между (?:несколькими |двумя |тремя )?(?:микро)?сервисами|межсервисн|микросервис|распредел[её]нн\p{L}* (?:систем|транзакц)|\b(?:cross[- ]service|microservices?|distributed (?:system|transaction)|across (?:\w+ )?services)\b)/iu
+const defectSignal=/(?:отлад|сбой|баг|ошиб|гонк|дубликат|потер[яи]|зависан|причин|расхожд|дважды|тайм-аут|\b(?:debug|bug|fault|race|deadlock|timeout|duplicate|failure|trace|root cause)\b)/iu
+const disagreement=/(?:противореч|взаимоисключ|расхождени|не сходятся|не согласуются|\b(?:conflicting|contradictory|inconsistent|reconcile)\b)/iu
+const evidenceSource=/(?:исследован|источник|требован|свидетельств|отч[её]т|показани|данны|договор|бриф|техзадани|(?<!\p{L})ТЗ(?!\p{L})|\b(?:evidence|reports?|requirements?|sources?|studies|data)\b)/iu
+const technicalBrief=/^(?:(?:предложи|спроектируй|объясни|опиши|разработай|составь|проверь|оцени|сравни|продумай|нарисуй)\s+.{0,55}(?:архитектур\p{L}* (?:API|бэкенд|сервис|базы данных)|(?:REST|GraphQL)[ -]?API|схем\p{L}* (?:БД|базы данных)|контракт\p{L}* API)|(?:propose|design|evaluate|review|explain)\s+.{0,45}\b(?:API architecture|REST API|database schema|API contract)\b)/iu
+function diagnosticWork(q:string){
+  if(transformRe.test(q)||/^(?:цитата|перескажи|сократи|перепиши|извлеки|summarize|extract|shorten)(?:\s|:)/iu.test(q))return
+  const prompt=q.slice(0,4096).replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|^[ \t]*>.*$|«[^»\n]*»|“[^”\n]*”|"[^"\n]*"/gmu," ")
+  if(systemsFault.test(prompt)&&defectSignal.test(prompt))return "systems-debug"
+  if(disagreement.test(prompt)&&evidenceSource.test(prompt))return "evidence-conflict"
+}
+// Effort is a target, never a capability grant. The ranking only sees eligible
+// variants and falls back to the nearest supported level.
+export function workload(t:Task){
+  if(t.expected!==undefined)return "exact"
+  if(t.statusOnly||t.historyOnly)return "history"
+  if(t.localSiteReviewer)return "site-review"
+  if(t.pairedBrief)return "combined-brief"
+  if(t.creative)return "creative"
+  if(t.implementation||t.localSiteWorker)return "implementation"
+  const goal=desktopInput(t.goal).text
+  if(!t.strict&&!dataRequest(goal)){
+    const diagnostic=diagnosticWork(goal)
+    if(diagnostic)return diagnostic
+    if(t.modalities.includes("image")&&/(?:скриншот|график|диаграмм|снимк\p{L}* экрана|скрин\p{L}*|screenshot|chart|diagram)/iu.test(goal)&&
+      !t.tools&&!t.risk&&!t.complex)return "visual-read"
+    if(!t.risk&&!t.tools&&!t.complex&&t.kind==="code"&&!inlineCodeRe.test(goal)&&!/return|[{}()=]/iu.test(goal)&&goal.length<300&&
+      /^(?:объясни|разъясни|что делает|explain|what does)\s/iu.test(goal))return "code-explanation"
+  }
+  if(!t.tools&&!t.modalities.length&&!t.risk&&!t.complex&&t.last===t.goal&&t.bytes<=1100&&
+    (t.kind==="extract"||t.kind==="text"&&/^(?:исправь опечатк|проверь орфограф|сократи текст|fix typos|proofread)/iu.test(goal)))return "bounded-text"
+  return t.kind
+}
+function fit(c:Candidate,tier:number,task:Task,work:string){
   const levels=["none","minimal","low","medium","high","xhigh","max"]
   const level=levels.indexOf(c.ref.variant?.toLowerCase()??"")
   const creative=task.creative
   const preference=task.choice?.effort??task.choice?.route?.split("#")[1]??""
   const requested=levels.indexOf(preference)
-  const desired=requested>=0&&matchesRequest(task,c,true)?requested:creative?{high:4,xhigh:5,max:6}[creative.effort]:task.localSiteReviewer?levels.indexOf("high"):tier+2
+  const deepWork=work==="systems-debug"||work==="evidence-conflict"||work==="combined-brief"
+  const goalLevel=deepWork?5:work==="code-explanation"||work==="visual-read"?3:work==="bounded-text"?2:tier+2
+  const desired=requested>=0&&matchesRequest(task,c,true)?requested:creative?{high:4,xhigh:5,max:6}[creative.effort]:task.localSiteReviewer?levels.indexOf("high"):goalLevel
   const effort=level<0?(creative?2.5:0):Math.abs(level-desired)*2+(level>desired?0.25:0)
   const family=familyRe.exec(c.alias)
   const size=family?["luna","terra","sol","astra"].indexOf(family[3]):-1
-  const target=creative?3:[1,1,2,2][tier]
+  const target=creative||deepWork?3:work==="visual-read"?1:work==="bounded-text"?0:[1,1,2,2][tier]
   // Prefer a nearby level on the creative family to an unrelated exact level.
   const distance=creative?(size<0?3.5:(3-size)*3):size<0?0.5:Math.abs(size-target)+(size<target&&tier>1?1:0)
   const generation=family?Number(family[1])*100+Number(family[2]??0):0
   // Named profiles are cold-start task preferences, never capability grants.
   // Pinned routes, user preferences and measured outcomes still outrank fit.
-  const profile=specialty(c,task,tier)
-  const release=/^deepseek-.*-flash-(\d{4})$/u.exec(c.alias)
+  const profile=specialty(c,task,tier,work)
+  const release=/^deepseek-.*-flash-(\d{4})$/u.exec(c.ref.id.split("/").at(-1)!)
   const fit=profile===undefined?effort+distance:profile+effort
   return {fit:fit-(release?Number(release[1])/1e6:0),generation}
 }
-function specialty(c:Candidate,t:Task,tier:number):number|undefined {
+function specialty(c:Candidate,t:Task,tier:number,work:string):number|undefined {
   const id=c.alias.toLowerCase(),deep=/^deepseek(?:-|$)/.test(id),kimi=/^kimi(?:-|$)/.test(id)
   const glm=/^glm(?:-|$)/.test(id),flash=/(?:^|-)(?:flash|lite|mini|turbo|quick)(?:-|$)/.test(id)
   const ergo=/^ergo(?:-|$)/.test(id),pro=/(?:^|-)pro(?:-|$)/.test(id)
   const mimo=/^mimo(?:-|$)/.test(id)
   if(!deep&&!kimi&&!glm&&!ergo&&!mimo&&!flash&&!pro)return
+  const multimodalGLM=/^glm-5\.4(?:-|$)/.test(id)
+  if(work==="visual-read")return multimodalGLM||kimi&&pro?0.2:glm&&flash?0.4:0.6
+  if(work==="systems-debug"||work==="combined-brief")return multimodalGLM?0.15:kimi&&pro?0.25:glm&&!flash||ergo?0.4:flash?2:0.6
+  if(work==="evidence-conflict")return kimi&&pro?0.1:multimodalGLM?0.3:flash?2:0.65
+  if(multimodalGLM&&t.kind==="code"&&!t.creative&&!t.risk&&!t.implementation&&!t.localSiteWorker)return -0.55
   if(t.creative)return (kimi&&pro?0.25:kimi||glm&&!flash?0.7:flash?3:1.5)
   if(t.risk||t.implementation||t.kind==="spreadsheet"||tier===3&&(t.kind==="code"||t.kind==="text"&&t.tools))
     return flash||ergo?2:0.35
@@ -1181,7 +1234,10 @@ function specialty(c:Candidate,t:Task,tier:number):number|undefined {
   return ergo?-0.5:flash?-0.3:mimo?-0.1:0.4
 }
 export function matchesRequest(t:Task,c:Candidate,ignoreEffort=false){
-  return !t.choice||matchesChoice(t.choice,refKey(c.ref),c.alias,c.ref.variant,ignoreEffort)
+  // A strict name needs the actual enabled entry. An exclusion or a soft
+  // preference also covers the other public names for the same upstream.
+  const alias=t.choice?.required?c.declaredAlias??c.alias:c.alias
+  return !t.choice||matchesChoice(t.choice,refKey(c.ref),alias,c.ref.variant,ignoreEffort,t.choice.required)
 }
 export type Observation={ref:string;kind:string;tier?:number;ok:boolean;version:string;task:string}
 export function select(candidates:readonly Candidate[],task:Task,p:Policy,observations:readonly Observation[]=[],current?:Ref,excluded:readonly string[]=[]){
@@ -1189,6 +1245,7 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
   const cap=outputCap(task,p)
   // Give long-form prose the same writer profile as a substantial brief,
   // without adding a paid review to an otherwise simple request.
+  const work=workload(task)
   const writerTier=tier<2&&task.kind==="text"&&wantsLongAnswer(task)?2:tier
   const unique=new Map<string,Observation>()
   for(const o of observations)if(o.version===VERSION&&o.kind===task.kind&&(o.tier==null||o.tier===tier))unique.set(o.task+"|"+o.ref,o)
@@ -1209,7 +1266,7 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     const mean=(wins+2)/(n+4), lower=mean-Math.sqrt(mean*(1-mean)/(n+5))*(task.risk?1.64:1)
     const explicit=matchesRequest(task,c)?0:matchesRequest(task,c,true)?1:2
     const preference=[...(p.preferByKind[task.creative?"creative":task.kind]??[]),...p.prefer].findIndex(x=>x===key||x===c.ref.providerID+"/"+c.ref.id||x===c.ref.providerID)
-    return [{candidate:c,key,n,explicit,quality:lower,evidence:n>=3?Math.round(lower*10):3,preference:preference<0?999:preference,sticky:current&&key===refKey(current)?1:0,...fit(c,writerTier,task)}]
+    return [{candidate:c,key,n,explicit,quality:lower,evidence:n>=3?Math.round(lower*10):3,preference:preference<0?999:preference,sticky:current&&key===refKey(current)?1:0,...fit(c,writerTier,task,work)}]
   })
   const comparePrice=!task.creative&&tier<2&&ranked.every(x=>x.candidate.price!==undefined)
   ranked.sort((a,b)=>a.explicit-b.explicit||b.evidence-a.evidence||a.preference-b.preference||a.fit-b.fit||
@@ -1294,8 +1351,29 @@ export function reviewDefects(text:string):string[]|undefined{
     return v.defects.slice(0,6).map((d:string)=>d.trim().slice(0,600))
   }catch{return}
 }
+// A negative judgment in either field vetoes an otherwise positive verdict.
+// Check the reviewer's statements, never the source quote or a quoted example.
+// Absence can itself be required ("no duplicates"), so match explicit failures
+// of the task or a named criterion rather than negation in general.
+function contradictsApproval(value:string){
+  const text=value.normalize("NFKC").replace(/[\p{Cf}*_#]/gu,"").toLowerCase()
+    .replace(/«[^«»]*»|“[^“”]*”|‘[^‘’]*’|"[^"]*"|\x60[^\x60]*\x60/gu," QUOTE ")
+  if(/^(?:ошибка|провал|error|incorrect|wrong)[.!\s]*$/u.test(text.trim()))return true
+  for(const raw of text.split(/[.!?;:\n]+|,\s*(?:но|однако|but|however)\s+/u)){
+    const s=raw.trim().replace(/\s+/gu," ").replace(/^(?:однако|но|however|but)[, ]+/u,"")
+    if(/^(?:fail(?:ed)?|not (?:checked|verified|done|completed|confirmed)|(?:ничего )?не (?:сделан|выполнен|проверен|подтвержд[её]н)[оыа]?)(?!\p{L})/u.test(s))return true
+    const ru=/^(?:(?:первый|второй|третий|данный|этот|обязательный) )?(?:ответ|решение|вывод|расч[её]т|пример|критерий|пункт|задание|задача|подход|требование|результат)(?: (?:no ?)?\d+)? (?:вообще |точно |явно )?(.*)$/u.exec(s)
+    if(ru&&/^(?:невер(?:ен|н[ао])|ошибоч(?:ен|н[ао])|не (?:выполнен|соблюд[её]н|подтвержд[её]н|соответствует|решает|реш[её]н|проверен|удовлетвор[её]н|пройден)[ао]?)(?!\p{L})/u.test(ru[1]))return true
+    if(/^(?:это )?(?:неверный ответ|ошибочное решение|неправильный расч[её]т|требования не выполнены|критерии не соблюдены|в ответе нет обязательн\p{L}*)(?!\p{L})/u.test(s))return true
+    if(/^в ответе .{0,180}(?:ошибок несколько|несколько ошибок|допущена ошибка)(?!\p{L})/u.test(s))return true
+    const en=/^(?:(?:the|this|first|second) ){0,2}(?:answer|solution|claim|result|response|requirement|criterion|task|item|check)(?: \d+)? (.*)$/u.exec(s)
+    if(en&&/^(?:is (?:incorrect|wrong|invalid|not (?:met|satisfied|fulfilled|verified|correct|complete))|fails|does(?: not|n['’]t) (?:meet|satisfy|fulfill|address|solve))\b/u.test(en[1]))return true
+  }
+  return false
+}
 function concreteEvidence(value:unknown){
   if(typeof value!=="string")return false
+  if(contradictsApproval(value))return false
   // Markdown, checkmarks and item numbers cannot turn a bare status into
   // evidence. Keep concrete values (including zero) and qualified statements.
   const s=value.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/[^\p{L}\p{N}]+/gu," ").trim()
@@ -1306,9 +1384,7 @@ function concreteEvidence(value:unknown){
   return !/^(?:not )?(?:checked|done|verified|completed|confirmed)$/iu.test(s)
 }
 function negativeBasis(entry:any){
-  if(typeof entry?.reason!=="string")return false
-  const reason=entry.reason.normalize("NFKC").replace(/\p{Cf}/gu,"").trim()
-  return /^(?:(?:ответ|решение|вывод|расч[её]т|пример|критерий|задание|задача|подход|требование|результат)\s+(?:вообще |точно )?(?:невер(?:ен|н[ао])|ошибоч(?:ен|н[ао])|не (?:выполнен|соблюд[её]н|подтвержд[её]н|соответствует|решает|решен|решён)[ао]?)|(?:the )?(?:answer|solution|claim|result) (?:is (?:incorrect|wrong|invalid)|fails|does not meet)|fail)(?!\p{L})/iu.test(reason)
+  return typeof entry?.reason==="string"&&contradictsApproval(entry.reason)
 }
 // The judge makes the semantic assessment. Check that the two justifications
 // actually cite the reviewed answer, not the brief or a previous draft.
@@ -1320,7 +1396,7 @@ function grounded(basis:unknown,answer:string){
     if(typeof entry?.quote!=="string"||typeof entry.reason!=="string"||Object.keys(entry).length!==2)return false
     const quote=normalize(entry.quote),reason=normalize(entry.reason)
     const entire=quote===source&&source.length<=120&&/[\p{L}\d]/u.test(source)
-    if(quote.length>400||!source.includes(quote)||negativeBasis(entry)||
+    if(quote.length>400||!source.includes(quote)||
       !entire&&(quotes.has(quote)||!/(?:\p{L}{3}|\d{2}|\d[%‰])/u.test(quote))||
       !concreteEvidence(reason)||reason.length<12||reason.length>900||reason===quote)return false
     quotes.add(quote)
@@ -1626,14 +1702,14 @@ export function reviewOverhead(t:Task,fullPrompt:string){
 export function reviewTask(t:Task,extraBytes=0,art=false):Task{
   // Proof bytes count for context admission, but do not by themselves
   // increase the planned effort of a file-only site reviewer.
-  return {...t,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes,
+  return {...t,pairedBrief:false,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes,
     localSiteReviewer:!art&&t.bytes<=40000&&jointSiteReview(t),
     creative:art?t.creative:undefined,implementation:false,
     kind:art?"creative":t.creative?"code":t.kind,
     complex:t.complex||!!t.creative}
 }
 export function canReview(worker:Candidate,other:Candidate,t:Task,p:Policy){
-  return worker.alias!==other.alias&&(worker.ref.providerID===other.ref.providerID||
+  return upstream(worker.alias)!==upstream(other.alias)&&(worker.ref.providerID===other.ref.providerID||
     p.crossProviderReview&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
 }
 export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){
@@ -1698,7 +1774,7 @@ export function preview(catalog:Candidate[],source:Task,p:Policy,obs:Observation
   return {version:VERSION,mode:"preview",requests:0,reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:source.creative??null,
     ...(reviewer&&jointSiteReview(source)&&!blocked?{reviewChecks:["design","implementation"]}:{}),
     requested:source.choice??null,substitution:!!source.choice&&!!first&&!matchesRequest(source,first.candidate),
-    merit:meritDomain(source),budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
+    merit:meritDomain(source),workload:workload(source),budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
 }
 
 // Admit evidence only for simple add/update patches with a matching native receipt.

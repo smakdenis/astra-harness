@@ -1,4 +1,4 @@
-import {compoundSource,planTeam,teamPreview,findingsValid,joinFindings,teamReviewer,readChecklist} from "./parallel"
+import {briefChecks,compoundSource,planTeam,teamPreview,findingsValid,joinFindings,teamReviewer,readChecklist} from "./parallel"
 import {spreadsheetCopy,inspectXlsx,readSheets,copyCandidates,temporaryWorkbookFailure} from "./xlsx"
 import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
@@ -13,7 +13,7 @@ import {Script} from "node:vm"
 import {pluralHint,savedSiteSummary,siteReviewText,localSiteChecks,siteDirection,jointSiteReview,siteReviewPoints,siteWriteGuide,requirements,nextBudget,transientFailure,printedTool,contextMissing,taskFeedback,resumeRequest,workbookDecodeError,missingWorkbookLibrary,completeSource,siteImplementation,siteMessages,workerActivity,desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,taskLimit,roundStatus,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,adaptiveRoute,verifiedFeedback,learningScope,type Sample} from "./research"
 import type {Ref,Task,UserTurn,Policy,Candidate} from "./core"
-import {meritDomain,missingBasis,reviewOverhead,type MeritDomain,fitHistory,replyExcerpt,calculationTarget,numericReview,answerStatus} from "./core"
+import {upstream,meritDomain,missingBasis,reviewOverhead,type MeritDomain,fitHistory,replyExcerpt,calculationTarget,numericReview,answerStatus} from "./core"
 import {assistantText as textFrom,completeAnswer,needsDelivery,reviewDefects,reviewInstructions,replacedSourceReads,reviewTimeoutMs} from "./core"
 
 // Only explicit user project declarations, never tool output or assistant text.
@@ -60,7 +60,7 @@ type SiteBuild={hints?:Map<string,string>;readonly jointReview:boolean;delivery:
 type Activity={last:string;saved:Set<string>;at:number;shown:number;round:number}
 type Repair={path:string;sha256:string;read:boolean;edited:boolean}
 type CopyAudit={source:SheetRef;target:SheetRef;counts:{total:number;populatedRows:number;formulaCells?:number};model:string;timeout:boolean;pending:boolean;review:string}
-type Run={merit?:MeritDomain;bookPlan?:{source:SheetRef;output:string};interruptedSteps?:Set<string>;copyAudit?:CopyAudit;draining?:boolean;timeouts?:number;timeoutAt?:number;siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
+type Run={splitChecks?:boolean;merit?:MeritDomain;bookPlan?:{source:SheetRef;output:string};interruptedSteps?:Set<string>;copyAudit?:CopyAudit;draining?:boolean;timeouts?:number;timeoutAt?:number;siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
 type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:string}
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={retries?:number;stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
@@ -100,12 +100,15 @@ function patchSummary(parts:any[]){
   return names.size?"По журналу patch затронуты "+[...names].map(s=>"«"+s+"»").join(", ")+". ":""
 }
 function usage(a:Attempt,answers:any[]){
+  // Rebuilt on each continuation. No totals from a previously complete prefix.
+  a.actual=null;a.tokens=null;a.cost=null
   if(!answers.length)return
   if(answers.every(x=>x.model&&refKey(x.model)===a.requested))a.actual=a.requested
-  if(answers.length!==a.requests||answers.some(x=>x.error))return
+  if(!a.actual||answers.length!==a.requests||answers.some(x=>x.error))return
   const sum:Tokens={input:0,output:0,reasoning:0,cache:{read:0,write:0}}
   for(const {tokens:t} of answers){
     if(![t?.input,t?.output,t?.reasoning,t?.cache?.read,t?.cache?.write].every(x=>Number.isSafeInteger(x)&&x>=0))return
+    if(![t.input,t.output,t.reasoning,t.cache.read,t.cache.write].some(n=>n>0))return
     sum.input+=t.input;sum.output+=t.output;sum.reasoning+=t.reasoning
     sum.cache.read+=t.cache.read;sum.cache.write+=t.cache.write
   }
@@ -336,7 +339,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A restart needs only native message references and bounded file stamps.
     // No provider prompts, file contents, shell arguments or hidden reasoning in KV.
     const files=[...(r.confirmed??[])].slice(-24).map(([name,stamp])=>({name,stamp}))
-    return {...(r.merit?{merit:r.merit}:{}),timeouts:r.timeouts??0,siteHash:r.siteHash??null,objective:r.objective??null,requirements:r.checkCount??0,checked:!!r.checked,recovered:!!r.recovered,files,stage:r.stage,continuations:r.continuations??0,maxTaskRequests:r.ceiling??r.limits.requests,sheet:r.sheet??null,parallel:(r.lanes??[]).map(l=>({part:l.part!,worker:l.workerID??null,model:refKey(l.candidate.ref),
+    return {...(r.splitChecks?{splitChecks:true}:{}),...(r.merit?{merit:r.merit}:{}),timeouts:r.timeouts??0,siteHash:r.siteHash??null,objective:r.objective??null,requirements:r.checkCount??0,checked:!!r.checked,recovered:!!r.recovered,files,stage:r.stage,continuations:r.continuations??0,maxTaskRequests:r.ceiling??r.limits.requests,sheet:r.sheet??null,parallel:(r.lanes??[]).map(l=>({part:l.part!,worker:l.workerID??null,model:refKey(l.candidate.ref),
         requests:l.requests,budget:l.limits.requests,ready:!!l.ready,cause:l.issue??null})),readOnlyEvidence:!!r.readOnlyEvidence,blind:!!r.blind,onlyModel:!!r.onlyModel,avoid:r.avoid?JSON.stringify(r.avoid):null,phase:r.phase??null,concept:r.conceptID??null,designReview:r.designID??null,model:refKey(r.candidate.ref),cause:r.issue??null,worker:r.workerID??null,
       review:r.reviewID??null,shellCount:r.shellCount??0,workerAlias:r.workerAlias??null,ready:r.ready===true,needsActions:r.task.tools,local:r.task.local,risk:r.task.risk,mutations:r.mutations,requests:r.requests,budget:r.limits.requests,workerBudget:r.limits.worker,
       exact:r.task.createExact?{name:r.task.createExact.name,sha256:createHash("sha256").update(r.task.createExact.content).digest("hex")}:null}
@@ -804,7 +807,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(!["https://chatgpt.com","https://api.openai.com"].includes(target.origin)||target.username||target.password)
         reject("адрес назначения не разрешён политикой подписки")
     }
-    if(count){if(r.owner)r.owner.requests++;r.requests++;r.attempts.at(-1)!.requests++}
+    if(count){
+      if(r.owner)r.owner.requests++
+      const attempt=r.attempts.at(-1)!
+      r.requests++;attempt.requests++
+      attempt.actual=null;attempt.tokens=null;attempt.cost=null
+    }
     return r
   }
   await ctx.session.hook("experimental.ws.handshake",e=>{
@@ -1932,7 +1940,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const task:Task={...reviewTask(copy.task,0),choice:undefined,tools:false,noWrite:true,textOnly:true,noNetwork:true,bytes:Buffer.byteLength(prompt)}
     if(c.avoid)task.avoid=JSON.parse(c.avoid)
     const allowed=select(await candidates(p),task,p).ranked.filter(x=>x.candidate.ref.providerID===worker.model!.providerID&&
-      x.candidate.alias!==c.workerAlias&&x.candidate.ref.id!==worker.model!.id)
+      x.candidate.alias!==upstream(c.workerAlias)&&x.candidate.ref.id!==worker.model!.id)
     const reviewer=(allowed.find(x=>reviewFamily(x.candidate.alias)!==reviewFamily(c.workerAlias))??allowed[0])?.candidate
     if(!reviewer||c.requests>=Math.min(c.budget,p.maxTaskRequests??p.maxRequests)||p.maxRequests<1)
       return errorText("Нет доступной независимой проверки в пределах лимита. Копия сохранена.")
@@ -2014,7 +2022,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const original=analyse(earlier.map(m=>({text:m.text,files:m.files?.map(fileFrom)})))
     // Only the original website task can authorize a static build review.
     // Do not infer this scope from the worker or from the review command.
-    const points=siteReviewPoints(original,requirements(earlier.slice(original.startIndex).map(m=>({role:"user",text:m.text}))))
+    const recovered=siteReviewPoints(original,requirements(earlier.slice(original.startIndex).map(m=>({role:"user",text:m.text}))))
+    const points=briefChecks(original,recovered,c.splitChecks===true)
     const focus=meritDomain(original)
     if(c.merit&&focus!==c.merit)return errorText("Не удалось восстановить исходные критерии проверки.")
     if(c.requirements&&points.length!==c.requirements)return errorText("Исходный список требований недоступен. Рецензия остановлена.")
@@ -2048,7 +2057,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(task.bytes>240000||files.some(f=>!f.uri))return errorText("Сохранённый контекст проверки недоступен или слишком велик.")
     if(c.avoid)task.avoid=JSON.parse(c.avoid)
     const plan=select(await candidates(p),task,p).ranked
-    const other=plan.filter(x=>x.candidate.ref.providerID===worker.model!.providerID&&x.candidate.alias!==c.workerAlias)
+    const other=plan.filter(x=>x.candidate.ref.providerID===worker.model!.providerID&&x.candidate.alias!==upstream(c.workerAlias))
     const reviewer=(other.find(x=>reviewFamily(x.candidate.alias)!==reviewFamily(c.workerAlias))??other[0])?.candidate
     if(!reviewer)return errorText("Нет доступной независимой модели на исходном подключении. Результат сохранён.")
     if(signal.aborted||await ctx.storage.get(key))return errorText("Повтор этого хода проверки остановлен.")
@@ -2063,7 +2072,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     try{
       let revisionID:string|undefined
       if(revise&&build){
-        const author=plan.find(x=>x.key===refKey(worker.model!)&&x.candidate.alias===c.workerAlias)?.candidate
+        const author=plan.find(x=>x.key===refKey(worker.model!)&&x.candidate.alias===upstream(c.workerAlias))?.candidate
         let judge=c.review
         const previous=parentLog.slice(end+1,-1).findLast(m=>m.type==="user")
         if(previous?.type==="user"&&reviewCommand.test(previous.text)){
@@ -2575,9 +2584,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // stages() removes creative intent from the implementation task. Carry
     // the original routing decision through concept, execution and recovery.
     const site=discovery&&siteImplementation(task,discovery.brief)?{jointReview:jointSiteReview(task),delivery:new Set<string>(),generation:0,checks:new Map<string,number>(),successful:new Set<string>(),observed:false,saved:!!handoff&&[...handoff.revisions.keys()].some(path=>/\.(?:html?|css|svg)$/iu.test(path))}:undefined
-    const points=siteReviewPoints(task,requirements(material))
+    const splitChecks=!!task.pairedBrief||team.enabled&&!task.tools
+    const points=briefChecks(task,siteReviewPoints(task,requirements(material)),splitChecks)
     const focus=meritDomain(task)
-    const r:Run={merit:focus,bookPlan:copy,objective:startID,checkCount:points.length,site,handoff,discovery,sheet,onlyModel:task.choice?.required,avoid:task.avoid,compact:selfContained(task,material),candidate:first.candidate,task:workerTask,policy:p,requests:0,cancelled:false,children:new Set(),key,limits:resources(task,p),stage:"execution",mutations:0,attempts:ledger.attempts,ws:new Set()}
+    const r:Run={splitChecks,merit:focus,bookPlan:copy,objective:startID,checkCount:points.length,site,handoff,discovery,sheet,onlyModel:task.choice?.required,avoid:task.avoid,compact:selfContained(task,material),candidate:first.candidate,task:workerTask,policy:p,requests:0,cancelled:false,children:new Set(),key,limits:resources(task,p),stage:"execution",mutations:0,attempts:ledger.attempts,ws:new Set()}
     if(task.createExact){
       if(task.noWrite||task.stopped)return errorText("Запись запрещена.")
       try{

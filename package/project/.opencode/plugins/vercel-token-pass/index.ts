@@ -1,9 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 
-import {passModels as allowed,passRequest} from "../astra-auto/catalog"
-function record(value: unknown): Record<string, any> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {}
-}
+import {passModels as allowed,passOptions,passRequest} from "../astra-auto/catalog"
 function blocked(reason: string) {
   return new Response(JSON.stringify({error:{message:reason,type:"invalid_request_error"}}), {
     status:403, headers:{"content-type":"application/json"},
@@ -19,11 +16,7 @@ export default Plugin.define({
       for (const model of editor.list("zidos-flash")) editor.remove("zidos-flash",model.id)
     })
     await ctx.session.hook("context", event => {
-      const current = record(event.options.gateway)
-      delete current.models
-      delete current.order
-      delete current.fast
-      event.options.gateway = { ...current, only:["token-pass"] }
+      event.options.gateway = passOptions(event.options.gateway)
     }, {providerID:"vercel"})
     await ctx.session.hook("http.request", async event => {
       if(event.model.providerID==="zidos-flash") {

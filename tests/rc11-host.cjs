@@ -25,7 +25,7 @@ function reply(call,content,tool){
   const head={id:'fixture-'+call.stage,object:'chat.completion.chunk',created:123,model:call.model}
   const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'tool-'+call.stage,type:'function',function:tool}]}:{role:'assistant',content}
   const chunks=[{...head,choices:[{index:0,delta,finish_reason:null}]},
-    {...head,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':'stop'}],usage:{prompt_tokens:20,completion_tokens:2,total_tokens:22}}]
+    {...head,choices:[{index:0,delta:{},finish_reason:tool?'tool_calls':'stop'}],usage:call.zero?{prompt_tokens:0,completion_tokens:0,total_tokens:0}:{prompt_tokens:20,completion_tokens:2,total_tokens:22}}]
   call.response.writeHead(200,{'content-type':'text/event-stream'})
   call.response.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
 }
@@ -48,7 +48,7 @@ async function main(){
     const body=JSON.parse(data),prompt=JSON.stringify(body.messages.filter(m=>m.role==='user'))
     const branch=prompt.match(/Astra Auto · подзадача ([123])/u)?.[1]
     const stage=prompt.includes('Независимая проверка.')?'review':prompt.includes('Сводка подзадач')?'synthesis':branch??'other'
-    const call={stage,prompt,model:body.model,route:'fixture/'+body.model+'#'+body.reasoning_effort,
+    const call={stage,prompt,zero:mode==="zero",model:body.model,route:'fixture/'+body.model+'#'+body.reasoning_effort,
       names:(body.tools??[]).map(t=>t.function.name),results:JSON.stringify(body.messages.filter(m=>m.role==='tool')),
       tools:body.tools?.length??0,response:res}
     calls.push(call)
@@ -59,6 +59,7 @@ async function main(){
     }
     if(!branch||stage!==branch){
       if(stage==='review'){
+        if(mode==='bare')return reply(call,'{"verdict":"pass","defects":[]}')
         if(mode==='veto')return reply(call,'{"verdict":"fail","defects":["missing requirement"]}')
         const checks=Array.from({length:mode==='trio'?3:2},(_,i)=>({id:i+1,ok:true,evidence:'fixture result '+(i+1)}))
         return reply(call,JSON.stringify({verdict:'pass',defects:[],checks}))
@@ -131,6 +132,12 @@ async function main(){
     await until(()=>api('/api/info').then(()=>true,()=>false),'OpenCode failed to start')
     assert.equal((await prompt('local','Вычисли: 7 × 12')).trim(),'84')
     assert.equal(calls.length,0)
+    await prompt('zero','Переведи: house')
+    assert.equal(calls.length,1)
+    const blankUsage=JSON.parse(await fs.readFile(traceFile,'utf8'))
+    assert.equal(blankUsage.complete,false)
+    assert.equal(blankUsage.attempts[0].tokens,null)
+    console.log('RC20_HOST_OK zero usage cannot be counted as free inference')
     const plan=JSON.parse(await prompt('preview','Astra: маршрут '+text))
     assert.equal(calls.length,0)
     assert.equal(plan.requests,0)
@@ -158,8 +165,27 @@ async function main(){
     assert.match(judge.prompt,/JOINED-RESULT/)
     await checkTrace(true)
     console.log('RC11_HOST_OK local and preview free, two concurrent workers, synthesis and independent review',plan.stages.map(s=>s.route))
+    const short=text.slice(text.indexOf('\n')+1)
+    const compact=JSON.parse(await prompt('forecast','Astra: маршрут '+short))
+    assert.equal(calls.length,0)
+    assert.equal(compact.parallel.reason,'compact-pair')
+    assert.match(await prompt('serial',short),/Astra Auto · выполнено/)
+    assert.equal(calls.length,2)
+    assert(calls[0].prompt.includes('фасада отеля')&&calls[0].prompt.includes('API каталога'))
+    assert.deepEqual(calls.map(c=>c.route),compact.stages.map(s=>s.route))
+    assert.equal(calls[0].model,astra)
+    assert.equal(calls[1].model,sol)
+    assert.equal(calls[1].stage,'review')
+    await checkTrace(true)
+    const bare=await prompt('bare','Придумай концепцию фасада отеля и предложи архитектуру API каталога')
+    assert.match(bare,/НЕ ПРИНЯТО/)
+    assert.equal(calls.filter(c=>c.stage==='other').length,1)
+    assert(calls.some(c=>c.stage==='review'&&c.prompt.includes('фасада отеля')&&c.prompt.includes('API каталога')))
+    await checkTrace(false)
+    console.log('RC20_CHECKS_OK a bare pass cannot certify two unnumbered parts')
+    console.log('RC20_COMPACT_OK short mixed task retained both parts and review in two requests')
     await policy(4,sol)
-    assert.match(await prompt('reroute',text.slice(text.indexOf('\n')+1)),/Astra Auto · выполнено/)
+    assert.match(await prompt('reroute',short+' подробно'),/Astra Auto · выполнено/)
     assert(overlap)
     assert.equal(calls.length,4)
     assert(calls.every(c=>c.model!==sol))

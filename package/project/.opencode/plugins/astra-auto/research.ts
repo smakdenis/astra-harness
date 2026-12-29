@@ -180,11 +180,12 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
   let requests=0,total=0,cached=0,complete=true,retries=0,reviews=0
   const routes=new Set<string>()
   for(const a of attempts){
+    if(!a.requests)continue
+    retries+=Math.min(a.requests-1,a.retries??0)
     const stage=a.stage??a.role
     if(counts.has(stage))retries++
     counts.add(stage)
     if(a.role==="review")reviews+=a.requests
-    if(!a.requests)continue
     requests+=a.requests
     // Do not store provider-defined text or an unverified route.
     if(a.actual&&a.actual===a.requested){
@@ -192,7 +193,9 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
       routes.add(hash(model).slice(0,12)+(/^(?:none|low|medium|high|xhigh|max)$/.test(effort)?"#"+effort:""))
     }
     const t=a.tokens
-    if(!t||!a.actual||a.actual!==a.requested||![t.input,t.output,t.reasoning,t.cache.read,t.cache.write].some(n=>n>0)){complete=false;continue}
+    if(!t||!a.actual||a.actual!==a.requested){complete=false;continue}
+    const counters=[t.input,t.output,t.reasoning,t.cache?.read,t.cache?.write]
+    if(!counters.every(n=>Number.isSafeInteger(n)&&n>=0)||!counters.some(n=>n>0)){complete=false;continue}
     cached+=t.cache.read+t.cache.write
     total+=t.input+t.output+t.reasoning+t.cache.read+t.cache.write
   }

@@ -1,4 +1,4 @@
-import {analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
+import {workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
 
 // Split only an unambiguous, self-contained request. Never promote instructions
@@ -29,6 +29,25 @@ function requestParts(body:string){
   const tasks=lines.map(x=>x.replace(bullet,"").trim())
   const parts=tasks.length===1&&action.test(tasks[0])?tasks[0].split(conjunction):tasks
   return {numbered,parts}
+}
+// Rebuild the same checklist from the original user message on recovery.
+// Only use the splitter after the planner has admitted this specific brief.
+export function briefChecks(t:Task,points:string[],split:boolean){
+  if(points.length)return points
+  if(split){
+    const {parts}=requestParts(t.last.replace(explicit,""))
+    if(parts.length>=2&&parts.length<=4)return parts
+  }
+  if(t.independent){
+    const profile=workload(t)
+    if(profile==="systems-debug")return [
+      "Сопоставь объяснение сбоя с наблюдениями. Отдели факты от предположений.",
+      "Проверь, как подтвердить или опровергнуть предполагаемую причину."]
+    if(profile==="evidence-conflict")return [
+      "Укажи, какие именно утверждения расходятся, и сверь их с исходными данными.",
+      "Проверь обоснованность вывода и явно назови недостающие доказательства."]
+  }
+  return points
 }
 export function readChecklist(request:string){
   const {parts,numbered}=requestParts(request.replace(explicit,""))
@@ -94,7 +113,6 @@ export function compoundSource(source:Task):Task{
 export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[],standalone=true):Decision{
   source=compoundSource(source)
   const q=source.last,forced=explicit.test(q)
-  if(p.maxParallel===1)return skip("disabled")
   if(!standalone||source.goal!==q||source.modalities.length||source.bytes>12000)return skip("context")
   if(source.creative?.mixed||source.implementation||source.solo||source.stopped||source.statusOnly||source.risk||source.choice||source.strict||source.createExact||
      source.expected!==undefined||source.kind==="spreadsheet"||source.fullLog)return skip("protected")
@@ -108,7 +126,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
   if(audit)parts=[
     "Проверь логику кода, ошибки состояния и граничные случаи. Приведи пути и сценарии воспроизведения. Задание: "+body,
     "Оцени покрытие тестами и пропущенные сценарии регрессий, приведи проверяемые основания. Задание: "+body]
-  if(parts.length<2||parts.length>(p.maxParallel??3)||new Set(parts.map(x=>x.toLowerCase())).size!==parts.length||
+  if(parts.length<2||parts.length>(p.maxParallel===1?4:p.maxParallel??3)||new Set(parts.map(x=>x.toLowerCase())).size!==parts.length||
      parts.some(x=>x.length<8||!forced&&!action.test(x)))return skip("single-or-ambiguous")
   const specs=parts.map((text,i)=>{
     const t=analyse([{text}])
@@ -120,7 +138,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     const task:Task={...t,kind:audit?(i===0?"code":"research"):t.kind==="text"&&technical.test(text)?"code":t.kind,
       avoid:source.avoid??t.avoid,local:source.local||t.local,tools:read,noWrite:true,noNetwork:true,textOnly:!read,
       independent:false,solo:true,bytes:bytes(prompt)}
-    return {task,prompt,requests:read?3:1,policy:{...p,maxOutput:Math.min(p.maxOutput,1024)}}
+    return {task,prompt,needsReview:t.independent,requests:read?3:1,policy:{...p,maxOutput:Math.min(p.maxOutput,1024)}}
   })
   if(specs.some(x=>!x))return skip("protected-part")
   const items=specs.filter(x=>x!==undefined)
@@ -135,6 +153,14 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     bytes:source.bytes+items.length*(limit+96)+1024}
   const serial:Task={...source,complex:true,kind:task.kind}
   const fallback=(reason:string):Decision=>({enabled:false,reason,serial})
+  // The cheap path still covers every instruction and must get an independent
+  // review. Explicit fan-out, file work and in-depth briefs have a separate budget.
+  const shortPair=parts.length===2&&!source.tools&&q.length<=220&&
+    items.every(x=>!x.task.tools&&!x.needsReview&&x.task.creative?.effort!=="max")&&
+    !/(?:подробн|глубок|исчерпывающ|полный|сравни|обоснуй|не менее|сценари|вариант|критери|ограничени|проведи аудит|\b(?:audit|compare|in.depth|detailed|comprehensive|alternatives|tradeoffs?|constraints?)\b)/iu.test(q)
+  if(shortPair&&(!forced||p.maxParallel===1))return {enabled:false,reason:p.maxParallel===1?"disabled":"compact-pair",
+    serial:{...serial,pairedBrief:true,independent:true,creative:undefined}}
+  if(p.maxParallel===1)return fallback("disabled")
   const minimum=items.reduce((n,x)=>n+x.requests,0)+(task.tools?2:1)+1
   if(resources(task,p).requests<minimum)return fallback("budget")
   const integrator=stages(pool,task,p,obs).first?.candidate
@@ -172,11 +198,16 @@ export function teamReviewer(pool:Candidate[],task:Task,p:Policy,obs:Observation
 export function teamPreview(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){
   source=compoundSource(source)
   const team=planTeam(pool,source,p,obs)
-  if(!team.enabled)return {...preview(pool,team.serial??source,p,obs),parallel:{enabled:false,reason:team.reason}}
+  if(!team.enabled){
+    const effective=team.serial??source
+    const base=preview(pool,effective,p,obs)
+    const calls=base.stages.filter(s=>s.route!=="local").length
+    return {...base,plannedCalls:calls,parallel:{enabled:false,reason:team.reason}}
+  }
   const base=preview(pool,team.task,p,obs)
   const writer=stages(pool,team.task,p,obs).first!.candidate
   const judge=teamReviewer(pool,team.task,p,obs,writer,0,1,team.lanes).reviewer!
-  return {...base,parallel:{enabled:true,automatic:team.automatic,minimum:team.minimum,count:team.lanes.length},
+  return {...base,plannedCalls:team.lanes.length+2,parallel:{enabled:true,automatic:team.automatic,minimum:team.minimum,count:team.lanes.length},
     stages:[...team.lanes.map((l,i)=>({stage:"parallel",part:i+1,kind:l.task.kind,route:refKey(l.candidate.ref),requests:l.requests})),
       {stage:"synthesis",route:refKey(writer.ref)},{stage:"review",route:refKey(judge.ref)}]}
 }

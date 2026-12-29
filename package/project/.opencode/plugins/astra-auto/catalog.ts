@@ -2,7 +2,7 @@
 // provider settings are returned to the user or passed down as model input.
 import {inventory,isLoopback,refKey,ROUTER,type Policy,type RawModel,type Candidate} from "./core.ts"
 export const passModels:ReadonlySet<string>=new Set([
-  "zai/glm-5.3-flash","zai/glm-5.3","deepseek/deepseek-v4.1-flash",
+  "zai/glm-5.3-flash","zai/glm-5.3","zai/glm-5.4","deepseek/deepseek-v4.1-flash",
   "deepseek/deepseek-v4.1-flash-1017","deepseek/deepseek-v4.1-flash-1214",
   "moonshotai/kimi-k3","moonshotai/kimi-k3.1-pro","amazon/ergo-1.0"
 ])
@@ -77,22 +77,34 @@ export async function inspect(source:Source,p:Policy,full=false){
   return {pool,rows}
 }
 
+// Only gateway routing is constrained. Preserve compliance, cache, session
+// and provider-specific reasoning preferences. Do not mutate host options.
+const redirectFields=["models","order","sort","fast","fallback","fallbacks","byok","providerOptions","provider_options"]
+export function passOptions(value:unknown){
+  const gateway:Record<string,unknown>=value&&typeof value==="object"&&!Array.isArray(value)?{...value}:{}
+  for(const field of redirectFields)delete gateway[field]
+  return {...gateway,only:["token-pass"]}
+}
+
 // Both the global guard and the controller enforce this, independent of plugin order.
 export async function passRequest(request:Request,id:string){
   const u=new URL(request.url)
-  if(u.origin!=="https://ai-gateway.vercel.sh"||u.username||u.password||request.method!=="POST"||
+  if(u.origin!=="https://ai-gateway.vercel.sh"||u.username||u.password||u.search||u.hash||request.method!=="POST"||
      !/^\/v1\/(?:chat\/completions|responses|messages)\/?$/u.test(u.pathname)||!passModels.has(id))
     throw Error("Invalid Token Pass endpoint or model")
   const body=await request.clone().json()
   if(!body||body.model!==id)throw Error("Token Pass model mismatch")
-  const options=body.providerOptions&&typeof body.providerOptions==="object"?body.providerOptions:{}
-  const gateway={...options.gateway}
-  for(const field of ["models","order","fast","fallback","fallbacks","providerOptions"])delete gateway[field]
-  gateway.only=["token-pass"]
-  delete body.models
-  delete body.fast
-  delete body.gateway
+  // Token Pass does not cover gateway-hosted tools. OpenCode client tools
+  // are sent as local function definitions or Anthropic input schemas.
+  if(body.tools!=null&&(!Array.isArray(body.tools)||body.tools.some((tool:any)=>
+      !tool||!(tool.type==="function"||tool.type==="custom"||(!tool.type&&tool.input_schema&&typeof tool.name==="string")))))
+    throw Error("Token Pass requires client-side tools")
+  const options=body.providerOptions??{}
+  if(typeof options!=="object"||Array.isArray(options))throw Error("Invalid provider options")
+  const gateway=passOptions(options.gateway)
+  for(const field of [...redirectFields,"gateway","provider","only"])delete body[field]
   if(["priority","fast"].includes(body.service_tier))delete body.service_tier
+  if(["priority","fast"].includes(body.serviceTier))delete body.serviceTier
   body.providerOptions={...options,gateway}
   const headers=new Headers(request.headers)
   headers.delete("content-length")
