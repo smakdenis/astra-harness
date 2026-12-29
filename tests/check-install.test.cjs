@@ -50,27 +50,27 @@ test('a valid budget-only policy can close every route, unlike absent settings o
     const raw=JSON.stringify(data)
     fs.writeFileSync(policyFile,raw)
     const result=check(project,config)
-    assert.equal(await pool(policy(data,fs.realpathSync(project))),0)
+    assert.equal(await pool(policy(data,fs.realpathSync.native(project))),0)
     assert.deepEqual(result.issues,[])
     assert.equal(result.access.status,'blocked-by-policy')
     assert.doesNotMatch(JSON.stringify(result),/private-id|astra-policy-/)
     assert.equal(fs.readFileSync(policyFile,'utf8'),raw)
   }
   for(const data of [{discover:true},{providers:['local']},{localProviders:['local']},{allowModels:['test/other']},
-    {connected:true},{planProjects:{vercel:[fs.realpathSync(project)]}}]){
+    {connected:true},{planProjects:{vercel:[fs.realpathSync.native(project)]}}]){
     fs.writeFileSync(policyFile,JSON.stringify(data))
     assert.equal(check(project,config).access.status,'requires-catalog')
   }
 })
 
-test('compare an explicit local report with the inspected version, project and routing status without copying its contents',t=>{
+test('compare an explicit local report with the inspected version, project and routing status without copying its contents',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'astra-runtime-'))
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const project=path.join(dir,'sandbox'),config=path.join(dir,'profile')
   install(roots(project,config))
   const {spawnSync}=require('node:child_process')
-  const projectShape=require('node:crypto').createHash('sha256').update(fs.realpathSync(project)).digest('hex').slice(0,24)
-  const profileShape=require('node:crypto').createHash('sha256').update(fs.realpathSync(config)).digest('hex').slice(0,24)
+  const projectShape=require('node:crypto').createHash('sha256').update(await fs.promises.realpath(project)).digest('hex').slice(0,24)
+  const profileShape=require('node:crypto').createHash('sha256').update(await fs.promises.realpath(config)).digest('hex').slice(0,24)
   const valid={profileShape,version:check(project,config).version,mode:'route-health',requests:0,status:'planned',projectShape,private:'DO-NOT-ECHO'}
   for(const [delta,issue] of [[{},null],[{status:'limited'},null],[{status:'blocked'},'routes-blocked'],
     [{version:'1.0.0'},'version-mismatch'],[{projectShape:'a'.repeat(24)},'project-mismatch'],
@@ -92,7 +92,7 @@ test('doctor retries cold read-only RPC, filters provider data, and refuses a ma
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const project=path.join(dir,'test + project'),config=path.join(dir,'config')
   install(roots(project,config))
-  const shape=x=>require('node:crypto').createHash('sha256').update(fs.realpathSync(x)).digest('hex').slice(0,24)
+  const shape=x=>require('node:crypto').createHash('sha256').update(fs.realpathSync.native(x)).digest('hex').slice(0,24)
   const info={mode:'route-health',version:check(project,config).version,status:'limited',requests:0,models:3,
     projectShape:shape(project),profileShape:shape(config),hint:'private-data',excluded:{cooldown:7,'private-data':1}}
   const reply={status:0,stdout:JSON.stringify({output:{report:JSON.stringify(info)}})}
@@ -109,7 +109,7 @@ test('doctor retries cold read-only RPC, filters provider data, and refuses a ma
   assert.deepEqual(report.runtime.excluded,{cooldown:7})
   assert(!JSON.stringify(report).includes('private-data'))
   assert.deepEqual(calls.map(a=>a.slice(0,2)),[['api','POST'],['api','GET'],['api','POST'],['api','POST']])
-  assert.equal(calls[0][2],'/api/rpc/astra-health/check?location%5Bdirectory%5D='+encodeURIComponent(fs.realpathSync(project)))
+  assert.equal(calls[0][2],'/api/rpc/astra-health/check?location%5Bdirectory%5D='+encodeURIComponent(fs.realpathSync.native(project)))
   assert.deepEqual(calls[0],calls[2])
   const bad=await doctor(project,config,()=>({status:1,stdout:'private-data'}))
   assert.deepEqual(bad.issues,['runtime:unconfirmed'])

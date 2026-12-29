@@ -59,7 +59,7 @@ function check(project,config){
     try{policy=require('../package/project/.opencode/plugins/astra-auto/core.ts').policy}
     catch{issues.push('runtime:use-node-24')}
     if(policy)try{
-      const parsed=policy(JSON.parse(read(policyFile)),fs.realpathSync(project))
+      const parsed=policy(JSON.parse(read(policyFile)),fs.realpathSync.native(project))
       result.localSiteMaxOutput=parsed.localSiteMaxOutput??parsed.maxOutput
       // Absence of a policy permits discovery. A policy file containing just
       // a budget does not. Never enable new connections as part of a check.
@@ -84,7 +84,8 @@ function compareRuntime(result,project,config,raw){
       if(report.version!==result.version)issue='version-mismatch'
       else if([report.projectShape,report.profileShape].every(v=>typeof v==='string'&&/^[0-9a-f]{24}$/.test(v))&&
         ['planned','limited','blocked'].includes(report.status)){
-        const shape=dir=>require('node:crypto').createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0,24)
+        // Match fs.promises.realpath in the controller, including Windows short paths.
+        const shape=dir=>require('node:crypto').createHash('sha256').update(fs.realpathSync.native(dir)).digest('hex').slice(0,24)
         if(shape(project)!==report.projectShape)issue='project-mismatch'
         else if(shape(config)!==report.profileShape)issue='profile-mismatch'
         else{

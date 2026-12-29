@@ -220,7 +220,7 @@ test('a closed or unreadable policy is diagnosed without model calls and early b
   const report=JSON.parse(await run('snapshot','Astra: диагностика json'))
   assert.equal(report.status,'blocked')
   assert.equal(report.code,'POLICY_CLOSED')
-  assert.equal(report.projectShape,require('node:crypto').createHash('sha256').update(fs.realpathSync(options.root)).digest('hex').slice(0,24))
+  assert.equal(report.projectShape,require('node:crypto').createHash('sha256').update(fs.realpathSync.native(options.root)).digest('hex').slice(0,24))
   const row=[...store.values()].find(v=>v.state==='blocked')
   assert.equal(row.failureCode,'POLICY_CLOSED')
   assert.equal(row.requests,0)

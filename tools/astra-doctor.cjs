@@ -31,7 +31,7 @@ async function doctor(project,config,run=spawnSync,pause=ms=>new Promise(resolve
   }
   const cli=process.env.OPENCODE_BIN||(process.platform==='darwin'&&fs.existsSync(desktop)?desktop:'opencode')
   if(process.env.OPENCODE_BIN&&!path.isAbsolute(cli))return failed('runtime:cli-path')
-  const cwd=fs.realpathSync(project)
+  const cwd=fs.realpathSync.native(project)
   const endpoint='/api/rpc/astra-health/check?location%5Bdirectory%5D='+encodeURIComponent(cwd)
   const args=['api','POST',endpoint,'--data','{"input":{}}']
   // A cold OpenCode location can acknowledge HTTP before the project
