@@ -284,6 +284,15 @@ function moreEfficient(base:Sample[],other:Sample[]){
     return meets(sum(a),sum(b))&&meets(percentile(a,.5)!,percentile(b,.5)!)
   })
 }
+// Do not buy a first-pass improvement at higher observed token cost
+// per accepted turn. If nothing passed, require no increase in total.
+function withinCost(base:Sample[],other:Sample[]){
+  const passes=base.filter(r=>r.accepted).length||base.length
+  return (["tokens","uncached"] as const).every(k=>{
+    const a=sum(base.map(r=>r[k]!)),b=sum(other.map(r=>r[k]!))
+    return natural(a)&&natural(b)&&BigInt(b)*BigInt(passes)<=BigInt(a)*BigInt(other.length)
+  })
+}
 export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
   const scope=reviewScope(t,p)
   if(!scope||rows.length<10)return
@@ -308,7 +317,7 @@ export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
     const evidence=recent(rows,scope,fingerprint(b,p),reviewer)
     if(evidence.length!==5||!evidence.every(r=>r.reviewed?.outcome==="pass")||
       evidence.some(r=>history.some(x=>x.reviewed?.session===r.reviewed?.session)))continue
-    if(!quality&&!moreEfficient(history,evidence))continue
+    if(!(quality?withinCost(history,evidence):moreEfficient(history,evidence)))continue
     const critic=judgeFor(b)
     if(!critic||refKey(critic.ref)!==refKey(judge.ref))continue
     return {from:first.key,to:option.key,reason:quality?"review-rework":"review-token-tie",

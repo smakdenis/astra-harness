@@ -10,7 +10,10 @@ test('repeatable committed source, pinned external public key, no unsigned, stal
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const repo=path.join(dir,'source tree'),one=path.join(dir,'one'),two=path.join(dir,'two')
   fs.mkdirSync(repo)
-  const env={...process.env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'}
+  // Git for Windows rejects Node's device path for the null stream.
+  const globalConfig=path.join(dir,'empty.gitconfig')
+  fs.writeFileSync(globalConfig,'',{flag:'wx'})
+  const env={...process.env,GIT_CONFIG_GLOBAL:globalConfig,GIT_CONFIG_NOSYSTEM:'1'}
   for(const name of ['GIT_DIR','GIT_INDEX_FILE','GIT_WORK_TREE','GIT_COMMON_DIR'])delete env[name]
   const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
     '-c','core.autocrlf=false','-c','commit.gpgsign=false',...args],{env,cwd:repo,stdio:'pipe'}).toString().trim()

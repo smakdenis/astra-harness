@@ -25,6 +25,8 @@ test('a same-effort verified peer needs five separate sessions, comparable revie
   assert.equal(pick(rows)?.to,b)
   assert.equal(pick(rows)?.reason,'review-token-tie')
   assert.equal(pick(set(a,100,2).concat(set(b,100)))?.reason,'review-rework')
+  assert(!pick(set(a,100,2).concat(set(b,167))),'quality cannot justify higher cost per accepted turn')
+  assert(!pick(set(a,100,2,70).concat(set(b,60))),'uncached costs must stay bounded too')
   assert(!pick(set(a,100,1).concat(candidates)))
   assert(!pick(base.concat(set(b,81))))
   assert(!pick(set(a,100,0,50).concat(candidates)))
