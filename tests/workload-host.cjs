@@ -4,7 +4,14 @@
 const assert=require('node:assert/strict')
 const http=require('node:http'),path=require('node:path'),os=require('node:os'),fs=require('node:fs')
 const {once}=require('node:events')
-const {benchmark}=require('./paired-bench.cjs')
+const {benchmark,fixedReviewPlan}=require('./paired-bench.cjs')
+function reviewReply(prompt){
+  const approval={verdict:'pass',defects:[]}
+  if(prompt.includes('"checks"'))approval.checks=[
+    {id:1,ok:true,evidence:'Сверены исходные значения в условии.'},
+    {id:2,ok:true,evidence:'Итог воспроизведён по данным задачи.'}]
+  return approval
+}
 const suite=require('./workload-suite.cjs')
 async function main(){
   const bin=process.env.OPENCODE_BIN
@@ -17,6 +24,11 @@ async function main(){
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
   const seed=21021,work=suite.generate(seed),calls=[]
   const models=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']
+  // Check the strict response shape before starting any expensive CLI sessions.
+  for(const task of work.filter(t=>t.requireReview)){
+    const plan=fixedReviewPlan(task.turns.map(text=>({role:'user',text})),JSON.stringify(task.expected))
+    assert(plan.approve(JSON.stringify(reviewReply(plan.prompt))),task.id+' invalid review fixture')
+  }
   const server=http.createServer(async(req,res)=>{
     let body=''
     for await(const chunk of req)body+=chunk
@@ -28,7 +40,7 @@ async function main(){
     const task=work.find(t=>t.turns.some(q=>prompt.includes(q.slice(0,32))))
     assert(task,'unknown prompt on loopback')
     const last=prompt.includes(task.turns.at(-1).slice(0,32))
-    const answer=isReview?{verdict:'pass',defects:[],checks:[{id:1,ok:true,evidence:'Сверены исходные значения в условии.'},{id:2,ok:true,evidence:'Итог воспроизведён по данным задачи.'}]}:last?task.expected:task.initial
+    const answer=isReview?reviewReply(prompt):last?task.expected:task.initial
     const content=JSON.stringify(answer)
     calls.push({id:task.id,isReview,model:input.model})
     const prefix={id:'fixture',object:'chat.completion.chunk',created:123,model:input.model}
@@ -53,12 +65,14 @@ async function main(){
       fixed:'fixture/'+models[0]+'#high',secondFixed:'fixture/'+models[1]+'#high',reviewer:'fixture/'+models[2]+'#high',
       run:true,authorize:true,progress:n=>console.log(n,work[n-1].id,calls.length)})
     assert.equal(report.totalGenerationRequests,calls.length)
+    const failures=[]
     for(const p of report.pairs){
       for(const key of ['fixed','auto','secondFixed']){
-        assert(p[key].pass,p.id+' '+key+' '+JSON.stringify([p[key].correct,p[key].accepted,p[key].reviewObserved]))
+        if(!p[key].pass)failures.push([p.id,key,p[key].correct,p[key].accepted,p[key].reviewObserved])
         assert.equal(p[key].turns.length,work.find(t=>t.id===p.id).turns.length)
       }
     }
+    assert.deepEqual(failures,[])
     assert.equal(report.summary.auto.missingRequiredReview,0)
     assert.equal(calls.filter(c=>c.isReview).length,12)
     assert.equal(report.target20.comparable,true,report.target20.reason)
