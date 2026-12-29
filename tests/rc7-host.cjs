@@ -81,7 +81,9 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode.startsWith('album-recovery-')){
+    if(mode==='peer-route'||mode==='peer-veto'){
+      answer=input.model==='gpt-6.2-sol'?(mode==='peer-veto'?'{"verdict":"fail","defects":["Нет связи с брифом."]}':'{"verdict":"pass","defects":[]}'):'Белая линия'
+    }else if(mode.startsWith('album-recovery-')){
       if(messages.includes('Этап концепции.'))answer='Альбом с раскрывающейся подписью.'
       else if(messages.includes('===ASTRA_FILE===')){
         answer=JSON.stringify({verdict:'pass',defects:[],checks:[
@@ -431,6 +433,7 @@ async function main(){
     const prefix={id:'fixture-'+step,object:'chat.completion.chunk',created:123,model:input.model}
     const delta=tool?{role:'assistant',tool_calls:[{index:0,id:'call-'+step,type:'function',function:tool}]}:{role:'assistant',content:answer}
     const chunks=[{...prefix,choices:[{index:0,delta,finish_reason:null}]},{...prefix,choices:[{index:0,delta:{},finish_reason:mode==='delivery-split'&&step===1?'length':mode.startsWith('round-cut')&&step===3?'length':tool?'tool_calls':mode==='round-length'&&step===2?'length':'stop'}],usage:{prompt_tokens:2,completion_tokens:2,total_tokens:4}}]
+    if(mode==='peer-route'&&input.model==='gpt-6.3-astra')chunks[1].usage={prompt_tokens:28,completion_tokens:2,total_tokens:30}
     if(mode==='round-compact'&&step===1)chunks[1].usage={prompt_tokens:94000,completion_tokens:2,total_tokens:94002}
     res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n')
   })
@@ -1702,6 +1705,38 @@ async function main(){
     assert.equal(JSON.parse((await prompt('Astra: research')).out).saved,false)
     assert.equal(calls.length,priorCalls)
     console.log('RC9_HOST_OK offline journal, eligible catalog, bounded statistics, zero inference')
+    // Equal policy, same independent critic. Historical evidence is obtained
+    // through ordinary child sessions while the larger writer was unavailable.
+    const peer='gpt-6.2-astra'
+    const q=n=>'Придумай название для отеля у озера '+n+'.'
+    const rules={maxRequests:2,prefer:[],preferByKind:{code:['fixture/'+sol]}}
+    const originalCount=calls.length
+    for(const writer of [peer,astra]){
+      provider.models=Object.fromEntries((writer===peer?[peer,sol]:[astra,peer,sol]).map(name=>[name,{...def,name,variants}]))
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('peer-route',rules)
+      for(let n=0;n<5;n++){
+        const result=await prompt(q(n+(writer===peer?0:5)))
+        assert.match(result.out,/Белая линия/,result.out)
+        assert.deepEqual(calls.slice(-2).map(x=>x.model),[writer,sol])
+      }
+    }
+    await scenario('peer-veto',rules)
+    const predicted=JSON.parse((await prompt('Astra: маршрут '+q(11))).out)
+    assert.equal(predicted.adaptation?.reason,'review-token-tie',JSON.stringify(predicted))
+    assert.equal(calls.length-originalCount,20)
+    const vetoed=await prompt(q(11))
+    assert.match(vetoed.out,/НЕ ПРИНЯТО/)
+    assert.deepEqual(calls.slice(-2).map(c=>'fixture/'+c.model+'#'+c.effort),predicted.stages.map(s=>s.route))
+    const restored=JSON.parse((await prompt('Astra: маршрут '+q(12))).out)
+    assert.equal(restored.stages[0].route.split('#')[0],'fixture/'+astra)
+    assert(!restored.adaptation)
+    const meter=JSON.parse((await prompt('Astra: эффективность json')).out)
+    assert.equal(meter.requests,0)
+    assert(meter.summary.total.reviewRework>=1)
+    assert.doesNotMatch(JSON.stringify(meter),/fixture|gpt-|озера|Белая линия/)
+    assert.equal(calls.length-originalCount,22)
+    console.log('RC23_REVIEW_HOST_OK real child sessions, equal effort, matching forecast after restart, one veto revokes promotion')
   }finally{
     if(host&&host.exitCode===null){const done=once(host,'exit');host.kill();await done}
     endpoint.closeAllConnections();endpoint.close()

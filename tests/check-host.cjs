@@ -19,6 +19,7 @@ try{
  }
  const bin=path.join(home,'node_modules/@opencode/cli/bin/opencode.exe')
  run(bin,['--version'])
+ run(process.execPath,[path.join(root,'tests/review-meter23.cjs')],{env:{...process.env,ASTRA_TEST_METER:process.env.ASTRA_TEST_METER||home}})
  const plugins=path.join(root,'package/project/.opencode/plugins')
  fs.cpSync(plugins,work,{recursive:true})
  const files=[]
