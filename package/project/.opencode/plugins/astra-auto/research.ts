@@ -1,5 +1,5 @@
 // Fixed, provider-free trials. No code generation, policy writes or user transcripts.
-import {analyse,complexity,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
+import {analyse,complexity,workload,meritDomain,critics,stages,resources,needsCalculation,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
 import {released,directionFor,type Rules} from "./creative.ts"
 import {createHash} from "node:crypto"
 
@@ -116,7 +116,7 @@ type Attempt={stage?:string;role:string;requested:string;actual:string|null;requ
 // Adapt only the first call of standalone, fully constrained tasks. An accepted
 // format is evidence about syntax, never a factual vote or a reviewer's score.
 export function learningScope(t:Task,p:Policy){
-  if(p.research===false||t.goal!==t.last||t.historyOnly||t.statusOnly||t.stopped||t.risk||t.solo||t.independent||
+  if(p.research===false||p.adaptiveRouting===false||t.goal!==t.last||t.historyOnly||t.statusOnly||t.stopped||t.risk||t.solo||t.independent||
     t.tools||t.createExact||t.creative||t.choice||t.avoid||t.modalities.length||t.fullLog||wantsReview(t))return
   const exact=t.expected!==undefined
   if(exact?p.localExact:!t.strict)return
@@ -125,7 +125,7 @@ export function learningScope(t:Task,p:Policy){
   return [t.kind,complexity(t),exact?"exact":"format",shape,/\d/u.test(t.goal)?"digits":"plain"].join("/")
 }
 type Feedback={scope:string;first:string;correctedBy?:string;withdrawn?:true}
-const fingerprint=(c:Candidate,p:Policy)=>hash([VERSION,refKey(c.ref),c.alias,c.local,c.subscription??false,p]).slice(0,24)
+const fingerprint=(c:Candidate,p:Policy)=>hash([VERSION,refKey(c.ref),c.alias,c.modelID,c.local,c.subscription??false,c.price,c.input,c.tools,c.context,c.maxInput,c.output,p]).slice(0,24)
 type Step={ref:string;result:string}
 export function verifiedFeedback(task:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,adapted=false):Feedback|undefined{
   const scope=learningScope(task,p)
@@ -202,7 +202,7 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
   return {kind,accepted,ms:Math.max(0,elapsed),requests,retries,reviews,routes:[...routes],
     tokens:complete?total:null,uncached:complete?total-cached:null}
 }
-export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean}
+export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean;reviewed?:ReviewSample}
 export function statistics(rows:Sample[]){
   const byKind:Record<string,number>={},byRoute:Record<string,number>={}
   let accepted=0,requests=0,retries=0,reviews=0,knownTokens=0,knownUncached=0,incomplete=0,ms=0
@@ -217,4 +217,130 @@ export function statistics(rows:Sample[]){
   return {turns:rows.length,accepted,unaccepted:rows.length-accepted,requests,retries,reviews,
     corrections:rows.filter(r=>r.feedback?.correctedBy).length,adapted:rows.filter(r=>r.adapted).length,
     knownTokens,knownUncached,incomplete,ms,byKind,byRoute,qualityMeasured:false,savingsPct:null}
+}
+
+// Independent first-pass evidence is deliberately distinct from format corrections.
+// Do not use the assistant's self-assessment or an accepted final revision as a
+// first-pass success. No text, hash of the prompt or live provider identifier.
+type ReviewSample={scope:string;author:string;judge:string;session:string;outcome:"pass"|"rework"|"withdraw"}
+export function reviewScope(t:Task,p:Policy){
+  if(p.research===false||p.adaptiveRouting===false||!wantsReview(t)||t.goal!==t.last||t.historyOnly||
+     t.statusOnly||t.stopped||t.risk||t.solo||t.tools||t.createExact||t.creative?.mixed||t.implementation||
+     t.choice||t.avoid||t.modalities.length||t.fullLog||t.expected!==undefined||t.pairedBrief||t.splitBrief||
+     t.kind==="spreadsheet"||resources(t,p).requests<2||t.bytes>16000)return
+  return hash([VERSION,t.kind,workload(t),complexity(t),meritDomain(t),t.creative?.domain,t.creative?.effort,
+    t.strict,t.container,t.integer,t.closedKeys,t.requiredKeys?.length,needsCalculation(t),t.independent,t.local,t.noWrite,
+    t.noNetwork,t.bytes<=600?0:t.bytes<=2000?1:t.bytes<=5000?2:3,p]).slice(0,24)
+}
+export function reviewSample(t:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,
+  explicitVeto:boolean,session:string,adapted=false):ReviewSample|undefined{
+  const scope=reviewScope(t,p)
+  if(!scope||!session)return
+  const [a,b]=attempts
+  const worker=pool.find(c=>refKey(c.ref)===a?.requested)
+  if(!worker||a.role!=="worker"||a.stage!=="execution"||!a.requests)return
+  const author=fingerprint(worker,p)
+  const info={scope,author,session:hash([VERSION,session]).slice(0,24)}
+  const withdrawn:ReviewSample|undefined=adapted?{...info,judge:"",outcome:"withdraw"}:undefined
+  if(!b||a.actual!==a.requested||b.actual!==b.requested||b.role!=="review"||b.stage!=="review"||
+     a.requests!==1||b.requests!==1||a.retries||b.retries||trace[0]?.ref!==a.actual||
+     trace[0].result!=="format-pass"||trace[1]?.ref!==b.actual)return withdrawn
+  const judge=pool.find(c=>refKey(c.ref)===b.actual)
+  if(!judge||worker.ref.providerID!==judge.ref.providerID||worker.ref.id===judge.ref.id||worker.alias===judge.alias)return withdrawn
+  const clean=accepted&&attempts.length===2&&trace.length===2&&trace[1].result==="review"
+  if(!clean&&!(explicitVeto&&trace[1].result==="review-veto"))return withdrawn
+  return {...info,judge:fingerprint(judge,p),outcome:clean?"pass":"rework"}
+}
+const natural=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0
+const known=(r:Sample)=>natural(r.tokens)&&natural(r.uncached)&&r.tokens>=r.uncached&&
+  (r.requests===0?r.tokens===0:r.uncached>0&&natural(r.requests))
+const sum=(values:number[])=>values.reduce((n,x)=>n+x,0)
+const percentile=(v:number[],n:number)=>v.length?[...v].sort((a,b)=>a-b)[Math.ceil(n*v.length)-1]:null
+function recent(rows:Sample[],scope:string,author:string,judge:string){
+  const sessions=new Set<string>(),history:Sample[]=[]
+  for(const row of rows.slice(-200).reverse()){
+    const s=row?.reviewed
+    if(!s||s.scope!==scope||s.author!==author)continue
+    // A missing receipt on a promoted route is enough to revoke, not to
+    // count against its quality. Never revive evidence from before a veto.
+    if(s.outcome==="withdraw"||s.judge!==judge)break
+    if(!/^[a-f0-9]{24}$/.test(s.session)||!known(row)||!natural(row.reviews)||!row.reviews||
+       row.requests<2||s.outcome==="pass"&&(!row.accepted||row.requests!==2||row.reviews!==1||row.retries!==0)||
+       s.outcome!=="pass"&&s.outcome!=="rework")break
+    if(sessions.has(s.session)){
+      if(s.outcome!=="pass")break
+      continue
+    }
+    sessions.add(s.session)
+    history.push(row)
+    if(history.length===5)break
+  }
+  return history
+}
+function moreEfficient(base:Sample[],other:Sample[]){
+  return (["tokens","uncached"] as const).every(k=>{
+    const a=base.map(r=>r[k]!),b=other.map(r=>r[k]!)
+    const meets=(x:number,y:number)=>Number.isSafeInteger(x)&&Number.isSafeInteger(y)&&5n*BigInt(y)<=4n*BigInt(x)
+    return meets(sum(a),sum(b))&&meets(percentile(a,.5)!,percentile(b,.5)!)
+  })
+}
+export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
+  const scope=reviewScope(t,p)
+  if(!scope||rows.length<10)return
+  const {first,plan,concept}=stages(pool,t,p)
+  if(!first||concept)return
+  const a=first.candidate
+  const judgeFor=(worker:Candidate)=>critics(pool,t,p,[],worker,0,resources(t,p).requests-1).reviewer
+  const judge=judgeFor(a)
+  if(!judge||judge.ref.providerID!==a.ref.providerID)return
+  const reviewer=fingerprint(judge,p)
+  const history=recent(rows,scope,fingerprint(a,p),reviewer)
+  if(history.length!==5)return
+  const passed=history.filter(r=>r.reviewed?.outcome==="pass").length
+  const quality=passed<=3&&history[0].reviewed?.outcome==="rework"
+  if(!quality&&passed!==5)return
+  for(const option of plan.ranked){
+    const b=option.candidate
+    if(b.ref.providerID!==a.ref.providerID||b.alias===a.alias||b.alias===judge.alias||b.local!==a.local||
+      b.subscription!==a.subscription||b.ref.variant!==a.ref.variant||option.preference!==first.preference||
+      option.fit>first.fit+0.5||b.output<a.output||b.maxInput<a.maxInput||b.context<a.context||
+      (a.price!==b.price&&(a.price===undefined||b.price===undefined||b.price>a.price)))continue
+    const evidence=recent(rows,scope,fingerprint(b,p),reviewer)
+    if(evidence.length!==5||!evidence.every(r=>r.reviewed?.outcome==="pass")||
+      evidence.some(r=>history.some(x=>x.reviewed?.session===r.reviewed?.session)))continue
+    if(!quality&&!moreEfficient(history,evidence))continue
+    const critic=judgeFor(b)
+    if(!critic||refKey(critic.ref)!==refKey(judge.ref))continue
+    return {from:first.key,to:option.key,reason:quality?"review-rework":"review-token-tie",
+      originalFirstPass:passed,alternativeFirstPass:5,observationsPerRoute:5,independentReview:true}
+  }
+}
+
+// Include rejected work and review overhead in the numerator. Hide ratios
+// for incomplete meters, unsafe totals and groups with no accepted outcome.
+export function efficiency(rows:Sample[]){
+  const history=rows.slice(-200)
+  function group(items:Sample[]){
+    const accepted=items.filter(r=>r.accepted===true).length
+    const incomplete=items.filter(r=>!known(r)).length
+    const perAccepted=(key:"tokens"|"uncached")=>{
+      if(!accepted||incomplete)return null
+      const total=sum(items.map(r=>r[key]!))
+      return Number.isSafeInteger(total)?Math.round(total/accepted*100)/100:null
+    }
+    const duration=items.map(r=>r.ms).filter(natural)
+    const total=(key:"requests"|"reviews"|"retries")=>{
+      const values=items.map(r=>r[key])
+      return values.every(natural)&&natural(sum(values))?sum(values):null
+    }
+    return {turns:items.length,accepted,notAccepted:items.length-accepted,requests:total("requests"),
+      reviews:total("reviews"),retries:total("retries"),incomplete,
+      reviewedFirstPass:items.filter(r=>r.reviewed?.outcome==="pass").length,
+      reviewRework:items.filter(r=>r.reviewed?.outcome==="rework").length,
+      adapted:items.filter(r=>r.adapted).length,allPerAccepted:perAccepted("tokens"),
+      uncachedPerAccepted:perAccepted("uncached"),p50ms:percentile(duration,.5),p95ms:percentile(duration,.95)}
+  }
+  const byKind=Object.fromEntries(["text","math","creative","research","code","extract","vision","spreadsheet","recovery"]
+    .flatMap(kind=>{const cases=history.filter(r=>r.kind===kind);return cases.length?[[kind,group(cases)]]:[]}))
+  return {total:group(history),byKind,qualityMeasured:false,quotaMeasured:false,savingsPct:null}
 }

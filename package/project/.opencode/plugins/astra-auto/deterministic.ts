@@ -244,6 +244,30 @@ function fields(head:string,data:unknown,rounding:Rounding,integer:boolean,numer
   return displayJSON(array?out:out[0])
 }
 
+// Two fixed-point operands only. Keep whole-number expressions in the original
+// evaluator. No thousands comma, inferred unit, currency conversion or floats.
+function hundredths(raw:string){
+  const [whole,fraction=""]=raw.split(/[.,]/u)
+  const n=amount(whole)
+  if(n!==undefined&&/^\d{0,2}$/u.test(fraction))return n*100n+BigInt(fraction.padEnd(2,"0"))
+}
+function fixedPoint(text:string,rounding:Rounding,integer:boolean,numeric:boolean){
+  const area=/^стоимость\s*:\s*(\d[\d \u00a0\u202f]{0,18}(?:[.,]\d{1,2})?)\s*м[²2]\s*[×*]\s*(\d[\d \u00a0\u202f]{0,18}(?:[.,]\d{1,2})?)\s*₽\s*\/\s*м[²2]$/iu.exec(text)
+  if(area){
+    const size=hundredths(area[1]),rate=hundredths(area[2])
+    if(!size||rate===undefined||!rounding&&size*rate%100n!==0n)return
+    const n=quotient(size*rate,10000n,rounding,integer)
+    return n===undefined||numeric?n:n+" ₽"
+  }
+  const m=/^(?:вычисли|посчитай|рассчитай|calculate|compute)\s*:\s*(\d{1,15}(?:[.,]\d{1,2})?)\s*([+\-−*×/÷])\s*(\d{1,15}(?:[.,]\d{1,2})?)$/iu.exec(text)
+  if(!m||!/[.,]/u.test(m[1]+m[3])||m[1].includes(",")&&m[3].includes(".")||m[1].includes(".")&&m[3].includes(","))return
+  const a=hundredths(m[1]),b=hundredths(m[3])
+  if(a===undefined||b===undefined)return
+  if(m[2]==="+")return quotient(a+b,100n,rounding,integer)
+  if(m[2]==="-"||m[2]==="−")return quotient(a-b,100n,rounding,integer)
+  return m[2]==="*"||m[2]==="×"?quotient(a*b,10000n,rounding,integer):quotient(a,b,rounding,integer)
+}
+
 export function deterministic(q:string):string|undefined{
   if(q.length>4096)return
   let text=q.trim()
@@ -293,5 +317,5 @@ export function deterministic(q:string):string|undefined{
     const division=/^(\d{1,15})\s*[÷/]\s*(\d{1,15})$/u.exec(text)
     if(division)return quotient(BigInt(division[1]),BigInt(division[2]),rounding)
   }
-  return percentages(text,rounding,integer)
+  return fixedPoint(text,rounding,integer,numeric)??percentages(text,rounding,integer)
 }

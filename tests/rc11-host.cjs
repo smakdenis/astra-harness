@@ -160,6 +160,15 @@ async function main(){
     assert.equal(health.requests,0)
     assert.doesNotMatch(JSON.stringify(health),/fixture|gpt-|127\.0\.0\.1/)
     assert.equal(calls.length,0)
+    const efficiency=JSON.parse(await prompt('efficiency','Astra: эффективность json'))
+    assert.equal(efficiency.mode,'efficiency')
+    assert.equal(efficiency.requests,0)
+    assert.equal(efficiency.summary,null,'benchmark runs must be isolated from learning')
+    for(const [text,expected] of [['Вычисли: 376,3 × 5000','1881500'],['Стоимость: 24,5 м² × 4 500 ₽/м²','110250 ₽']]){
+      assert.equal((await prompt('bounded',text)).trim(),expected)
+      assert.equal(calls.length,0)
+    }
+    console.log('RC23_METER_OK offline metrics and fixed-point calculations use zero requests')
     const mixed='Придумай концепцию фасада отеля и предложи архитектуру API каталога'
     const reduced=await prompt('budget-drop',mixed)
     assert.equal(calls.length,1,reduced)

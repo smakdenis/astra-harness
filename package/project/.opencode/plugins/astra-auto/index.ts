@@ -12,7 +12,7 @@ import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
 import {homedir} from "node:os"
 import {Script} from "node:vm"
 import {pluralHint,savedSiteSummary,siteReviewText,localSiteChecks,siteDirection,jointSiteReview,siteReviewPoints,siteWriteGuide,requirements,nextBudget,transientFailure,printedTool,contextMissing,taskFeedback,resumeRequest,workbookDecodeError,missingWorkbookLibrary,completeSource,siteImplementation,siteMessages,workerActivity,desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,taskLimit,roundStatus,promptFile,toolFailure,VERSION,ROUTER} from "./core"
-import {experiment,compatibility,statistics,measurement,adaptiveRoute,verifiedFeedback,learningScope,type Sample} from "./research"
+import {experiment,compatibility,statistics,measurement,adaptiveRoute,verifiedFeedback,learningScope,reviewScope,reviewSample,reviewedRoute,efficiency,type Sample} from "./research"
 import type {Ref,Task,UserTurn,Policy,Candidate} from "./core"
 import {upstream,meritDomain,missingBasis,reviewOverhead,type MeritDomain,fitHistory,replyExcerpt,calculationTarget,numericReview,answerStatus} from "./core"
 import {assistantText as textFrom,completeAnswer,needsDelivery,reviewDefects,reviewInstructions,replacedSourceReads,reviewTimeoutMs} from "./core"
@@ -174,7 +174,7 @@ const quotaAPI=Rpc.define({id:"team-quota",methods:{
       output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
     },
 },events:{}})
-const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats)$/iu
+const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats|эффективность(?:\s+json)?|efficiency(?:\s+json)?)$/iu
 const reviewCommand=/^(?:astra|астра)\s*:\s*(?:рецензия|review)$/iu
 const taskCommand=/^(?:astra|астра)\s*:\s*(?:задача|task)$/iu
 const checkpointCommand=/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint)$/iu
@@ -293,7 +293,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   const prefix="astra-auto/v2/"+encodeURIComponent(ctx.location.directory)+"/"
   const lab=prefix+"research/"+VERSION+"/"
   const tracking=new WeakMap<Ledger,string>()
-  const learning=new WeakMap<Ledger,Pick<Sample,"feedback"|"adapted">>()
+  const learning=new WeakMap<Ledger,Pick<Sample,"feedback"|"adapted"|"reviewed">>()
   let queue=Promise.resolve()
   async function samples():Promise<Sample[]>{
     const rows=await ctx.storage.get(lab+"samples")
@@ -310,10 +310,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     await queue
   }
   async function adaptation(task:Task,p:Policy,pool:Candidate[],enabled:boolean){
-    if(!enabled||!learningScope(task,p))return
+    if(!enabled||!learningScope(task,p)&&!reviewScope(task,p))return
     try{
       await queue
-      return adaptiveRoute(task,p,pool,await samples())
+      const rows=await samples()
+      return adaptiveRoute(task,p,pool,rows)??reviewedRoute(task,p,pool,rows)
     }catch{return} // Bad or unavailable metrics cannot block a normal request.
   }
   const globalFile=join(process.env.XDG_CONFIG_HOME??join(homedir(),".config"),"opencode","astra-auto-policy.json")
@@ -2241,6 +2242,19 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(command){
       if(turns.at(-1)?.files?.length)return "Команда исследования не принимает вложения."
       ledger.accepted=true
+      if(/^(?:эффективность|efficiency)/iu.test(command[1])){
+        await queue
+        const summary=collect?efficiency(await samples()):null
+        if(/json$/iu.test(command[1]))return JSON.stringify({version:VERSION,mode:"efficiency",enabled:collect,
+          adaptiveRouting:collect&&p.adaptiveRouting!==false,requests:0,summary})
+        if(!summary)return "Журнал отключён. Выполнено 0 генераций."
+        const s=summary.total
+        return ["Astra Auto "+VERSION+" · последние ходы проекта · 0 генераций",
+          "Принято "+s.accepted+" из "+s.turns+". Запросы "+(s.requests??"—")+", рецензии "+(s.reviews??"—")+", повторы "+(s.retries??"—")+".",
+          "Токены на принятый ход с учётом отказов "+(s.allPerAccepted??"—")+", без кэша "+(s.uncachedPerAccepted??"—")+". Неполные счётчики "+s.incomplete+".",
+          "Время p50 / p95, мс "+(s.p50ms??"—")+" / "+(s.p95ms??"—")+". Адаптаций "+s.adapted+".",
+          "Полная разбивка — «Astra: эффективность json». Качество, экономия и квота не измерены."].join("\n")
+      }
       if(/^(?:статистика|stats)$/iu.test(command[1])){
         await queue
         return JSON.stringify({version:VERSION,mode:"stats",enabled:collect,requests:0,
@@ -2286,8 +2300,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
       const forecast=teamPreview(pool,sample,p)
       const learned=await adaptation(sample,p,pool,collect)
-      if(learned&&forecast.stages.length===1&&forecast.stages[0].route===learned.from){
-        return JSON.stringify({...forecast,stages:[{...forecast.stages[0],route:learned.to}],adaptation:learned},null,2)
+      if(learned&&forecast.stages[0]?.stage==="execution"&&forecast.stages[0].route===learned.from&&
+         ("reason" in learned?forecast.stages.length===2&&forecast.stages[1].stage==="review":forecast.stages.length===1)){
+        return JSON.stringify({...forecast,stages:[{...forecast.stages[0],route:learned.to},...forecast.stages.slice(1)],adaptation:learned},null,2)
       }
       return JSON.stringify(forecast,null,2)
     }
@@ -2664,7 +2679,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     signal.addEventListener("abort",abort,{once:true})
     if(signal.aborted)abort()
     let outcome:string|undefined
-    let last="",accepted=false,verifier="",actual="",repairNote=""
+    let last="",accepted=false,verifier="",actual="",repairNote="",firstVeto=false
     let brief="",designedBy="",critique=""
     let temporary:string|undefined
     const trace:{ref:string;result:string;child?:string}[]=[]
@@ -3082,6 +3097,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             if(!accepted)r.issue="рецензия пройдена, фактическое выполнение всех действий не подтверждено"
             break
           }
+          if(!attempt&&!blind&&reviewDefects(review.answer))firstVeto=true
           last=result.answer
           r.issue=blind?"независимое решение не подтвердило результат":focus&&missingBasis(review.answer,points.length,result.answer)?"нет обоснования по критериям":points.length&&reviewVerdict(review.answer)?"рецензент не подтвердил каждый пункт":reviewFailure(review.answer)
           if(blind||team.enabled)break
@@ -3108,11 +3124,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(eligible&&!r.mutations&&!r.cancelled){
         const adapted=!!learned&&first.key===learned.to&&ledger.attempts[0]?.actual===first.key
         const feedback=verifiedFeedback(task,p,available,ledger.attempts,trace,accepted,adapted)
-        if(feedback||adapted)learning.set(ledger,{...(feedback?{feedback}:{}),...(adapted?{adapted:true}:{})})
+        const reviewed=reviewSample(task,p,available,ledger.attempts,trace,accepted,firstVeto,ledger.sessionID,adapted)
+        if(feedback||adapted||reviewed)learning.set(ledger,{...(reviewed?{reviewed}:{}),...(feedback?{feedback}:{}),...(adapted?{adapted:true}:{})})
       }
       await r.pending?.catch(()=>{})
       await ctx.storage.set(key,{...(r.copyAudit&&accepted?{copyAudit:r.copyAudit}:{}),
-        state:r.cancelled?"cancelled":accepted?"accepted":r.timeoutAt&&r.stage==="execution"?"timeout":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),outcome,trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,...(learned&&first.key===learned.to?{adaptation:learned}:{}),confidence:learned&&first.key===learned.to?"paired":"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,usage:usageLine(ledger.attempts),cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{throw new MissingReceipt()})
+        state:r.cancelled?"cancelled":accepted?"accepted":r.timeoutAt&&r.stage==="execution"?"timeout":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),outcome,trace,selection:{kind:task.kind,creative:task.creative??null,requested:task.choice?JSON.stringify(task.choice):null,concept:designedBy||null,tier:complexity(task),initial:first.key,...(learned&&first.key===learned.to?{adaptation:learned}:{}),confidence:learned&&first.key===learned.to?("reason" in learned?"review-history":"paired"):"cold-start",review:wantsReview(task),budget:r.limits.requests},provider:(actual||first.key).split("/")[0],requests:r.requests,usage:usageLine(ledger.attempts),cost:ledger.attempts.some(a=>a.requests&&a.cost===null)?null:ledger.attempts.reduce((n,a)=>n+(a.cost??0),0),verifier}).catch(()=>{throw new MissingReceipt()})
     }
     if(!accepted){
       if(last&&!r.cancelled&&!detailed(r)&&outcome&&(trace.at(-1)?.result==="incomplete"||

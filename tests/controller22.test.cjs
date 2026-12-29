@@ -24,7 +24,7 @@ function fixture(t){
     fs.rmSync(root,{recursive:true,force:true})
   })
   const store=new Map(),children=new Map(),location={directory:root}
-  const options={hits:0}
+  const options={hits:0,log:[],root}
   const sessions=new Map()
   async function boot(){
     const hooks={}
@@ -41,13 +41,15 @@ function fixture(t){
         async prompt({sessionID:id,text}){
           const c=children.get(id)
           options.hits++
+          options.log.push([c.model.id,c.metadata.astraStage])
+          const answer=options.answer?.(c)??'Дом'
           const request={sessionID:id,agent:'astra-worker',model:c.model,kind:'primary',
             request:new Request('http://127.0.0.1:1/v1/chat/completions',{method:'POST'})}
           await hooks['model.request'](request)
           if(!options.missingTransport)await hooks['http.request'](request)
           assert(!request.response)
           c.log=[{type:'user',text},{type:'assistant',id:'reply',model:c.model,finish:'stop',
-            content:[{type:'text',text:'Дом'}],tokens:{input:7,output:1,reasoning:0,cache:{read:0,write:0}}},
+            content:[{type:'text',text:answer}],tokens:{input:options.input?.(c)??7,output:1,reasoning:0,cache:{read:0,write:0}}},
             {type:'idle',outcome:'succeeded'}]
         },
         async wait(){},async update(){},async interrupt(){}
@@ -58,7 +60,7 @@ function fixture(t){
       }},
       permission:{hook},tool:{hook},event:{async *subscribe(){}},
       agent:{list:async()=>({data:[{id:'astra-auto',permissions:[]}]})},
-      model:{list:async()=>({data:[{providerID:'fixture',id:'fixture',enabled:true,
+      model:{list:async()=>({data:options.catalog??[{providerID:'fixture',id:'fixture',enabled:true,
         settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:['text'],output:['text']},
         limit:{context:64000,output:8192}}]})},
       provider:{list:async()=>({data:[{id:'fixture'}]})},integration:{connection:{active:async()=>null}}
@@ -103,4 +105,48 @@ test('a success with no transport receipt cannot certify execution',async t=>{
   options.missingTransport=true
   assert.match(await run(),/НЕ ПРИНЯТО/)
   assert.equal(options.hits,1)
+})
+
+test('review history switches a first worker, never the independent reviewer or budget, then withdraws after a veto',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  const a='gpt-6.3-astra',b='gpt-6.2-astra',judge='gpt-6.2-sol'
+  const config=path.join(options.root,'opencode','astra-auto-policy.json')
+  fs.mkdirSync(path.dirname(config),{recursive:true})
+  const settings={localProviders:['fixture'],maxRequests:2,preferByKind:{code:['fixture/'+judge]}}
+  const change=extra=>fs.writeFileSync(config,JSON.stringify({...settings,...extra}))
+  change({})
+  const model=id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+    capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}})
+  let veto=false
+  options.input=c=>c.model.id===a?300:50
+  options.answer=c=>c.metadata.astraStage==='review'?(veto?'{"verdict":"fail","defects":["Бриф не выполнен."]}':'{"verdict":"pass","defects":[]}'):'Белая линия'
+  const q=n=>'Придумай название для отеля у озера '+n+'.'
+  for(let n=0;n<10;n++){
+    options.catalog=(n<5?[b,judge]:[a,b,judge]).map(model)
+    const result=await run('trial-'+n,q(n))
+    assert.match(result,/Белая линия/,result)
+    assert.deepEqual(options.log.slice(-2),[[n<5?b:a,'execution'],[judge,'review']])
+  }
+  const again=await boot()
+  const plan=JSON.parse(await again('preview','Astra: маршрут '+q(11)))
+  assert.equal(plan.adaptation?.reason,'review-token-tie',JSON.stringify(plan))
+  assert.equal(plan.stages[0].route,'fixture/'+b)
+  assert.equal(plan.stages[1].route,'fixture/'+judge)
+  assert.equal(options.hits,20)
+  veto=true
+  assert.match(await again('applied',q(11)),/НЕ ПРИНЯТО/)
+  assert.deepEqual(options.log.slice(-2),[[b,'execution'],[judge,'review']])
+  const restored=JSON.parse(await again('after','Astra: маршрут '+q(12)))
+  assert(!restored.adaptation)
+  assert.equal(restored.stages[0].route,'fixture/'+a)
+  const report=JSON.parse(await again('metrics','Astra: эффективность json'))
+  assert.equal(report.summary.total.adapted,1)
+  assert.equal(report.summary.total.reviewRework,1)
+  assert.equal(report.summary.total.reviewedFirstPass,10)
+  assert.equal(report.summary.total.requests,22)
+  assert.equal(report.requests,0)
+  assert.doesNotMatch(JSON.stringify(report),/озера|fixture|gpt-|Белая линия|trial-/)
+  change({research:false})
+  assert.equal(JSON.parse(await again('off','Astra: эффективность json')).summary,null)
+  assert.equal(options.hits,22)
 })
