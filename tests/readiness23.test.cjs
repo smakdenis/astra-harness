@@ -94,6 +94,19 @@ test('a repeated explanation and unverified or omitted criteria cannot turn into
   assert(reviewVerdict(response('В цитате «Пункт 2 пропущен» заменено слово.','Сумма равна 200.'),2))
   assert(!validate({...t,strict:'json'},'{"total":1e9999}').ok)
 })
+test('an explicit statement of absent or partial verification cannot pass a required item',()=>{
+  const response=evidence=>JSON.stringify({verdict:'pass',defects:[],checks:[{id:1,ok:true,evidence}]})
+  for(const evidence of ['Проверка не выполнялась.','Результаты не проверены.','Тесты не запускались.',
+    'Проверено частично.','Could not confirm the result.','The requirement has not been met.',
+    'Acceptance criterion was not satisfied.','The tests were not run.']){
+    assert(!reviewVerdict(response(evidence),1),evidence)
+    assert(!missingBasis(response(evidence),1,'Тестов не было.'),evidence)
+  }
+  for(const evidence of ['Дубликатов нет: сверено 54 строки.','Тесты прошли, ошибки не обнаружены.',
+    'Из файла удалена строка «Проверка не выполнялась».','The tests did not find any duplicate rows.',
+    'The requirement is met. The output contains no empty values.'])
+    assert(reviewVerdict(response(evidence),1),evidence)
+})
 test('decimal arithmetic and explicit area quotes are exact or fall back as a whole',()=>{
   for(const [text,answer] of [
     ['Стоимость: 376,3 м² × 5 000 ₽/м²','1881500 ₽'],

@@ -1443,11 +1443,14 @@ function contradictsApproval(value:string){
     // Partial completion or a missing check is a veto, even if the reviewer
     // sets ok=true. Do not treat quoted failures or "zero errors" as vetoes.
     if(/^(?:проверка не (?:пройдена|проводилась|выполнена|завершена)|(?:доказательств|подтверждений|подтверждения) нет|нет (?:доказательств|подтверждения) (?:выполнения|соблюдения)|не все (?:критерии|пункты|требования) (?:соблюдены|выполнены|пройдены)|частично выполнен[оыа]?)(?!\p{L})/u.test(s))return true
+    if(/^(?:проверк[аи]|тесты|результаты) не (?:выполнял(?:ась|ись)|проводил(?:ась|ись)|запускал(?:ась|ись)|пройдены|проверены|подтверждены)(?!\p{L})/u.test(s))return true
+    if(/^(?:проверено|подтверждено|выполнено) (?:лишь |только )?частично(?!\p{L})/u.test(s))return true
+    if(/^(?:the )?(?:acceptance criterion|requirements?|criteria|tests?|checks?)(?: \d+)? (?:(?:is|are|was|were) not|(?:has|have) not been) (?:met|satisfied|run|completed|performed|checked|verified|confirmed)\b/u.test(s))return true
     if(/^(?:not all (?:requirements|checks|criteria|tasks) (?:are |were |have been )?(?:met|satisfied|completed|passed)|partial (?:success|completion))\b/u.test(s))return true
     if(/^(?:fail(?:ed)?|not (?:checked|verified|done|completed|confirmed)|(?:ничего )?не (?:сделан|выполнен|проверен|подтвержд[её]н)[оыа]?)(?!\p{L})/u.test(s))return true
     if(/^(?:пункт|критерий|задача|требование|проверка|ответ|результат)(?: (?:№ ?)?\d+)? (?:пропущен[ао]?|отсутствует|не готов[ао]?|не реализован[ао]?|не заверш[её]н[ао]?|не рассмотрен[ао]?|не раскрыт[ао]?|не дан[ао]?|не подтверждается|провален[ао]?)(?!\p{L})/u.test(s))return true
     if(/^(?:the )?(?:item|check|step|requirement|answer|section|criterion|task)(?: \d+)? (?:(?:is|was|remains) )?(?:missing|skipped|omitted|unanswered|unresolved|not (?:done|implemented|addressed|tested|provided|performed))\b/u.test(s))return true
-    if(/^(?:не удалось (?:подтвердить|проверить) (?:выполнение|результат|ответ)|(?:не могу|невозможно) подтвердить (?:результат|выполнение)|(?:cannot|could not|unable to) verify (?:the )?(?:result|answer|completion))(?!\p{L})/u.test(s))return true
+    if(/^(?:не удалось (?:подтвердить|проверить) (?:выполнение|результат|ответ)|(?:не могу|невозможно) подтвердить (?:результат|выполнение)|(?:cannot|could not|unable to) (?:verify|confirm) (?:the )?(?:result|answer|completion))(?!\p{L})/u.test(s))return true
     const ru=/^(?:(?:первый|второй|третий|данный|этот|обязательный) )?(?:ответ|решение|вывод|расч[её]т|пример|критерий|пункт|задание|задача|подход|требование|результат)(?: (?:no ?)?\d+)? (?:вообще |точно |явно )?(.*)$/u.exec(s)
     if(ru&&/^(?:невер(?:ен|н[ао])|ошибоч(?:ен|н[ао])|не (?:выполнен|соблюд[её]н|подтвержд[её]н|соответствует|решает|реш[её]н|проверен|удовлетвор[её]н|пройден)[ао]?)(?!\p{L})/u.test(ru[1]))return true
     if(ru&&/^(?:(?:выполнен|соблюд[её]н|проверен|реализован|реш[её]н)[ао]? (?:лишь |только )?(?:частично|не полностью)|частично (?:выполнен|соблюд[её]н|реш[её]н|проверен)[ао]?|неполн(?:ый|ая|ое|а|о)?|неполон)(?!\p{L})/u.test(ru[1]))return true
