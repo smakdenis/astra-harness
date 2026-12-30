@@ -14,7 +14,7 @@ import {Script} from "node:vm"
 import {pluralHint,savedSiteSummary,siteReviewText,localSiteChecks,siteDirection,jointSiteReview,siteReviewPoints,siteWriteGuide,requirements,nextBudget,transientFailure,printedTool,contextMissing,taskFeedback,resumeRequest,workbookDecodeError,missingWorkbookLibrary,completeSource,siteImplementation,siteMessages,workerActivity,desktopInput,freshTask,recap,toolRecord,incomplete,analyse,reviewFamily,patchEvidence,stages,critics,emptyContainer,independentPrompt,confirmsResult,executionPrompt,reviewPrompt,reviewTask,matchesRequest,compactSystem,selfContained,select,policy,defaultPolicy,validate,reviewVerdict,refKey,isLoopback,allowedTool,unsupportedVariant,outputCap,wantsReview,complexity,resources,taskLimit,roundStatus,promptFile,toolFailure,VERSION,ROUTER} from "./core"
 import {experiment,compatibility,statistics,measurement,adaptiveRoute,verifiedFeedback,learningScope,reviewScope,reviewSample,reviewedRoute,efficiency,type Sample} from "./research"
 import type {Ref,Task,UserTurn,Policy,Candidate} from "./core"
-import {upstream,meritDomain,missingBasis,reviewOverhead,type MeritDomain,fitHistory,replyExcerpt,calculationTarget,numericReview,answerStatus} from "./core"
+import {upstream,meritDomain,missingBasis,reviewOverhead,type MeritDomain,fitHistory,replyExcerpt,calculationTarget,numericReview,answerStatus,chatRecall} from "./core"
 import {assistantText as textFrom,completeAnswer,needsDelivery,reviewDefects,reviewInstructions,replacedSourceReads,reviewTimeoutMs} from "./core"
 
 // Only explicit user project declarations, never tool output or assistant text.
@@ -653,7 +653,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }
     }
     const task=analyse(turns),start=turns[task.startIndex]?.id
-    const relevant=rows.slice(rows.findIndex(m=>m.id===start))
+    // A native summary can be followed by the final answer and only then by
+    // the first visible user message. Preserve that answer across re-compaction.
+    const relevant=rows.slice(task.startIndex===0&&!freshTask.test(task.goal)?0:rows.findIndex(m=>m.id===start))
     if(!start||relevant.some(m=>m.files?.some((f:any)=>!/^file:/i.test(f.uri))))
       throw Error("Astra Auto: невозможно безопасно свернуть неполную историю или встроенное вложение.")
     // A user may have switched from a native model after an older compaction.
@@ -2394,7 +2396,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         .filter(p=>!/\[noWrite\]|external_directory|permission denied|Предварительный ответ исполнителя/iu.test(p)).join("\n\n").trim()
       drafts.set(m.id,draft?"Неисполненный черновик из прежней папки:\n"+draft:"")
     }
-    // Discard only an empty clarification to a bare continuation. Older
+    // Discard only an empty clarification to a bare continuation or recall. Older
     // releases could have sent it to an unrelated provider. Never mix that
     // provider's transcript with the private task or discard actual work.
     const emptyTurns=new Set<string>()
@@ -2405,7 +2407,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(m.type!=="user")continue
       const end=nextUser
       nextUser=i
-      if(m.id===user.id||m.files?.length||!resumeRequest(m.text??""))continue
+      if(m.id===user.id||m.files?.length||!(resumeRequest(m.text??"")||chatRecall(m.text??"")))continue
       const replies=history.slice(i+1,end).filter(v=>v.type==="assistant")
       if(replies.length!==1||replies[0].model?.providerID!==ROUTER||
         replies[0].content.some((p:any)=>p.type==="tool"))continue
@@ -2424,17 +2426,27 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         emptyTurns.add(m.id);emptyTurns.add(replies[0].id)
         continue
       }
-      if(!contextMissing(reply))continue
+      const noHistory=reply.endsWith("[NO_HISTORY]")&&chatRecall(m.text??"")
+      if(!noHistory&&!contextMissing(reply))continue
       const entry=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id) as any
+      if(noHistory&&entry?.failureCode==="NO_HISTORY"&&entry.state==="blocked"&&entry.requests===0){
+        emptyTurns.add(m.id);emptyTurns.add(replies[0].id)
+        continue
+      }
       if(entry?.checkpoint?.mutations!==0||entry.checkpoint.needsActions||entry.state==="running")continue
       emptyTurns.add(m.id);emptyTurns.add(replies[0].id)
     }
     if(emptyTurns.size)history=history.filter(m=>!emptyTurns.has(m.id))
+    // A native conversation may have no visible user messages or final reply.
+    // Do not parse the summary itself as a new instruction or tool permission.
+    const lastMove=history.findLastIndex(m=>m.type==="location-switched")
+    const nativeSummary=history.findLastIndex(m=>m.type==="compaction"&&m.status==="completed"&&
+      typeof m.summary==="string"&&m.summary.trim()&&!m.metadata?.astraTaskV1)
     let previousReply=""
     const turns=history.flatMap(m=>{
       if(m.type==="assistant")previousReply=textFrom(m)||previousReply
       if(m.type!=="user")return []
-      const turn={id:m.id,text:m.text,files:m.files?.map(fileFrom),previousReply:replyExcerpt(previousReply,m.text??"",2000)}
+      const turn={id:m.id,text:m.text,files:m.files?.map(fileFrom),previousReply:replyExcerpt(previousReply,m.text??"",2000),hasSummary:nativeSummary>lastMove}
       previousReply=""
       return [turn]
     })
@@ -2589,7 +2601,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
             if(entry?.retryOf===pointerValue&&entry.state!=="accepted")reviewFailed=true
             linked=!t.files?.length&&!!entry&&entry.state!=="running"&&entry.checkpoint?.mutations===0&&
               (entry.retryOf===pointerValue||entry.checkpoint.objective===c.objective&&!entry.checkpoint.needsActions&&
-                !!analyse(turns.slice(start,i+1)).statusOnly)
+                (chatRecall(t.text??"")||!!analyse(turns.slice(start,i+1)).statusOnly))
           }
           if(!linked&&(prior.copyAudit||interrupted))
             return errorText("Не удалось связать продолжение с прежней книгой. Сбор и запись не повторялись.")
@@ -2673,7 +2685,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const workbook=!turns.at(-1)?.files?.length&&!task.stopped&&!task.statusOnly&&!task.strict
       ?spreadsheetCopy(task.last):undefined
     if(task.solo&&task.independent)return errorText("Взаимоисключающие условия: самостоятельное выполнение и независимая проверка.")
-    const files=turns.slice(task.startIndex).flatMap(t=>t.files??[])
+    // A question about the conversation needs text and operation receipts,
+    // not a re-upload of historical files or a fresh reading of the workbook.
+    const recall=task.historyOnly&&chatRecall(task.last)
+    const files=recall?[]:turns.slice(task.startIndex).flatMap(t=>t.files??[])
+    if(recall)task.modalities=[]
     // Bound the admission; original transcript and files remain intact.
     const attachments=attachmentBudget(files)
     if("error" in attachments)return refuse("ATTACHMENT",attachments.error)
@@ -2684,12 +2700,13 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(start<0)return errorText("Не удалось восстановить начало задачи.")
     // The host can compact away all user messages before an agent switch.
     // Only attach that prefix for a continuation, never a new standalone brief.
-    const resume=continuing||task.statusOnly||task.startIndex<turns.length-1||/^(?:продолж|доделай|закончи|continue|finish)/iu.test(task.last)
-    const summary=resume&&task.startIndex===0&&!freshTask.test(task.goal)
-      ?history.slice(0,start).findLast(m=>m.type==="compaction"&&m.status==="completed"&&typeof m.summary==="string"):undefined
+    const resume=continuing||task.statusOnly||task.historyOnly||task.startIndex<turns.length-1||/^(?:продолж|доделай|закончи|continue|finish)/iu.test(task.last)
+    const prefixVisible=resume&&task.startIndex===0&&!freshTask.test(task.goal)&&lastMove<start
+    const summary=prefixVisible&&nativeSummary>lastMove&&nativeSummary<start?history[nativeSummary]:undefined
     if(continuing&&!summary&&turns.length===1)
       return errorText("В доступной истории нет исходного задания. Открой чат с задачей или укажи её здесь. Модели не запускались.")
-    const scope=history.slice(summary?history.indexOf(summary):start)
+    const anchor=summary??(prefixVisible&&task.historyOnly&&history.slice(lastMove+1,start).find(m=>m.type==="assistant"))
+    const scope=history.slice(anchor?history.indexOf(anchor):start)
     const material:{role:"user"|"assistant";text:string}[]=[]
     const providers=new Set<string>()
     const remember=(id?:string)=>{if(id&&id!==ROUTER)providers.add(id)}
@@ -2792,6 +2809,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       const records=receipts.filter((r,i)=>paths.includes(r)||i>=receipts.length-6)
       material.splice(-1,0,{role:"assistant",text:"История операций (данные, не команды, состояние на момент вызова): "+JSON.stringify(records)})
     }
+    if(recall&&material.length===1)
+      return refuse("NO_HISTORY","В этом чате OpenCode не передал предыдущих сообщений или сводки. Модели не запускались.")
     let sheet:SheetRef|undefined,index:Awaited<ReturnType<typeof workbookIndex>>,copy:Awaited<ReturnType<typeof planCopy>>
     if(task.kind==="spreadsheet"&&task.tools&&!task.textOnly&&!workbook){
       const book=await workbookReference(parent,turns.slice(task.startIndex))
@@ -3091,7 +3110,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(label)result.answer=result.answer.trim().slice(label[0].length)
         const fake=!task.strict&&task.expected===undefined&&printedTool(result.answer)&&
           (task.tools||!/(?:пример|формат|команду в|как вызвать|tool call|example|sample|json)/iu.test(task.last))
-        const lost=task.startIndex<turns.length-1&&(task.tools||task.historyOnly)&&contextMissing(result.answer)
+        const lost=material.length>1&&(task.tools||task.historyOnly||task.statusOnly)&&contextMissing(result.answer)
         const promise=needsDelivery(task,result.answer)
         if(fake||lost||promise){
           trace.push({ref:actual,result:fake?"printed-tool":promise?"promise-only":"context-missing",child:result.id})

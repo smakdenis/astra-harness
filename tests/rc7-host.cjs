@@ -387,6 +387,10 @@ async function main(){
         tool={name:'edit',arguments:JSON.stringify({path:file,oldString:'step '+prev,newString:'step '+(prev+1)})}
       }else answer='Готово. Значение 26.'
     }
+    else if(mode==='native-recall')answer='Работу по переносу завершили. Проверка 34 прошла.'
+    else if(mode==='native-summary')answer='## Objective\nОбновление проекта AMBER-704.\n## Work State\nПеренос завершён.\n## Next Move\nПроверить сборку.'
+    else if(mode==='recall-denial')answer='Нет, предыдущую историю чата и выполненные действия я здесь не вижу — только текущее сообщение.'
+    else if(mode==='recall-answer')answer='Обновили проект AMBER-704. Осталось проверить сборку.'
     else if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
     else if(mode==='clarify')answer='Не могу подтвердить, что доделал. Пришлите файл.'
     else if(mode==='slow'){
@@ -535,6 +539,40 @@ async function main(){
       console.log('PATCH_DEADLINE_OK two native framing errors, seven writes, resume once only after both targets are repaired')
     }
     if(process.argv.includes('--patch-deadline'))return await checkPatchDeadline()
+    async function checkNativeRecall(){
+      await scenario('native-recall',{research:false})
+      const question='видишь что выше в чате делали?'
+      const before=calls.length
+      const empty=await prompt(question)
+      assert.match(empty.out,/NO_HISTORY/)
+      assert.match((await prompt(question,[],empty.id)).out,/NO_HISTORY/)
+      assert.equal(calls.length,before)
+      const id=(await api('/api/session',{agent:'build',model:{providerID:'fixture',id:'worker'},location:{directory:project},title:'Old chat'})).data.id
+      const route='/api/session/'+id
+      await prompt('Назови результат переноса.',[],id)
+      mode='native-summary'
+      await api(route+'/compact',{})
+      await api('/api/experimental/session/'+id+'/wait',{})
+      const window=(await api(route+'/context')).data
+      assert(window.some(m=>m.type==='compaction'&&m.status==='completed'&&m.summary.includes('AMBER-704')))
+      await api(route+'/agent',{agent:'astra-auto'})
+      await api(route+'/model',{model:{providerID:'astra-auto',id:'auto'}})
+      mode='recall-denial'
+      const first=calls.length
+      const denied=await prompt(question,[],id)
+      assert.doesNotMatch(denied.out,/· выполнено/)
+      assert.equal(calls.length-first,2)
+      assert(calls.slice(first).every(c=>c.tools===0&&c.messages.includes('AMBER-704')))
+      mode='recall-answer'
+      const recovered=await prompt('На чём мы остановились?',[],id)
+      assert.match(recovered.out,/AMBER-704/)
+      assert.equal(calls.at(-1).tools,0)
+      assert(calls.at(-1).messages.includes('AMBER-704'))
+      await prompt('Новая задача: как перевести слово door?',[],id)
+      assert(!calls.at(-1).messages.includes('AMBER-704'))
+      console.log('NATIVE_RECALL_OK native compaction, agent switch, no tools, bounded denial repair and fresh task isolation')
+    }
+    if(process.argv.includes('--native-recall'))return await checkNativeRecall()
     if(process.platform!=='win32'&&!process.argv.includes('--photo-site')){
       const task='Проведи полный анализ и исправь баг в файле счётчика. Доведи значение до 26, проверь результат.'
       const options={maxTaskRequests:72,research:false}
@@ -1141,6 +1179,7 @@ async function main(){
     await prompt('Новая задача: расскажи об океане.',[],memory.id)
     assert(!calls.at(-1).messages.includes('ALPHA-921'))
     console.log('V21_MEMORY_OK parent compaction, restart, local status, restored constraints, new task isolation')
+    await checkNativeRecall()
     await scenario('round-fix',{maxTaskRequests:72})
     for(const test of ['round-fix','round-fix-stale','round-fix-veto','round-fix-out']){
       mode=test;step=0

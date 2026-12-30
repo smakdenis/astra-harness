@@ -4,6 +4,55 @@ const user=text=>({role:'user',text}),assistant=text=>({role:'assistant',text})
 const job=user('Исправь файл data.py. Только локально. Только JSON.\n1. Проверь вход\n2. Обнови отчёт')
 const writes=['write','patch','edit','apply_patch','shell']
 
+test('recall works with visible turns and as the first user message after a native compaction',()=>{
+  const {executionPrompt,contextMissing,incomplete}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const previousReply='Обновление с версии 9 до 14 завершено.'
+  for(const text of ['видишь что выше в чате делали?', 'А ты видишь историю чата?', 'Помнишь, что мы обсуждали?',
+    'Что делали выше?', 'На чём мы остановились?', 'Напомни, что мы уже сделали и на чём остановились.',
+    'Ты видишь контекст этого чата?', 'О чём шла речь?', 'Что было в этом чате?', 'Ты помнишь наш диалог?',
+    'Can you see the chat history?', 'Where did we leave off?', 'What did we discuss earlier?']){
+    for(const turns of [[job,{text,previousReply}],[{text,previousReply}],[{text}]]){
+      const t=analyse(turns)
+      assert.equal(t.startIndex,0,text)
+      assert(t.historyOnly&&t.noWrite&&t.noNetwork&&t.textOnly&&!t.tools&&!t.strict,text)
+      assert.equal(t.local,turns.length>1)
+      for(const name of [...writes,'read'])assert(!allowedTool(t,name))
+      assert.deepEqual(requirements([job,user(text)]),[])
+      assert.match(executionPrompt(t,[assistant(previousReply),user(text)]),/версии 9 до 14/)
+    }
+  }
+  const denial='Нет, предыдущую историю чата и выполненные действия я здесь не вижу — только текущее сообщение и системный контекст. Не буду делать вид, что помню.'
+  for(const answer of [denial,'Я не вижу историю чата.', 'В этом чате нет предыдущих сообщений.', 'I cannot see the previous messages.']){
+    assert(contextMissing(answer),answer)
+    assert.equal(incomplete(answer),'требуется уточнение')
+  }
+  for(const answer of ['Вижу сводку. Полной истории чата у меня нет.', 'Не вижу историю платежей.', 'Нет сообщений об ошибках.', 'Пользователь написал «Я не вижу историю чата».'])
+    assert(!contextMissing(answer),answer)
+  for(const text of ['Как хранить историю чата?', 'Что делали древние римляне?', 'Ты видишь ошибку в коде?', 'Новая задача: видишь что выше в чате делали?','What is chat history?']){
+    const t=analyse([job,{text}])
+    assert.equal(t.startIndex,1,text)
+    assert(!t.historyOnly&&!t.local,text)
+  }
+  assert(!analyse([job,user('Напомни, что сделали, и исправь файл data.py.')]).historyOnly)
+  assert(analyse([{text:'Повтори ответ',hasSummary:true}]).historyOnly)
+  assert(!analyse([{text:'Новый вопрос. Повтори ответ',hasSummary:true}]).historyOnly)
+  assert(!analyse([{text:'Почему небо голубое?',hasSummary:true}]).historyOnly)
+})
+
+test('questions about results work directly after native answers without re-running the writer',()=>{
+  const previousReply='Обновили до версии 14. Прошли 317 тестов. В первом срезе 800 строк.'
+  for(const text of ['Сколько тестов прошло?', 'До какой версии обновили?', 'Сколько строк было в первом срезе?']){
+    for(const sequence of [[job,{text,previousReply}],[{text,previousReply}]]){
+      const t=analyse(sequence)
+      assert.equal(t.startIndex,0,text)
+      assert(t.historyOnly&&t.noWrite&&!t.tools&&!t.strict,text)
+    }
+    assert.deepEqual(requirements([job,assistant(previousReply),user(text)]),[])
+  }
+  for(const text of ['Сколько лет было Пушкину?', 'Новая задача: сколько тестов прошло?', 'Какие тесты были и запусти их снова?'])
+    assert(!analyse([job,{text,previousReply}]).historyOnly,text)
+})
+
 test('explanations and summaries of a finished operation never inherit its tools or formatting',()=>{
   assert(allowedTool(analyse([job]),'write'))
   for(const text of ['Теперь кратко','Что было в предыдущем ответе?','Повтори ответ','Как ты это посчитал?',
