@@ -8,6 +8,14 @@ const {registerHooks}=require('node:module')
 const entry='../package/project/.opencode/plugins/astra-auto/index.ts'
 const mock='data:text/javascript,'+encodeURIComponent('export const Plugin={define:x=>x},Rpc=Plugin,Error=globalThis.Error')
 const hook=registerHooks({resolve(id,context,next){
+  if(id==='./delivery'&&context.parentURL?.endsWith('/astra-auto/index.ts')){
+    const url=new URL('./delivery.ts',context.parentURL).href
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(`
+      export * from "${url}"
+      export const chatGPT=async()=>"fixture"
+      export const draw=async()=>globalThis.fixtureImage()
+    `)}
+  }
   if(id.startsWith('@opencode/plugin'))return {url:mock,shortCircuit:true}
   if(id.startsWith('./')&&context.parentURL?.endsWith('/astra-auto/index.ts')&&!id.endsWith('.ts'))id+='.ts'
   return next(id,context)
@@ -45,7 +53,7 @@ function fixture(t){
           options.log.push([c.model.id,c.metadata.astraStage])
           const answer=options.answer?.(c,text)??'Дом'
           const request={sessionID:id,agent:'astra-worker',model:c.model,kind:'primary',
-            request:new Request('http://127.0.0.1:1/v1/chat/completions',{method:'POST'})}
+            request:new Request(options.url??'http://127.0.0.1:1/v1/chat/completions',{method:'POST'})}
           await hooks['model.request'](request)
           if(!options.missingTransport)await hooks['http.request'](request)
           assert(!request.response)
@@ -67,12 +75,12 @@ function fixture(t){
         if(options.full&&v.state==='accepted')throw Error('ENOSPC private details')
         store.set(k,structuredClone(v))
       }},
-      permission:{hook},tool:{hook},event:{async *subscribe(){}},
+      permission:{hook,assert:async req=>options.permission?.(req)},tool:{hook},event:{async *subscribe(){}},
       agent:{list:async()=>({data:[{id:'astra-auto',permissions:[]}]})},
       model:{list:async()=>({data:options.cold?.()??(options.catalogError?await Promise.reject(Error('private catalog details')):options.catalog??[{providerID:'fixture',id:'fixture',enabled:true,
         settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:['text'],output:['text']},
         limit:{context:64000,output:8192}}])})},
-      provider:{list:async()=>({data:[{id:'fixture'}]})},integration:{connection:{active:async()=>null}}
+      provider:{list:async()=>({data:options.providers??[{id:'fixture'}]})},integration:{connection:{active:async()=>options.link??null}}
     }
     await plugin.setup(controller)
     return async(sessionID='main',text='Переведи: house',files=[])=>{
@@ -411,4 +419,41 @@ test('Arena will not continue after a budget change, retry a failed contest or m
   options.messageID='again'
   assert.match(await run('limited','Продолжай'),/ARENA_RESULT/)
   assert.equal(options.hits,2)
+})
+test('image saved before veto, re-reviewed from disk once without edit or generation',{skip:!process.env.ASTRA_FILES_PYTHON},async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  options.catalog=['gpt-6.3-astra','gpt-6.2-sol'].map(id=>({id,providerID:'openai',enabled:true,
+    capabilities:{tools:true,input:['text','image'],output:['text']},limit:{context:128000,output:8192}}))
+  options.providers=[{id:'openai'}]
+  options.link={type:'credential',method:'oauth'}
+  options.url='https://api.openai.com/v1/responses'
+  const bytes=require('./phone-image.cjs')(),file=path.join(options.root,'page.png')
+  let draws=0,seen=false
+  globalThis.fixtureImage=()=>{draws++;return {data:{image:bytes.toString('base64')},tokens:null}}
+  t.after(()=>delete globalThis.fixtureImage)
+  const order='Нарисуй картинку с совой через ChatGPT Images и сохрани как page.png.'
+  options.answer=(_,prompt)=>{
+    seen=fs.readFileSync(file).equals(bytes)&&prompt.includes('существенные нарушения')
+    return '{"verdict":"fail","defects":["Нет совы"]}'
+  }
+  const rejected=await run('art',order)
+  assert.match(rejected,/Черновик.*\n.*page.png/,rejected)
+  assert.match(rejected,/НЕ ПРИНЯТО/)
+  assert(seen)
+  assert.match(rejected,/рецензент отклонил/)
+  assert.equal([...store.values()].find(x=>x?.delivery)?.state,'unverified')
+  const before=fs.statSync(file).mtimeMs,permissions=[]
+  options.permission=req=>permissions.push(req.action)
+  options.history=[{type:'user',id:'message',text:order}]
+  options.messageID='check'
+  assert.match(await run('art','Astra: проверить'),/Черновик/)
+  options.messageID='review'
+  options.answer=()=>'{"verdict":"pass","defects":[]}'
+  const answer=await run('art','Astra: рецензия page.png')
+  assert.match(answer,/выполнено/,answer)
+  assert.equal(draws,1)
+  assert.equal(options.hits,2)
+  assert(permissions.every(x=>x==='read'))
+  assert.equal(fs.statSync(file).mtimeMs,before)
+  assert.deepEqual(fs.readFileSync(file),bytes)
 })
