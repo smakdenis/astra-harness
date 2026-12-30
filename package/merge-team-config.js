@@ -232,8 +232,8 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
   var labels=[["agents","astra-auto","description"],["providers","astra-auto","models","auto","name"]];
   labels.forEach(function(path){
     var label=getValue({text:latestText},path);
-    if(typeof label==="string"&&label.indexOf("Astra Auto 2.1 RC.24 Pro")===0&&
-      ["2.0 RC","2.1 RC"].some(function(version){return getValue(state,path)===label.replace("2.1 RC.24 Pro",version)}))
+    if(typeof label==="string"&&label.indexOf("Astra Auto 2.1 RC.25 Pro")===0&&
+      ["2.0 RC","2.1 RC","2.1 RC.24 Pro"].some(function(version){return getValue(state,path)===label.replace("2.1 RC.25 Pro",version)}))
       setValue(state,path,label);
   });
   // Change defaults together, only by explicit opt-in on a stock project.

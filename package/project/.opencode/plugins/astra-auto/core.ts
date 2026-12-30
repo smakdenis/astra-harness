@@ -1,7 +1,8 @@
+import {artFollow,fileOrder,planDelivery,toolRefusal,type Delivery} from "./artifacts.ts"
 import {combineAvoid,upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.1.0-rc.24"
+export const VERSION = "2.1.0-rc.25"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -71,7 +72,7 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   return out
 }
 export type UserTurn={text?:string;previousReply?:string;hasSummary?:boolean;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task=Intent & {diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;splitBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task=Intent & {delivery?:Delivery;diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;splitBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 // A standalone request to carry on has no new subject. Keep the last
 // substantive user goal, even after several imperatives in succession.
 // Reject other nouns, paths, attachments and changes of instructions here.
@@ -99,7 +100,7 @@ const signingOnly=/(?:^|[.!?;\n]\s*)не (?:меняй|изменяй|трога
 const functionEdit=/(?:^|[.!?;\n]\s*)(?:исправь|доработай|реализуй|обнови|напиши) (?:функцию|метод) [^.!?;\n]{0,160}\.(?:[cm]?[jt]sx?|py|go|rs|java|cpp|cs)\b/iu
 const immutableArgument=/(?:^|[.!?;\n]\s*)не (?:меняй|изменяй|трогай) (?:вход|входной массив|аргументы функции)(?=[.!?;\n]|$)/giu
 const waitToWrite=/(?:жд(?:и|ите)|дождись|дождитесь)\s+(?:моего\s+)?(?:согласования|подтверждения|разрешения)\s+(?:перед|до|на)\s+(?:запис|правк|внесени|изменени)|wait for (?:my )?(?:approval|confirmation) before (?:writing|editing|changing)/iu
-const noWriteRe=/(?:только (?:для )?чтени[ея]|не (?:меняй|изменяй|менять|изменять|трогать|трогай)(?!\s+(?:геометри|цвет|форму|размер))|не (?:записывай|редактируй|удаляй|вноси (?:никаких )?(?:изменени|прав)|исправляй(?: ничего)?(?=[\s,.!;?]*$|[,.!;?]))|ничего не (?:исправляй|сохраняй|пиши)|без (?:изменений|изменения файлов|записи|правок)|read.only|no (?:writes|changes)|(?:do not|don['’]t) (?:edit|write|modify|change (?:any |the )?files?))/iu
+const noWriteRe=/(?:только (?:для )?чтени[ея]|не (?:меняй|изменяй|менять|изменять|трогать|трогай)(?!\s+(?:геометри|цвет|форму|размер))|не (?:сохраняй|создавай файл|записывай|редактируй|удаляй|вноси (?:никаких )?(?:изменени|прав)|исправляй(?: ничего)?(?=[\s,.!;?]*$|[,.!;?]))|ничего не (?:исправляй|сохраняй|пиши)|без (?:изменений|изменения файлов|записи|правок)|read.only|no (?:writes|changes)|(?:do not|don['’]t) (?:edit|write|modify|change (?:any |the )?files?))/iu
 const stopRe=/^\s*(?:(?:стоп|остановись|останови|stop|cancel)(?:\b|[.!,:\s]|$)|(?:отмена|отмени(?: (?:задачу|работу|операцию))?|не продолжай|прекрати(?: работу| выполнение)?|(?:do not|don['’]t) continue)[.!…]*$)/iu
 const independentRe=/(?:независим[а-я]+ (?:проверк|ревью)|independent review)/iu
 const fileRe=/\b[\w-]+\.(?:md|txt|[cm]?[jt]sx?|py|jsonc?|html|css|csv|pdf)\b|репозитор|файл|проект|readme|workspace/iu
@@ -696,6 +697,7 @@ export function printedTool(answer:string){
   return /\{\s*"(?:name|tool)"\s*:\s*"(?:bash|shell|read|edit|write|apply_patch|patch|glob|grep)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*\{/iu.test(answer)
 }
 export function incomplete(answer:string){
+  if(toolRefusal(answer))return "не выполнено"
   if(contextMissing(answer))return "требуется уточнение"
   const s=answer.replace(/[*_#]/g,"").trim()
   const request=/(?:^|[.!?]\s+|\n)(?:также\s+)?(?:пришли(?:те)?|отправь(?:те)?|приложи(?:те)?|прикрепи(?:те)?|загрузи(?:те)?|дай(?:те)?|укажи(?:те)?|уточни(?:те)?|напомни(?:те)?|подскажи(?:те)?)[,\s]+(?:(?:пожалуйста|мне|сам[уао]?|текущ[а-я]+|исходн[а-я]+|актуальн[а-я]+|нужн[а-я]+|ещ[её] раз|эт[ауо]|ваш[ауи]?|последн[а-я]+)[,\s]+){0,5}(?:файл|таблиц|книг|документ|ссылк|путь|где|что|как(?:ой|ая|ую|ие)|за (?:какой|какие)|задач|его расположение|источник|год|период|данные|xlsx|excel)/iu
@@ -736,7 +738,7 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     const suppliedYear=!attached&&(answersYear(q,u.previousReply??"")||
       /^(?:нет[, ]+я имел[а]? в виду |нет[, ]+за |no[, ]+i meant )(?:19|20)\d{2}(?: год)?[.!]?$/iu.test(q)&&
       /(?:^|\s)(?:19|20)\d{2}(?=[\s,.!?]|$)/u.test(t.goal+" "+t.last))
-    const continuation=!freshTask.test(q)&&(lookup||suppliedFile||suppliedYear||relatedSheet||refersBack(q,t.last+" "+t.goal+" "+(u.previousReply??""),u.previousReply??"")||!!t.creative&&(designFollow.test(q)||variant||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
+    const continuation=!freshTask.test(q)&&(!attached&&artFollow(q,t.goal)||lookup||suppliedFile||suppliedYear||relatedSheet||refersBack(q,t.last+" "+t.goal+" "+(u.previousReply??""),u.previousReply??"")||!!t.creative&&(designFollow.test(q)||variant||routeOnly)||continueRe.test(q)||followRe.test(q)||stopRe.test(q)||/предыдущ|по этому|см\. выше|как выше|по плану|формат прежний|прежнем формате|в том же формате|остальные условия|сохрани (?:ограничения|формат)|на тех же условиях|previous|as above/iu.test(q)||q.length<180&&/не (?:менять|трогать|удалять|изменять)|сохрани (?:ограничения|геометрию)/iu.test(q))&&!!t.goal
     if(!continuation)references.clear()
     if(!continuation)t={...t,creative:undefined,choice:undefined,avoid:undefined,implementation:undefined,startIndex:index,bytes:0,kind:"text",goal:raw,solo:false,local:false,noNetwork:false,noShell:false,noWrite:false,textOnly:false,fullLog:false,independent:false,strict:undefined,container:undefined,requiredKeys:undefined,closedKeys:undefined,integer:false,stopped:false,tools:false,risk:false,complex:false,modalities:[],expected:undefined,createExact:undefined}
     t.last=raw
@@ -865,6 +867,17 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       Object.assign(t,{strict:"number",integer:change==="integer",container:undefined,requiredKeys:undefined,closedKeys:undefined})
     else if(change==="text"||lookup||recall||answerFollowup(question)||/только текст(?:[.!?,:\s]|$)/iu.test(question))
       Object.assign(t,{strict:undefined,integer:false,container:undefined,requiredKeys:undefined,closedKeys:undefined})
+  }
+  if(!t.statusOnly&&!t.historyOnly&&!t.stopped&&!t.noWrite&&!t.strict&&!t.textOnly&&!t.risk&&!t.createExact&&t.expected===undefined&&
+     !t.modalities.length&&!turns.slice(t.startIndex).some(u=>desktopInput(u.text??"").paths.length)&&!dataRequest(question)&&!literalTransform.test(question)){
+    const order=question.replace(freshTask,"").trim()
+    const plan=planDelivery(order,t.goal)
+    if(plan){
+      t.delivery=plan;t.tools=true
+      if(plan.images||plan.files.some(f=>f.format==="svg")){
+        t.kind="creative";t.creative={domain:"visual",effort:"xhigh",reason:"design",mixed:false}
+      }
+    }else if(fileOrder(order))t.tools=true
   }
   if(literalTransform.test(question))t.tools=false
   if(t.textOnly){t.tools=false;t.noNetwork=true;t.noWrite=true}
@@ -1387,7 +1400,7 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
 }
 // JSON.parse keeps the last value of a repeated key. Conflicting fields must
 // never count as a valid strict response or a positive review.
-function parseDistinct(text:string){
+export function parseDistinct(text:string){
   const value=JSON.parse(text,(_key,v)=>{
     if(typeof v==="number"&&!Number.isFinite(v))throw Error("Non-finite JSON number")
     return v
@@ -1418,7 +1431,7 @@ export function answerStatus(task:Task,answer:string){
   return translatedStatus(task,answer)?undefined:incomplete(answer)
 }
 export function validate(task:Task,answer:string):{ok:boolean;verified:boolean;reason:string}{
-  if(!answer.trim()||/^(?:я )?не (?:смог|выполнил|удалось)|^(?:i (?:could not|failed)|error:)/iu.test(answer.trim())&&!translatedStatus(task,answer))return {ok:false,verified:false,reason:"empty or explicit failure"}
+  if(!answer.trim()||toolRefusal(answer)&&!translatedStatus(task,answer)||/^(?:я )?не (?:смог|выполнил|удалось)|^(?:i (?:could not|failed)|error:)/iu.test(answer.trim())&&!translatedStatus(task,answer))return {ok:false,verified:false,reason:"empty or explicit failure"}
   if(task.expected!==undefined)return {ok:answer.trim()===task.expected,verified:answer.trim()===task.expected,reason:"exact local result"}
   if(task.strict==="number"&&!(task.integer?/^-?\d+$/:/^-?\d+(?:[.,]\d+)?$/).test(answer.trim()))return {ok:false,verified:false,reason:"number only"}
   if(task.strict==="json")try{

@@ -37,7 +37,7 @@ async function main(){
     XDG_CONFIG_HOME:path.dirname(config),XDG_CACHE_HOME:path.join(home,'cache'),XDG_STATE_HOME:path.join(home,'state'),
     XDG_DATA_HOME:path.join(home,'data'),OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',
     OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
-  for(const name of ['SystemRoot','WINDIR','TEMP','TMP'])if(process.env[name])env[name]=process.env[name]
+  for(const name of ['SystemRoot','WINDIR','TEMP','TMP','ASTRA_FILES_PYTHON'])if(process.env[name])env[name]=process.env[name]
   const policy=(maxRequests=4,off=alternate)=>fs.writeFile(path.join(config,'astra-auto-policy.json'),
     JSON.stringify({localProviders:['fixture'],maxRequests,maxOutput:1024,disabledModels:['fixture/'+off]}))
   let host,base,mode,overlap
@@ -52,6 +52,11 @@ async function main(){
       names:(body.tools??[]).map(t=>t.function.name),results:JSON.stringify(body.messages.filter(m=>m.role==='tool')),
       tools:body.tools?.length??0,response:res}
     calls.push(call)
+    if(mode==='delivery25'||mode==='veto25'){
+      if(prompt.includes('Сверь готовое содержимое'))return reply(call,mode==='delivery25'?
+        '{"verdict":"pass","defects":[]}':'{"verdict":"fail","defects":["Неверный текст"]}')
+      return reply(call,JSON.stringify({items:[{names:[mode==='delivery25'?'demo.txt':'rejected.txt'],text:'Проверка 25'}]}))
+    }
     if(mode==='budget-drop'&&stage==='other'){
       await policy(1)
       return reply(call,'SERIAL-RESULT')
@@ -191,6 +196,39 @@ async function main(){
     assert.equal(calls.length,1,reduced)
     assert.match(reduced,/НЕ ПРИНЯТО.*(лимит|политик)/)
     await policy(9)
+    const noScene=await prompt('scene25','Сгенерируй первый кадр из нашей раскадровки через ChatGPT Images')
+    assert.match(noScene,/NO_SCENE|IMAGE_POLICY/)
+    assert.equal(calls.length,0)
+    if(process.env.ASTRA_FILES_PYTHON){
+      const order='Сгенерируй файл demo.txt. Текст — Проверка 25'
+      const chat=await start('delivery25',order)
+      const waitForAnswer=async()=>{
+        await api('/api/experimental/session/'+chat+'/wait',{})
+        const transcript=await api('/api/session/'+chat+'/context')
+        return transcript.data.filter(m=>m.type==='assistant').at(-1).content.filter(p=>p.type==='text').map(p=>p.text).join('')
+      }
+      const result=await waitForAnswer()
+      assert.match(result,/выполнено/,result)
+      assert.equal(calls.length,2)
+      assert.notEqual(calls[0].model,calls[1].model)
+      assert(calls.every(c=>c.tools===0))
+      assert.equal(await fs.readFile(path.join(project,'demo.txt'),'utf8'),'Проверка 25')
+      const confirm=async()=>{
+        await api('/api/session/'+chat+'/prompt',{text:'Astra: проверить'})
+        return waitForAnswer()
+      }
+      assert.match(await confirm(),/сверены/)
+      await fs.writeFile(path.join(project,'demo.txt'),'external')
+      assert.match(await confirm(),/изменились/)
+      assert.equal(calls.length,2)
+      assert.match(await prompt('delivery25',order),/уже существует/)
+      assert.equal(calls.length,0)
+      assert.equal(await fs.readFile(path.join(project,'demo.txt'),'utf8'),'external')
+      assert.match(await prompt('veto25',order.replace('demo.txt','rejected.txt')),/НЕ ПРИНЯТО/)
+      assert.equal(calls.length,2)
+      await assert.rejects(fs.stat(path.join(project,'rejected.txt')),{code:'ENOENT'})
+      console.log('RC25_FILES_OK two read-only models, controller readback, stale and existing files, veto and missing scene')
+    }
     const revoked=await prompt('writer-revoked','Создай файл forbidden.txt с кратким описанием проекта')
     await assert.rejects(fs.stat(path.join(project,'forbidden.txt')),{code:'ENOENT'})
     assert.equal(calls.length,1,revoked)

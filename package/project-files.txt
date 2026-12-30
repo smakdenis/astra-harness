@@ -35,6 +35,9 @@ opencode.jsonc
 .opencode/plugins/astra-auto/catalog.ts
 .opencode/plugins/astra-auto/research.ts
 .opencode/plugins/astra-auto/creative.ts
+.opencode/plugins/astra-auto/artifacts.ts
+.opencode/plugins/astra-auto/delivery.ts
+.opencode/plugins/astra-auto/render.py
 .opencode/plugins/astra-auto/xlsx.ts
 .opencode/plugins/astra-auto/xlsx.py
 .opencode/plugins/astra-auto/deterministic.ts

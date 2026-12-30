@@ -9,14 +9,17 @@ assert.equal(Object.keys(config.agents).length,19)
 const previousModel='openai/gpt-6.3-astra#high'
 assert.equal(config.default_agent,'astra-auto')
 assert.equal(config.model,'astra-auto/auto')
-assert.equal(config.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
+assert.equal(config.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.25 Pro')
 for(const globalMode of [false,true]){
-  const previous=latest.replaceAll('Astra Auto 2.1 RC.24 Pro','Astra Auto 2.1 RC')
+  const rc24=latest.replaceAll('Astra Auto 2.1 RC.25 Pro','Astra Auto 2.1 RC.24 Pro')
+  const refreshed=parseConfig(migrateTeamConfig(rc24,latest,globalMode).text).value
+  assert.equal(refreshed.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.25 Pro')
+  const previous=latest.replaceAll('Astra Auto 2.1 RC.25 Pro','Astra Auto 2.1 RC')
   const current=parseConfig(migrateTeamConfig(previous,latest,globalMode).text).value
-  assert.equal(current.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
-  const old=latest.replaceAll('Astra Auto 2.1 RC.24 Pro','Astra Auto 2.0 RC')
+  assert.equal(current.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.25 Pro')
+  const old=latest.replaceAll('Astra Auto 2.1 RC.25 Pro','Astra Auto 2.0 RC')
   const upgraded=parseConfig(migrateTeamConfig(old,latest,globalMode).text).value
-  assert.equal(upgraded.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
+  assert.equal(upgraded.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.25 Pro')
   assert.match(upgraded.agents['astra-auto'].description,/2\.1 RC/)
   const custom=old.replaceAll('Astra Auto 2.0 RC','Personal label')
   const personal=parseConfig(migrateTeamConfig(custom,latest,globalMode).text).value
