@@ -32,7 +32,7 @@ function sameDirectory(a,b){
   return canonical(a)===canonical(b)
 }
 // A receipt is data, never a free-form error message for the public report.
-const publicFailures=new Set(['POLICY_INVALID','CATALOG_UNAVAILABLE','NO_MODELS','NO_COMPATIBLE_MODEL','NO_REVIEWER',
+const publicFailures=new Set(['ARENA_RESULT','ARENA_JUDGE','ARENA_TIE','ARENA_TASK','ARENA_BUDGET','ARENA_ROUTES','POLICY_INVALID','CATALOG_UNAVAILABLE','NO_MODELS','NO_COMPATIBLE_MODEL','NO_REVIEWER',
   'ATTACHMENT','CONTEXT_LIMIT','OUTSIDE_PROJECT','HISTORY_ROUTE','CONTROLLER_ERROR','POLICY_CLOSED'])
 function diagnose(db,project){
   const records=db.prepare("SELECT key,value,time_created,time_updated FROM kv WHERE instr(key,'astra-auto/v2/')>0 AND instr(key,'/turn/')>0 ORDER BY time_created").all()
@@ -77,7 +77,7 @@ function diagnose(db,project){
       else if(why.includes('недоступн'))code='UNAVAILABLE'
     }
     if(v.state==='timeout')code='ASTRA_TIMEOUT'
-    else if(!steps.length&&publicFailures.has(v.failureCode))code=v.failureCode
+    else if((!steps.length||String(v.failureCode).startsWith('ARENA_')&&!last?.code)&&publicFailures.has(v.failureCode))code=v.failureCode
     else if(blocked)code='PREFLIGHT_BLOCKED'
     failures.push({utc:new Date(t.time_created).toISOString(),durationSeconds:Math.round((t.time_updated-t.time_created)/1000),
       state:v.state,parent:safeID(t.parent),message:safeID(t.user),parentMessagePresent:Boolean(user.get(t.parent,t.user)),

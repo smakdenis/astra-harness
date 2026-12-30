@@ -13,6 +13,8 @@ $attempted=@()
 $backup=$null
 $staging=$null
 $files=@(
+    '.opencode/plugins/astra-auto/arena.ts',
+    '.opencode/plugins/astra-auto/arena-plan.ts',
     '.opencode/plugins/astra-auto/core.ts',
     '.opencode/plugins/astra-auto/parallel.ts',
     '.opencode/plugins/astra-auto/selftest.ts',

@@ -231,7 +231,7 @@ function install(r,globalOnly=false,checkOnly=false){
   if(checkOnly){console.log('GLOBAL_PREFLIGHT=ok');return}
   const backup=transact(r,changes,globalOnly)
   if(!globalOnly)console.log('TEAM_PROJECT='+r.project+'\nDOTS_DIRECTORY='+path.join(r.global,'plugins/team-dots')+'\nUpdated files: '+changes.length)
-  if(!globalOnly)console.log('Select Astra Auto (astra-auto/auto) in OpenCode.')
+  if(!globalOnly)console.log('Select Astral Harness (astra-auto/auto) in OpenCode.')
   return backup
 }
 module.exports={roots,install,rollback}

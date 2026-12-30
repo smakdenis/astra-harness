@@ -9,6 +9,11 @@ assert(bin&&path.isAbsolute(bin),'OPENCODE_BIN must identify the local test host
 const source=path.resolve(__dirname,'../package/project'),plugin='.opencode/plugins/astra-auto'
 const text='Параллельно:\n1. Придумай концепцию фасада отеля\n2. Предложи архитектуру API каталога'
 const astra='gpt-6.3-astra',sol='gpt-6.2-sol',terra='gpt-6.1-terra',alternate='gpt-6.1-sol'
+const arenaTask='Придумай выразительную концепцию фасада отеля'
+const strong='Световые лоджии образуют рельеф из матовых терракотовых рам.'
+const weak='Гладкий корпус можно облицевать серой плиткой.'
+const drafts=['Окна расположены в ровной сетке по всему объёму.','Тёмная терракота образует рамки вокруг окон.']
+const objections=['Без акцента у входа посетителю трудно найти двери.','Нет решения по глубине рамы, на фасаде пропадут тени.']
 async function listen(server){
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
@@ -56,6 +61,26 @@ async function main(){
       if(prompt.includes('Сверь готовое содержимое'))return reply(call,mode==='delivery25'?
         '{"verdict":"pass","defects":[]}':'{"verdict":"fail","defects":["Неверный текст"]}')
       return reply(call,JSON.stringify({items:[{names:[mode==='delivery25'?'demo.txt':'rejected.txt'],text:'Проверка 25'}]}))
+    }
+    if(['arena','arena-invalid','arena-pro'].includes(mode)){
+      const pro=mode==='arena-pro',content=body.messages.filter(m=>m.role==='user').at(-1)?.content
+      const text=Array.isArray(content)?content.map(p=>p.text).join(''):content
+      try{call.payload=JSON.parse(text.trim().split('\n').at(-1))}catch{}
+      // Neither contestant can finish until both are live. Decide by the
+      // proposed text, independent of network arrival and shuffled labels.
+      if(calls.length===1)return
+      if(calls.length===2){
+        overlap=calls.every(c=>!c.response.headersSent&&!c.response.destroyed)
+        reply(calls[1],pro?drafts[1]:strong)
+        return reply(calls[0],pro?drafts[0]:weak)
+      }
+      if(pro&&calls.length<=4)return reply(call,objections[drafts.indexOf(call.payload?.opponent)]??'Unexpected opponent')
+      if(pro&&calls.length<=6)return reply(call,call.payload?.own===drafts[1]?strong:weak)
+      if(mode==='arena-invalid')return reply(call,'{"verdict":"pass","defects":[]}')
+      const good={scores:[29,24,18,14,9],fatal:false,quote:strong}
+      const fair={scores:[25,20,16,13,8],fatal:false,quote:weak}
+      const first=call.payload?.A===strong
+      return reply(call,JSON.stringify({A:first?good:fair,B:first?fair:good}))
     }
     if(mode==='budget-drop'&&stage==='other'){
       await policy(1)
@@ -241,6 +266,61 @@ async function main(){
       assert.match(invalid,/команд/iu)
     }
     console.log('RC22_COMMANDS_OK invalid controller commands never reach a provider')
+    await policy(2)
+    const arenaBlocked=await prompt('arena-limit','Astra: арена '+arenaTask)
+    assert.equal(calls.length,0,arenaBlocked)
+    assert.match(arenaBlocked,/ARENA_BUDGET/)
+    await policy(3)
+    const arenaPlan=JSON.parse(await prompt('arena-plan','Astra: арена план '+arenaTask))
+    assert.equal(calls.length,0)
+    assert.equal(arenaPlan.mode,'arena')
+    assert.equal(arenaPlan.blocked,false,JSON.stringify(arenaPlan))
+    assert.equal(arenaPlan.requests,0)
+    assert.equal(arenaPlan.maxRequests,3)
+    const winner=await prompt('arena','Astra: арена '+arenaTask)
+    assert.equal(calls.length,3,winner)
+    assert(overlap,'Arena drafts must overlap before blind judging')
+    assert(calls.every(c=>!c.tools&&c.model!==alternate&&c.prompt.includes(arenaTask)))
+    assert.equal(new Set(calls.map(c=>c.model)).size,3)
+    const [left,right,referee]=calls
+    assert.notEqual(left.prompt,right.prompt)
+    assert.deepEqual(left.payload,{task:arenaTask})
+    assert.deepEqual(right.payload,left.payload)
+    for(const strategy of ['Оттолкнись от цели','Найди неочевидное решение']){
+      assert.equal(calls.filter(c=>c.prompt.includes(strategy)).length,1)
+      assert(!referee.prompt.includes(strategy),'judge saw strategy cards')
+    }
+    assert.deepEqual([left.route,right.route].sort(),[...arenaPlan.candidates].sort())
+    assert.equal(referee.route,arenaPlan.judge)
+    assert(referee.prompt.includes(strong)&&referee.prompt.includes(weak))
+    assert(!calls.some(c=>referee.prompt.includes(c.model)),'judge saw model identities')
+    assert(winner.includes(strong)&&!winner.includes(weak),winner)
+    assert.match(winner,/Astral Harness · Arena/)
+    await checkTrace(true)
+    const undecided=await prompt('arena-invalid','Astra: арена '+arenaTask)
+    assert.equal(calls.length,3,undecided)
+    assert.match(undecided,/НЕ ПРИНЯТО/)
+    assert(!undecided.includes(strong)&&!undecided.includes(weak),undecided)
+    await checkTrace(false)
+    console.log('ARENA_HOST_OK zero-call budget gate and plan, concurrent drafts, blind judge, malformed score rejected without replay')
+    await policy(7)
+    const debated=await prompt('arena-pro','Astral: арена pro '+arenaTask)
+    assert.equal(calls.length,7,debated)
+    assert(overlap&&calls.every(c=>!c.tools&&c.payload?.task===arenaTask))
+    for(let i=0;i<2;i++){
+      const author=calls[i].route
+      const attack=calls.slice(2,4).find(c=>c.route===author)
+      const revision=calls.slice(4,6).find(c=>c.route===author)
+      assert.deepEqual(attack?.payload,{task:arenaTask,opponent:drafts[1-i]})
+      assert.deepEqual(revision?.payload,{task:arenaTask,own:drafts[i],attack:objections[i]})
+    }
+    const final=calls.at(-1)
+    assert(!calls.slice(0,6).some(c=>c.model===final.model))
+    assert.deepEqual([final.payload.A,final.payload.B].sort(),[strong,weak].sort())
+    assert(debated.includes(strong)&&!debated.includes(weak),debated)
+    await checkTrace(true)
+    await policy()
+    console.log('ARENA_PRO_HOST_OK both drafts challenged by peers, objections returned to authors, only revisions judged')
     await prompt('zero','Переведи: house')
     assert.equal(calls.length,1)
     const blankUsage=JSON.parse(await fs.readFile(traceFile,'utf8'))

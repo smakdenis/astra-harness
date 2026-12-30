@@ -445,7 +445,7 @@ function canonicalNumber(raw:string){
   return n.indexOf(",")===n.lastIndexOf(",")?n.replace(",","."):n.replace(/,/gu,"")
 }
 function visibleResult(reply:string,value:string){
-  const body=reply.split(/\n\nAstra Auto (?:·|—)/u,1)[0]
+  const body=reply.split(/\n\n(?:Astra Auto|Astral Harness) (?:·|—)/u,1)[0]
   for(const match of body.matchAll(visibleNumber))if(canonicalNumber(match[0])===value)return match
 }
 function resultQuestion(text:string){
@@ -509,14 +509,14 @@ function pastResultQuestion(text:string,answer:string){
   if(!/^(?:а |и )?(?:(?:с |до |на |в |из |у )?как(?:ой|ого|ая|ую|ое|ие|их|ом|им)|сколько|где|что|когда|почему) [\p{L}\d ,.-]+\?$/u.test(q)||
      revisionVerb.test(q)||searchRe.test(q)||/(?:^| )(?:прочитай|открой|запусти|сохрани|отправь|проверь|удали|найди)(?!\p{L})/u.test(q))return false
   if(!/(?:^| )(?:был[оаи]?|стал[оаи]?|прошл[оаи]?|остал[оаи]сь|получилось|обновили|сохранили|нашли|выбрали|проверили|посчитали|нашел|получил[аи]?|сделал[аи]?)(?!\p{L})/u.test(q))return false
-  const prior=terms(answer.split(/\n\nAstra Auto (?:·|—)/u,1)[0])
+  const prior=terms(answer.split(/\n\n(?:Astra Auto|Astral Harness) (?:·|—)/u,1)[0])
   return [...terms(q)].some(w=>prior.has(w)&&!/^(?:како|каки|каку|кака|сколь|почем|когда|был|стал|прошл|остал|получ|тольк|этот|этом|этой|нашли|наше|сдела|обнов|прове|сохра|преды|всего)/u.test(w))
 }
 // A date alone is ambiguous. Link it only to an immediately preceding
 // request for a year, never to an arbitrary number or instruction in a reply.
 function answersYear(q:string,previous:string){
   if(!/^(?:(?:за|на|in|for) )?(?:19|20)\d{2}(?: год)?(?:,? please)?[.!]?$/iu.test(q))return false
-  const end=previous.split(/\n\nAstra Auto (?:·|—)/u,1)[0].trim().slice(-300)
+  const end=previous.split(/\n\n(?:Astra Auto|Astral Harness) (?:·|—)/u,1)[0].trim().slice(-300)
   return /(?:^|[\s,])(?:(?:какой год|каком году|какой период|(?:which|what) year)[^?!.\n]{0,100}\?|(?:уточни|укажи)(?:те)? (?:год|период)[.?!]?)$/iu.test(end)
 }
 function refersBack(q:string,previous:string,lastReply:string){
@@ -684,7 +684,7 @@ export function toolRecord(part:any){
 
 // Older controllers sometimes accepted a context-free promise as success.
 export function contextMissing(answer:string){
-  const text=answer.split(/\n\nAstra Auto (?:·|—)/u,1)[0].replace(/[*_#]/g,"")
+  const text=answer.split(/\n\n(?:Astra Auto|Astral Harness) (?:·|—)/u,1)[0].replace(/[*_#]/g,"")
   const first=text.trim().toLowerCase().replace(/ё/g,"е").slice(0,320).split(/[.!?\n]/u,1)[0]
   if(/^(?:нет[, ]+)?(?:(?:я|сейчас|здесь|пока|в этом чате|в текущем контексте|у меня) ){0,4}(?:не вижу|нет(?: доступа к)?|не могу видеть) (?:(?:предыдущ|прошл)\p{L}* (?:сообщени\p{L}*|контекст\p{L}*)|(?:(?:предыдущ|прошл|ваш|наш)\p{L}* )?(?:истори\p{L}* (?:этого )?чата|переписк\p{L}*|контекст\p{L}* (?:этого )?чата))(?!\p{L})/u.test(first)||
      /^(?:нет[, ]+)?(?:предыдущ\p{L}* |прошл\p{L}* )?(?:истори\p{L}* (?:этого )?чата|переписк\p{L}*|предыдущие сообщения).{0,80}(?:не вижу|недоступн)/u.test(first)||

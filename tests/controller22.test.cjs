@@ -43,12 +43,13 @@ function fixture(t){
           options.hits++
           options.onFiles?.(files)
           options.log.push([c.model.id,c.metadata.astraStage])
-          const answer=options.answer?.(c)??'Дом'
+          const answer=options.answer?.(c,text)??'Дом'
           const request={sessionID:id,agent:'astra-worker',model:c.model,kind:'primary',
             request:new Request('http://127.0.0.1:1/v1/chat/completions',{method:'POST'})}
           await hooks['model.request'](request)
           if(!options.missingTransport)await hooks['http.request'](request)
           assert(!request.response)
+          if(!options.missingTransport)options.afterSend?.()
           const status=options.status?.(c)
           if(status){
             await hooks['http.response']({...request,response:new Response('{}',{status})})
@@ -334,4 +335,80 @@ test('a cold project exposing only the controller can warm up before the first g
   assert.match(answer,/Дом/)
   assert.ok(probes>=2)
   assert.equal(options.hits,1)
+})
+
+const arenaBrief25='Придумай выразительную концепцию фасада отеля'
+function arenaFixture(t){
+  const base=fixture(t),{options}=base
+  options.catalog=['alpha','beta'].map(id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+    capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+  const strong='Рельефные панели ловят свет у главного входа.',weak='Медная кровля отражает цвет неба.'
+  const inputs=[]
+  options.answer=(c,prompt)=>{
+    inputs.push(prompt)
+    if(c.metadata.astraStage==='review'){
+      const {A}=JSON.parse(prompt.split('\n').at(-1))
+      const good={scores:[30,25,20,15,10],quote:strong,fatal:false}
+      const fair={scores:[25,21,14,10,7],quote:weak,fatal:false}
+      return JSON.stringify(A===strong?{A:good,B:fair}:{A:fair,B:good})
+    }
+    return prompt.includes('Оттолкнись от цели')?strong:weak
+  }
+  return {...base,strong,weak,inputs}
+}
+test('Arena with two models uses fresh author sessions and one separate judge; old context is excluded, claims survive restart',async t=>{
+  const {boot,store,options,strong,weak,inputs}=arenaFixture(t)
+  const run=await boot()
+  const msg='Astral: арена '+arenaBrief25
+  const previous={type:'user',text:'PRIVATE-OTHER-TASK',id:'previous'}
+  options.history=[previous]
+  const [a,b]=await Promise.all([run('chat',msg),run('chat',msg)])
+  assert.equal(a,b)
+  assert(a.includes(strong)&&!a.includes(weak),a)
+  assert.equal(options.hits,3)
+  assert.deepEqual(options.log.map(x=>x[1]),['parallel','parallel','review'])
+  assert.equal(options.log[0][0],options.log[1][0])
+  assert.notEqual(options.log[0][0],options.log[2][0])
+  assert(!inputs.join('').includes('PRIVATE-OTHER-TASK'))
+  const row=[...store.values()].find(x=>x.arena)
+  assert.equal(row.state,'accepted')
+  assert.equal(row.requests,3)
+  assert(!JSON.stringify(row).includes(strong))
+  assert.match(await (await boot())('chat',msg),/уже зарегистрирован/)
+  assert.equal(options.hits,3)
+  options.history=[previous,{type:'user',text:msg,id:'message'},{type:'assistant',id:'reply',model:{providerID:'astra-auto'},content:[{type:'text',text:a}]}]
+  options.messageID='next'
+  const incident=JSON.parse(await run('chat','Astral: сбой json'))
+  assert.equal(incident.code,'ACCEPTED')
+  assert.equal(incident.previousRequests,3)
+  assert.equal(options.hits,3)
+  options.messageID='next2'
+  options.answer=(c,prompt)=>{inputs.push(prompt);return 'Переместим источник света к входу.'}
+  await run('chat','Доработай эту концепцию. Добавь подсветку у входа.')
+  assert(inputs[3]?.includes(strong),inputs[3])
+  assert(!inputs[3].includes(weak)&&!inputs[3].includes('PRIVATE-OTHER-TASK'))
+})
+test('Arena will not continue after a budget change, retry a failed contest or move to another provider',async t=>{
+  const {boot,options,store}=arenaFixture(t),run=await boot()
+  const msg='Астрал: арена pro '+arenaBrief25
+  let sent=0
+  options.afterSend=()=>{
+    if(++sent===2){
+      fs.mkdirSync(path.join(options.root,'opencode'))
+      fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),'{"discover":true,"maxRequests":2}')
+    }
+  }
+  const out=await run('limited',msg)
+  assert.equal(sent,2)
+  assert.match(out,/НЕ ПРИНЯТО/)
+  assert.equal(options.hits,2)
+  assert.equal([...store.values()].find(x=>x.arena).state,'unverified')
+  options.messageID='failure'
+  options.history=[{type:'user',text:msg,id:'message'}]
+  const incident=JSON.parse(await run('limited','Astral: сбой json'))
+  assert.equal(incident.previousRequests,2)
+  assert.equal(incident.code,'ARENA_RESULT')
+  options.messageID='again'
+  assert.match(await run('limited','Продолжай'),/ARENA_RESULT/)
+  assert.equal(options.hits,2)
 })

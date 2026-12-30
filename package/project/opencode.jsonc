@@ -428,14 +428,14 @@
       "mode": "primary",
       "model": "astra-auto/auto",
       "steps": 1,
-      "description": "Astra Auto 2.1 RC.25 Pro — выбор подключённой модели и контролируемая проверка",
-      "system": "Astra Auto: ввод сохранён, выполнение и проверка осуществляются контроллером.",
+      "description": "Astral Harness 2.1 RC.25 — выбор подключённой модели и контролируемая проверка",
+      "system": "Контроллер Astral Harness получил запрос и отвечает за выполнение и проверку.",
       "permissions": []
     },
     "astra-worker": {
       "mode": "primary",
       "hidden": true,
-      "description": "Внутренний исполнитель Astra Auto; не выбирать вручную",
+      "description": "Внутренний исполнитель Astral Harness. Не выбирайте его вручную.",
       "steps": 20,
       "system": "Выполни поручение точно, проверь результат, не придумывай выполненные действия. Не делегируй.",
       "permissions": [
@@ -482,7 +482,7 @@
       }
     },
     "astra-auto": {
-      "name": "Astra Auto (local controller)",
+      "name": "Astral Harness (local controller)",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:1/v1",
@@ -490,7 +490,7 @@
       },
       "models": {
         "auto": {
-          "name": "Astra Auto 2.1 RC.25 Pro",
+          "name": "Astral Harness 2.1 RC.25",
           "limit": {
             "context": 1000000,
             "output": 32000

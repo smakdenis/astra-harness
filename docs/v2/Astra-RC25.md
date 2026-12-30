@@ -1,8 +1,8 @@
-# Файлы и ChatGPT Images в Astra Auto 2.1 RC.25
+# Файлы и ChatGPT Images в Astral Harness 2.1 RC.25
 
 ## Как пользоваться
 
-Откройте нужный проект в OpenCode и выберите Astra Auto. Для пробы подойдут такие запросы.
+Откройте нужный проект в OpenCode и выберите агента `astra-auto` с моделью Astral Harness. Для пробы подойдут такие запросы.
 
 > Создай каталог в prints.xlsx, prints.csv и prints.pdf. Два постера — «Порт» за 3500 ₽ и «Лёд» за 4800 ₽. Цены числами.
 
