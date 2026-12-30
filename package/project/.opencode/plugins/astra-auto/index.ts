@@ -1,3 +1,5 @@
+import {arenaCommand,arenaPreview,planArena,arenaErrors,arenaBytes,type ArenaInput,type ArenaPlan} from "./arena-plan"
+import {arenaBrief,arenaJudge,decideArena,arenaAttack,arenaRevise} from "./arena"
 import {routeAudit,renderAudit,routeHealth,renderHealth} from "./selftest"
 import {briefChecks,compoundSource,planTeam,teamPreview,findingsValid,joinFindings,teamReviewer,readChecklist} from "./parallel"
 import {spreadsheetCopy,inspectXlsx,readSheets,copyCandidates,temporaryWorkbookFailure} from "./xlsx"
@@ -5,7 +7,7 @@ import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
 import {inspect,passRequest} from "./catalog"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
-import {createHash,randomUUID} from "node:crypto"
+import {createHash,randomUUID,randomInt} from "node:crypto"
 import {constants} from "node:fs"
 import {readFile,readdir,lstat,realpath,open,mkdtemp,link,rm} from "node:fs/promises"
 import {join,resolve,isAbsolute,sep,basename,dirname,relative} from "node:path"
@@ -61,7 +63,7 @@ type SiteBuild={hints?:Map<string,string>;readonly jointReview:boolean;delivery:
 type Activity={last:string;saved:Set<string>;at:number;shown:number;round:number}
 type Repair={path:string;sha256:string;read:boolean;edited:boolean}
 type CopyAudit={source:SheetRef;target:SheetRef;counts:{total:number;populatedRows:number;formulaCells?:number};model:string;timeout:boolean;pending:boolean;review:string}
-type Run={splitChecks?:boolean;merit?:MeritDomain;bookPlan?:{source:SheetRef;output:string};interruptedSteps?:Set<string>;copyAudit?:CopyAudit;draining?:boolean;timeouts?:number;timeoutAt?:number;siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
+type Run={arena?:string;splitChecks?:boolean;merit?:MeritDomain;bookPlan?:{source:SheetRef;output:string};interruptedSteps?:Set<string>;copyAudit?:CopyAudit;draining?:boolean;timeouts?:number;timeoutAt?:number;siteHash?:string;objective?:string;checkCount?:number;checked?:boolean;repair?:Repair;recovered?:boolean;confirmed?:Map<string,string>;completedOps?:Set<string>;activity?:Activity;parentID?:string;waiting?:number;site?:SiteBuild;handoff?:Handoff;discovery?:ReturnType<typeof projectDiscovery>;round?:Round;continuations?:number;ceiling?:number;stopRounds?:boolean;sheet?:SheetRef;owner?:Run;lanes?:Run[];part?:number;readOnlyEvidence?:boolean;blind?:boolean;onlyModel?:boolean;avoid?:Task["avoid"];phase?:"parallel"|"synthesis"|"concept"|"implementation"|"design-review";conceptID?:string;designID?:string;failure?:ReturnType<typeof toolFailure>;draft?:string;shellCount?:number;compact:boolean;candidate:Candidate;task:Task;policy:Policy;requests:number;cancelled:boolean;children:Set<any>;reason?:string;target?:string;mutations:number;attempts:Attempt[];key:string;limits:ReturnType<typeof resources>;workerID?:string;workerAlias?:string;ready?:boolean;reviewID?:string;issue?:string;stage:"execution"|"review";variantRejected?:boolean;pending?:Promise<void>;ws:Set<string>}
 type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:string}
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={retries?:number;stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
@@ -172,9 +174,9 @@ function reviewFailure(answer:string){
   catch{}
   return "некорректный формат вердикта рецензента"
 }
-const healthCommand=/^(?:astra|астра)\s*:\s*(?:диагностика|health)(?:\s+(json))?$/iu
-const auditCommand=/^(?:astra|астра)\s*:\s*(?:самотест|selftest)(?:\s+([\w.-]+))?$/iu
-const catalogCommand=/^(?:astra|астра)\s*:\s*(модели|models|каталог|catalog)(?:\s+([\w.-]+))?$/iu
+const healthCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:диагностика|health)(?:\s+(json))?$/iu
+const auditCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:самотест|selftest)(?:\s+([\w.-]+))?$/iu
+const catalogCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(модели|models|каталог|catalog)(?:\s+([\w.-]+))?$/iu
 const healthAPI=Rpc.define({id:"astra-health",methods:{
   check:{input:{type:"object",properties:{},additionalProperties:false},
     output:{type:"object",properties:{report:{type:"string"}},required:["report"],additionalProperties:false}}
@@ -185,15 +187,15 @@ const quotaAPI=Rpc.define({id:"team-quota",methods:{
       output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
     },
 },events:{}})
-const labCommand=/^(?:astra|астра)\s*:\s*(исследование|research|статистика|stats|эффективность(?:\s+json)?|efficiency(?:\s+json)?)$/iu
-const reviewCommand=/^(?:astra|астра)\s*:\s*(?:рецензия|review)$/iu
-const taskCommand=/^(?:astra|астра)\s*:\s*(?:задача|task)$/iu
-const checkpointCommand=/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint)$/iu
-const previewCommand=/^(?:astra|астра)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
+const labCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(исследование|research|статистика|stats|эффективность(?:\s+json)?|efficiency(?:\s+json)?)$/iu
+const reviewCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:рецензия|review)$/iu
+const taskCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:задача|task)$/iu
+const checkpointCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:проверить|checkpoint)$/iu
+const previewCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:маршрут|route)(?:[ :\n]+([\s\S]*))?$/iu
 // A mistyped controller command is local data. Never pay for it or pass
 // it into the next task, even after compaction or a bare "continue".
 function isProbe(raw:string){
-  return /^(?:astra|астра)\s*[:：]/iu.test((raw??"").trim())
+  return /^(?:astral?(?: harness)?|астрал?)\s*[:：]/iu.test((raw??"").trim())
 }
 const stop=/^\s*(?:стоп|остановись|останови|stop|cancel)(?:[.!,:\s]|$)/iu
 const fileFrom=promptFile
@@ -361,13 +363,14 @@ const catalogMessage="Не удалось получить каталог OpenCo
 
 const errorText=(s:string)=>"Astra Auto — НЕ ПРИНЯТО. "+s
 
-const incidentCommand=/^(?:astra|астра)\s*:\s*(?:сбой|incident)(?:\s+(json))?$/iu
+const incidentCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:сбой|incident)(?:\s+(json))?$/iu
 // A phone-safe summary uses one native receipt from this chat. Do not
 // interpolate provider text, task content, IDs or file paths into it.
 function incident(entry:any){
   const c=entry?.checkpoint
   const cause=typeof c?.cause==="string"?c.cause:""
   const reasons:Record<string,string>={
+    ...arenaErrors,
     POLICY_INVALID:"Исправь формат astra-auto-policy.json.",
     POLICY_CLOSED:closedMessage,
     CATALOG_UNAVAILABLE:catalogMessage,
@@ -595,7 +598,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     cap()
   })
   await ctx.session.hook("title",e=>{
-    if(e.model.providerID===ROUTER||workers.has(e.sessionID))e.result="Astra Auto"
+    if(e.model.providerID===ROUTER||workers.has(e.sessionID))e.result="Astral Harness"
   })
   // OpenCode's context() window starts over at compaction. Retain the
   // receipts for just this active worker, outside the provider prompt.
@@ -621,7 +624,26 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   function memoryKey(id:string,data:string){
     return prefix+"memory/"+id+"/"+createHash("sha256").update(data).digest("hex")
   }
+  // Only an accepted, local Arena receipt can turn a past command back
+  // into a conversational brief. Previews and failed ballots stay private.
+  // Never import a rival draft or a judge prompt into the parent.
   async function restoreTask(id:string,window:readonly any[]){
+    const log=await restoreWindow(id,window)
+    const start=log.findLastIndex(m=>m.type==="location-switched")+1
+    for(let i=start;i<log.length;i++){
+      const m=log[i]
+      if(m.type!=="user")continue
+      const duel=arenaCommand(m.text??"")
+      if(!duel?.text||duel.preview)continue
+      const receipt=await ctx.storage.get(prefix+"turn/"+id+"/"+m.id) as any
+      if(receipt?.state==="accepted"&&receipt.selection?.kind==="arena"&&
+          [0,1].includes(receipt.arena?.winner)&&receipt.provider){
+        log[i]={...m,text:"Новая задача: "+duel.text}
+      }
+    }
+    return log
+  }
+  async function restoreWindow(id:string,window:readonly any[]){
     const i=window.findLastIndex(m=>m.type==="compaction"&&m.status==="completed")
     const data=window[i]?.metadata?.astraTaskV1
     if(typeof data!=="string"||window.slice(i+1).some(m=>m.type==="location-switched"))return [...window]
@@ -1001,7 +1023,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const reject=(why:string):never=>{r.issue=why;throw Error("Astra Auto: "+why)}
     if(r.draining||r.cancelled||r.owner?.cancelled||r.owner?.stopRounds||r.stopRounds)reject(r.issue??"ход прерван")
     // This synchronous transport gate also covers SDK retries and WS frames.
-    if(r.owner&&r.owner.requests>=r.owner.limits.worker-(r.owner.task.tools?2:1))reject("зарезервировано для интеграции и проверки")
+    if(r.owner&&r.owner.requests>=r.owner.limits.worker-(r.owner.arena?0:r.owner.task.tools?2:1))reject("зарезервировано для интеграции и проверки")
     if(refKey(e.model)!==refKey(r.candidate.ref))reject("изменился маршрут модели")
     if(r.requests>=(r.stage==="review"?r.limits.requests:r.limits.worker))reject("исчерпан локальный бюджет Astra")
     if(r.candidate.local&&url!==undefined&&!isLoopback(url))reject("маршрут выходит за пределы локального сервера")
@@ -2325,6 +2347,111 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       await ctx.storage.set(key,{state:ledger.accepted?"accepted":"unverified",version:VERSION,at:Date.now(),checkpoint:snapshot(r),retryOf:originalKey}).catch(()=>{throw new MissingReceipt()})
     }
   }
+  // A tournament reads its explicit brief only. Its child sessions use the
+  // same permissions, live policy, transport checks and cost ledger as Auto.
+  async function compete(parent:any,key:string,signal:AbortSignal,ledger:Ledger,input:ArenaInput,plan:ArenaPlan,p:Policy){
+    if(await ctx.storage.get(key))return errorText("Этот ход Arena уже зарегистрирован. Повтор отключён.")
+    if(signal.aborted||active.has(parent.id))return errorText("Запуск Arena отменён или чат занят.")
+    const {task,candidates:authors,judge,maxRequests}=plan
+    const r:Run={key,arena:"варианты",task,candidate:authors[0],compact:true,policy:p,requests:0,
+      attempts:ledger.attempts,mutations:0,cancelled:false,children:new Set(),ws:new Set(),stage:"execution",
+      limits:{...resources(task,p),requests:maxRequests,worker:maxRequests-1}}
+    const abort=()=>{void cancel(r,"Arena остановлена")}
+    active.set(parent.id,r)
+    signal.addEventListener("abort",abort,{once:true})
+    if(signal.aborted)abort()
+    let failureCode="ARENA_RESULT",answer="",winner:number|undefined,scores:number[]=[]
+    const ensureActive=()=>{
+      if(r.cancelled||signal.aborted||active.get(parent.id)!==r||r.stopRounds)throw Error("cancelled")
+    }
+    const checkRoutes=async()=>{
+      const live=await candidates(await currentPolicy(r))
+      ensureActive()
+      if(![...authors,judge].every(a=>live.some(c=>sameRoute(a,c)))){
+        failureCode="ARENA_ROUTES"
+        throw Error("changed routes")
+      }
+    }
+    const wave=async(phase:string,prompts:[string,string])=>{
+      await checkRoutes()
+      r.arena=phase
+      r.phase="parallel"
+      const lanes:Run[]=authors.map((candidate,i)=>({owner:r,part:i+1,key,task,candidate,policy:p,phase:"parallel",
+        arena:phase,stage:"execution",compact:true,requests:0,attempts:[],mutations:0,cancelled:false,
+        children:new Set(),ws:new Set(),limits:{...resources(task,p),requests:1,worker:1}}))
+      r.lanes=lanes
+      await checkpoint(r)
+      ensureActive()
+      const results=await Promise.allSettled(lanes.map(async(lane,i)=>{
+        try{
+          if(Buffer.byteLength(prompts[i])>task.bytes)throw Error("oversize")
+          const child=await runChild(parent,lane,prompts[i],[])
+          if(child.tools||lane.mutations||lane.requests!==1||lane.issue||!findingsValid(task,child.answer,arenaBytes))
+            throw Error("invalid proposal")
+          lane.ready=true
+          return child.answer
+        }catch(e){
+          lane.issue??="ошибка этапа Arena"
+          await Promise.allSettled(lanes.filter(other=>other!==lane&&!other.ready).map(other=>cancel(other,"остановлен этап Arena")))
+          throw e
+        }
+      }))
+      for(const lane of lanes)r.attempts.push(...lane.attempts)
+      ensureActive()
+      if(results[0].status!=="fulfilled"||results[1].status!=="fulfilled"){
+        r.issue=lanes.find(l=>l.issue&&!l.cancelled)?.issue
+        throw Error("incomplete")
+      }
+      return [results[0].value,results[1].value] as const
+    }
+    try{
+      await checkpoint(r)
+      let pair=await wave("варианты",[arenaBrief(input.text,0),arenaBrief(input.text,1)])
+      if(input.pro){
+        const attacks=await wave("критика",[arenaAttack(input.text,pair[1]),arenaAttack(input.text,pair[0])])
+        pair=await wave("доработка",[arenaRevise(input.text,pair[0],attacks[1]),arenaRevise(input.text,pair[1],attacks[0])])
+      }
+      if(pair[0].trim()===pair[1].trim()){failureCode="ARENA_TIE";throw Error("identical")}
+      await checkRoutes()
+      r.arena="слепая оценка"
+      r.phase=undefined;r.stage="review";r.candidate=judge;r.task=plan.review
+      const first=randomInt(2),second=1-first
+      const prompt=arenaJudge(input.text,pair[first],pair[second])
+      if(Buffer.byteLength(prompt)>r.task.bytes)throw Error("oversize")
+      const review=await runChild(parent,r,prompt,[],true)
+      ensureActive()
+      await currentPolicy(r)
+      ensureActive()
+      if(r.issue||review.tools||r.requests!==maxRequests||r.attempts.length!==r.requests||
+        r.attempts.some(a=>a.requests!==1||a.actual!==a.requested))throw Error("incomplete")
+      failureCode="ARENA_JUDGE"
+      const vote=decideArena(review.answer,pair[first],pair[second])
+      if(!vote)throw Error("unverified")
+      scores=[vote.scores[first],vote.scores[second]]
+      if(vote.winner===null){failureCode="ARENA_TIE";throw Error("no winner")}
+      winner=vote.winner===0?first:second
+      answer=pair[winner]
+    }catch{
+      r.issue??=arenaErrors[failureCode]
+    }finally{
+      await r.pending?.catch(()=>{})
+      signal.removeEventListener("abort",abort)
+      if(active.get(parent.id)===r)active.delete(parent.id)
+      ledger.accepted=!!answer&&!r.cancelled&&!signal.aborted
+      await ctx.storage.set(key,{state:ledger.accepted?"accepted":r.cancelled?"cancelled":"unverified",version:VERSION,at:Date.now(),
+        ...(ledger.accepted||r.cancelled?{}:{failureCode}),checkpoint:snapshot(r),provider:judge.ref.providerID,
+        selection:{kind:"arena",budget:maxRequests,review:true},requests:r.requests,usage:usageLine(r.attempts),
+        arena:{pro:input.pro,scores,winner:ledger.accepted?winner??null:null,judge:refKey(judge.ref),candidates:authors.map(c=>refKey(c.ref))},
+        cost:r.attempts.some(a=>a.requests&&a.cost===null)?null:r.attempts.reduce((sum,a)=>sum+(a.cost??0),0)
+      }).catch(()=>{throw new MissingReceipt()})
+    }
+    if(!ledger.accepted||winner===undefined)
+      return errorText((r.cancelled?"Arena остановлена.":arenaErrors[failureCode]+" ["+failureCode+"]")+" Запросов "+r.requests+"/"+maxRequests+".")
+    return answer+"\n\nAstral Harness · Arena"+(input.pro?" Pro":"")+" · "+refKey(authors[winner].ref)+
+      " · "+scores[winner]+"/100 · судья "+refKey(judge.ref)+" · запросов "+r.requests+
+      (detailed(r)?usageLine(r.attempts):"")
+  }
+
   async function execute(parent:any,history:any[],user:any,key:string,signal:AbortSignal,ledger:Ledger):Promise<string>{
     async function refuse(failureCode:string,reason:string){
       // No children or writes yet. Never replace a checkpoint or move the
@@ -2343,7 +2470,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       for(let i=history.length-1;i>=0;i--){
         const m=history[i]
         if(m.type==="location-switched"||m.type==="compaction")break
-        if(m.type!=="user"||m.id===user.id||isProbe(m.text??""))continue
+        if(m.type!=="user"||m.id===user.id)continue
+        const arena=arenaCommand(m.text??"")
+        if(isProbe(m.text??"")&&(!arena?.text||arena.preview))continue
         row=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+m.id).catch(()=>undefined)
         break
       }
@@ -2367,8 +2496,29 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     admission.set(ledger.attempts,JSON.stringify(p))
     const ceiling=Number(process.env.ASTRA_PAIR_LIMIT)
     if(process.env.ASTRA_BENCH_TRACE&&Number.isInteger(ceiling)&&ceiling>0)p={...p,maxTaskRequests:undefined,maxRequests:Math.min(p.maxRequests,ceiling)}
+    const duel=arenaCommand(input.text??"")
+    if(duel){
+      if(!duel.text)return "Astral Harness · Arena\nСамостоятельный текстовый бриф после «Astral: арена» — до 3 запросов, после «Astral: арена pro» — до 7. Бесплатный просмотр маршрута — «Astral: арена план <бриф>». Файлы и история не передаются."
+      if(direct&&direct.id!==user.id)return errorText("В очереди новый ввод. Arena не запускалась.")
+      const attached=Boolean(input.files?.length||user.files?.length)
+      const pre=planArena(duel,p,[],attached)
+      const plan="code" in pre&&pre.code!=="ARENA_ROUTES"?pre:planArena(duel,p,await candidates(p),attached)
+      if(duel.preview){ledger.accepted=true;return JSON.stringify(arenaPreview(duel,plan))}
+      if("code" in plan)return refuse(plan.code,arenaErrors[plan.code])
+      if(p.research!==false&&!process.env.ASTRA_BENCH_TRACE)tracking.set(ledger,"arena")
+      return compete(parent,key,signal,ledger,duel,plan,p)
+    }
+
     // A dry run or a checkpoint command is never a new task, including on "continue".
     history=await restoreTask(parent.id,history)
+    const beforeArena=history.slice(0,history.findLastIndex(m=>m.id===user.id)).findLast(m=>{
+      if(m.type==="location-switched")return true
+      if(m.type!=="user")return false
+      const cmd=arenaCommand(m.text??"")
+      return !isProbe(m.text)||!!cmd?.text&&!cmd.preview
+    })
+    if(beforeArena?.type==="user"&&arenaCommand(beforeArena.text??"")&&resumeRequest(input.text??""))
+      return refuse("ARENA_RESULT","Предыдущая Arena не завершилась выбором. Уточни бриф, прежняя задача не запускалась.")
     let skipProbe=false,hadProbe=false
     history=history.filter(m=>{
       if(m.type==="location-switched")return true
@@ -2629,7 +2779,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           if(collect)tracking.set(ledger,"recovery")
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger)
         }
-        const sameTask=previous&&(pointerValue.endsWith("/"+previous.id)||/^(?:astra|астра)\s*:\s*(?:проверить|checkpoint|review|рецензия)$/iu.test(previous.text))
+        const sameTask=previous&&(pointerValue.endsWith("/"+previous.id)||/^(?:astral?(?: harness)?|астрал?)\s*:\s*(?:проверить|checkpoint|review|рецензия)$/iu.test(previous.text))
         if(continuing&&sameTask&&!moved&&prior?.state==="unverified"&&prior.checkpoint?.ready&&
            prior.checkpoint.cause==="рецензент отклонил результат"&&siteImplementation(task,task.goal))
           return retryReview(parent,prior,pointerValue,key,p,signal,ledger,true)
@@ -3477,6 +3627,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         if(!run)return "Astra Auto · подбирается маршрут"
         if(run.draining||run.timeoutAt&&run.stage==="execution")return "Astra Auto · сверяю состояние после тайм-аута"
         if(run.waiting)return "Astra Auto · ожидается решение по запросу OpenCode"
+        if(run.arena)return "Astral Harness · Arena · "+run.arena
         if(run.phase==="parallel")return "Astra Auto · подзадачи"
         const line=activityLine(run)
         if(line!==undefined)return line

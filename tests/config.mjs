@@ -9,19 +9,35 @@ assert.equal(Object.keys(config.agents).length,19)
 const previousModel='openai/gpt-6.3-astra#high'
 assert.equal(config.default_agent,'astra-auto')
 assert.equal(config.model,'astra-auto/auto')
-assert.equal(config.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
+const displayName='Astral Harness 2.1 RC.25'
+assert.equal(config.providers['astra-auto'].models.auto.name,displayName)
+assert.equal(config.providers['astra-auto'].name,'Astral Harness (local controller)')
+assert.ok(config.agents['astra-auto'].description.startsWith(displayName))
 for(const globalMode of [false,true]){
-  const previous=latest.replaceAll('Astra Auto 2.1 RC.24 Pro','Astra Auto 2.1 RC')
-  const current=parseConfig(migrateTeamConfig(previous,latest,globalMode).text).value
-  assert.equal(current.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
-  const old=latest.replaceAll('Astra Auto 2.1 RC.24 Pro','Astra Auto 2.0 RC')
-  const upgraded=parseConfig(migrateTeamConfig(old,latest,globalMode).text).value
-  assert.equal(upgraded.providers['astra-auto'].models.auto.name,'Astra Auto 2.1 RC.24 Pro')
-  assert.match(upgraded.agents['astra-auto'].description,/2\.1 RC/)
-  const custom=old.replaceAll('Astra Auto 2.0 RC','Personal label')
-  const personal=parseConfig(migrateTeamConfig(custom,latest,globalMode).text).value
-  assert.equal(personal.providers['astra-auto'].models.auto.name,'Personal label')
-  assert.match(personal.agents['astra-auto'].description,/Personal label/)
+  for(const name of ['Astra Auto 2.0 RC','Astra Auto 2.1 RC','Astra Auto 2.1 RC.24 Pro']){
+    const old=JSON.parse(latest)
+    old.providers['astra-auto'].name='Astra Auto (local controller)'
+    old.providers['astra-auto'].models.auto.name=name
+    old.agents['astra-auto'].description=name+' — выбор подключённой модели и контролируемая проверка'
+    old.agents['astra-auto'].system='Astra Auto: ввод сохранён, выполнение и проверка осуществляются контроллером.'
+    old.agents['astra-worker'].description='Внутренний исполнитель Astra Auto; не выбирать вручную'
+    const source='// keep settings\n'+JSON.stringify(old)
+    const result=migrateTeamConfig(source,latest,globalMode).text
+    const upgraded=parseConfig(result).value
+    assert.deepEqual(upgraded.providers['astra-auto'],config.providers['astra-auto'])
+    for(const key of ['description','system','model'])assert.equal(upgraded.agents['astra-auto'][key],config.agents['astra-auto'][key])
+    assert.equal(upgraded.agents['astra-worker'].description,config.agents['astra-worker'].description)
+    assert.ok(result.includes('// keep settings'))
+    assert.equal(migrateTeamConfig(result,latest,globalMode).text,result)
+    // User labels can start with an exact stock name and still be custom.
+    for(const entry of [old.agents['astra-auto'],old.agents['astra-worker'],old.providers['astra-auto'],old.providers['astra-auto'].models.auto])
+      for(const field of ['name','description','system'])
+        if(entry[field])entry[field]+=' (custom)'
+    const personal=parseConfig(migrateTeamConfig(JSON.stringify(old),latest,globalMode).text).value
+    assert.deepEqual(personal.providers['astra-auto'],parseConfig(JSON.stringify(old)).value.providers['astra-auto'])
+    for(const key of ['description','system'])assert.equal(personal.agents['astra-auto'][key],old.agents['astra-auto'][key])
+    assert.equal(personal.agents['astra-worker'].description,old.agents['astra-worker'].description)
+  }
 }
 assert.equal(config.agents['team-lead'].hidden,true)
 assert.equal(config.agents['astra-worker'].hidden,true)

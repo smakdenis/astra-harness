@@ -30,8 +30,10 @@ function run(target=project,ok=true,enableAuto=false){
   return p.stdout
 }
 try{
+  const migratedPlugins=['creative.ts','research.ts','parallel.ts','catalog.ts','selftest.ts','arena.ts','arena-plan.ts']
   const fresh=run()
   assert.match(fresh,/TEAM_PROJECT=/)
+  assert.ok(fresh.includes('Astral Harness '+fs.readFileSync(path.join(root,'VERSION'),'utf8').trim()+' installed'))
   assert.match(fresh,/astra-auto\/auto/)
   const {check}=require('../tools/check-astra-install.cjs')
   assert.deepEqual(check(project,global).issues,[])
@@ -50,6 +52,7 @@ try{
   assert.deepEqual(check(project,global).issues,['project:outdated:core.ts'])
   fs.writeFileSync(controller,good)
   const globalConfig=parseConfig(fs.readFileSync(path.join(global,'opencode.json'),'utf8')).value
+  assert.equal(globalConfig.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.25')
   assert.equal(globalConfig.default_agent,undefined)
   assert.equal(globalConfig.model,undefined)
   assert.equal(globalConfig.compaction.background,false)
@@ -66,23 +69,27 @@ try{
   assert.equal(config.default_agent,'astra-auto')
   assert.equal(config.model,'astra-auto/auto')
   assert.equal(config.agents['team-lead'].model,'openai/gpt-6.3-astra#high')
+  config.providers['astra-auto'].name='Astra Auto (local controller)'
+  config.providers['astra-auto'].models.auto.name='Astra Auto 2.1 RC.24 Pro'
   config.default_agent='team-lead'
   config.model=config.agents['team-lead'].model
   fs.writeFileSync(configFile,JSON.stringify(config,null,2))
   run()
   for(const d of [path.join(project,'.opencode'),global]){
-    for(const file of ['creative.ts','research.ts','parallel.ts','catalog.ts','selftest.ts']){
+    for(const file of migratedPlugins){
       const mod=path.join(d,'plugins','astra-auto',file)
       assert.equal(fs.readFileSync(mod,'utf8'),fs.readFileSync(path.join(root,'package/project/.opencode/plugins/astra-auto/'+file),'utf8'))
       fs.unlinkSync(mod) // simulate an upgrade from an older version
     }
   }
   const previous=parseConfig(fs.readFileSync(configFile,'utf8')).value
+  assert.equal(previous.providers['astra-auto'].name,'Astral Harness (local controller)')
+  assert.equal(previous.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.25')
   assert.equal(previous.default_agent,'team-lead')
   assert.equal(previous.model,config.model)
   const optIn=run(project,true,true)
   assert.match(optIn,/"switchedToAuto":true/)
-  for(const d of [path.join(project,'.opencode'),global])for(const file of ['creative.ts','research.ts','parallel.ts','catalog.ts','selftest.ts'])assert(fs.existsSync(path.join(d,'plugins','astra-auto',file)))
+  for(const d of [path.join(project,'.opencode'),global])for(const file of migratedPlugins)assert(fs.existsSync(path.join(d,'plugins','astra-auto',file)))
   const upgraded=parseConfig(fs.readFileSync(configFile,'utf8')).value
   assert.equal(upgraded.default_agent,'astra-auto')
   assert.equal(upgraded.model,'astra-auto/auto')

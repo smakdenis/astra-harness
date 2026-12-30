@@ -227,15 +227,22 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
       });
     }else if(k!=="compaction"||getValue(state,[k])===undefined)fillMissing(state,[k],latest[k]);
   });
-  // Refresh only the two exact, stock display strings. Never replace a
-  // custom name, model reference, variant, URL or provider settings.
-  var labels=[["agents","astra-auto","description"],["providers","astra-auto","models","auto","name"]];
-  labels.forEach(function(path){
-    var label=getValue({text:latestText},path);
-    if(typeof label==="string"&&label.indexOf("Astra Auto 2.1 RC.24 Pro")===0&&
-      ["2.0 RC","2.1 RC"].some(function(version){return getValue(state,path)===label.replace("2.1 RC.24 Pro",version)}))
-      setValue(state,path,label);
-  });
+  // Rename only exact factory defaults. Keep custom descriptions, prompts,
+  // model and provider names, and the IDs referenced by existing sessions.
+  var presetNames=["Astra Auto 2.0 RC","Astra Auto 2.1 RC","Astra Auto 2.1 RC.24 Pro"];
+  function refreshPreset(path,previous){
+    var current=getValue(state,path);
+    if(previous.indexOf(current)===-1)return;
+    var updated=getValue({text:latestText},path);
+    if(typeof updated==="string"&&updated.indexOf("Astral Harness")!==-1)setValue(state,path,updated);
+  }
+  refreshPreset(["providers","astra-auto","models","auto","name"],presetNames);
+  refreshPreset(["providers","astra-auto","name"],["Astra Auto (local controller)"]);
+  refreshPreset(["agents","astra-auto","description"],presetNames.map(function(name){
+    return name+" — выбор подключённой модели и контролируемая проверка";
+  }));
+  refreshPreset(["agents","astra-auto","system"],["Astra Auto: ввод сохранён, выполнение и проверка осуществляются контроллером."]);
+  refreshPreset(["agents","astra-worker","description"],["Внутренний исполнитель Astra Auto; не выбирать вручную"]);
   // Change defaults together, only by explicit opt-in on a stock project.
   var previousModel="openai/gpt-6.3-astra#high";
   var auto=getValue(state,["agents","astra-auto"]);
