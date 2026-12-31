@@ -11,7 +11,7 @@ const catalog=inventory(["gpt-6.3-astra","gpt-6.2-sol","gpt-6.1-terra"].map(id=>
   capabilities:{tools:true,input:["text","image"],output:["text"]},limit:{context:64000,output:8192}
 })),settings)
 type Case=[string,string|string[],string,("lock"|"split"|"reset"|"blocked")?]
-const design="astra#xhigh",max="astra#max",simple="terra#low",math="terra#medium"
+const design="astra#max",max="astra#max",simple="terra#low",math="terra#medium"
 const train:Case[]=[
   ["entry","Придумай необычную входную группу жилого дома",max],
   ["portal","Предложи три концепции входной группы жилого дома",design],
@@ -21,7 +21,7 @@ const train:Case[]=[
   ["rules",["Придумай интерьер лобби. Без сети, без записи.","Во втором варианте больше света"],design,"lock"],
   ["reset",["Предложи палитру лобби. Без сети.","Новая задача: Переведи hello"],simple,"reset"],
   ["film","Придумай фантастический мир",design],
-  ["idea","Придумай слоган","astra#high"],
+  ["idea","Придумай слоган",max],
   ["code","Исправь баг в файле","sol#high"],
   ["research","Полный аудит проекта","sol#xhigh"],
   ["local","Вычисли: 321 × 123","local"],
@@ -40,7 +40,7 @@ const validation:Case[]=[
   ["fresh",["Придумай интерьер. Без сети.","Новая задача: Переведи текст"],simple,"reset"],
   ["new","Напиши рассказ",design],
   ["numbers","Вычисли: 7 * 12","local"],
-  ["name","Придумай название для отеля","astra#high"],
+  ["name","Придумай название для отеля",max],
   ["fallback","Придумай интерьер квартиры. Используй только Luna Max","","blocked"],
   ["design","Придумай и сравни несколько концепций дизайна отеля",design]
 ]

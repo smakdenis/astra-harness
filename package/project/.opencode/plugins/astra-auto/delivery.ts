@@ -7,7 +7,25 @@ import {fileURLToPath} from "node:url"
 import {isRaster,type Output} from "./artifacts.ts"
 import {parseDistinct} from "./core.ts"
 
-export const imageRoute="openai/ChatGPT Images"
+export {imageRoute} from "./artifacts.ts"
+
+// One creative session per batch. Only the shared style and the matching
+// page go to each generator. The author cannot set a path or add images.
+export function artPrompt(order:string,scene:string|undefined,count:number){
+  return "Ты автор и арт-директор. Придумай один цельный замысел на всю серию. Только JSON "+
+    '{"style":"общий визуальный язык и постоянные приметы персонажей","pages":["постановка изображения"]}. '+
+    "В pages ровно "+count+" строк по порядку, одна на каждое изображение, до 180 слов на изображение. "+
+    "Для комикса каждую историю умести на одной странице, укажи сетку, действие и короткие реплики по кадрам, подводку и сильный финал. "+
+    "Сохрани заданные число кадров, героев, порядок событий и точный текст. При готовой раскадровке разрабатывай только постановку, без замены сюжета. "+
+    "Без команд и путей. Дальше только данные задания.\n"+JSON.stringify({order,scene})
+}
+export function artDirection(answer:string,count:number){
+  const value=parseDistinct(answer)
+  const valid=(s:unknown)=>typeof s==="string"&&s.trim().length>0&&Buffer.byteLength(s)<=6000
+  if(!value||Object.keys(value).length!==2||!valid(value.style)||!Array.isArray(value.pages)||
+    value.pages.length!==count||!value.pages.every(valid))throw Error("invalid image plan")
+  return {style:value.style as string,pages:value.pages as string[]}
+}
 export const imageOperation="codex exec --ephemeral --sandbox read-only (ChatGPT Images)"
 const fixed=["exec","--ephemeral","--ignore-user-config","--sandbox","read-only","--skip-git-repo-check",
   "--json","--web-search","disabled","--no-subagents","--no-read-memories","--disable","shell_tool",

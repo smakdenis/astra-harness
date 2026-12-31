@@ -85,19 +85,26 @@ function exclusions(q:string):Choice|undefined{
   const [head,...also]=found.values()
   return also.length?{...head,also}:head
 }
-export const designFollow=/^(?:(?:а |давай |теперь )?(?:реализуй|сверстай|воплоти|доработай|бер[её]м|оставляем|выбираю|развей|раскрой|сделай (?:его|е[её]|это|теплее|смелее|спокойнее|дороже|светлее|темнее|выразительнее))|вариант [1-9]|(?:make it|implement it|go with|refine it)\b)/iu
-const creativeVerb=/(?:придум|предлож|созда[йт]|создание|разработ|спроектиру|нарису|сочини|напиши|продум|подбери|подготовь|сгенерир|сделай|переосмысл|сформиру|доработай|развей|переделай|хочу|нуж(?:ен|на|но|ны)|давай|набросай|преврати|оформи|\b(?:design|invent|brainstorm|imagine|write|create|propose|redesign|develop|make|compose|come up with)\b)/iu
+export const designFollow=/^(?:(?:а |давай |теперь )?(?:реализуй|сверстай|воплоти|доработай|бер[её]м|оставляем|выбираю|развей|раскрой|сделай (?:его|е[её]|это|красивее|красиво|теплее|смелее|спокойнее|дороже|светлее|темнее|выразительнее|смешнее|премиальнее|ярче|динамичнее)|добавь (?:больше )?(?:панчлайн|юмора|иронии|драмы|контраста)|(?:продумай|измени|усиль|перепиши) (?:финал|концовку|начало|диалог|развязку))|вариант [1-9]|(?:make it|make the (?:logo|ending|scene|punchline|layout)|add (?:a twist|more (?:humou?r|drama|contrast))|implement it|go with|refine (?:it|the (?:colou?r scheme|composition|dialogue)))\b)/iu
+const creativeVerb=/(?:придум|предлож|созда[йт]|создание|разработ|спроектиру|нарису|собери (?:[а-яё-]+ ){0,2}(?:презентаци|слайд|макет|мудборд)|дай .{0,16}иде[ийюя]|(?:улучши|обнови|измени|переработай) (?:дизайн|айдентик|визуал|композиц|фирменн|сюжет)|сочини|напиши|продум|подбери|подготовь|сгенерир|сделай|переосмысл|сформиру|доработай|развей|переделай|хочу|нуж(?:ен|на|но|ны)|давай|набросай|преврати|оформи|\b(?:design|invent|brainstorm|imagine|write|create|propose|redesign|develop|make|generate|draw|compose|come up with|tell (?:me )?a joke)\b)/iu
 const direction=/уникальн|необычн|нестандартн|самобытн|оригинальн|радикальн|арт[ -]?дирек|переосмысл|нетривиальн|небанальн|не как у всех|с нуля.{0,30}концепц|сложн.{0,20}визуальн|\b(?:unique|original|unconventional|reinvent|reimagine|art direction|radical|iconic)\b/iu
 const affect=/оторвать (?:взгляд|глаз)|(?:останавлива|цепля|притягива|приковыва).{0,14}(?:взгляд|внимание)|(?:хотелось|хочется) (?:возвращаться|остаться|жить|задержаться)|производил.{0,16}впечатление|вау[- ]?эффект|невозможно.{0,15}забыть|запоминал(?:ся|ась|ось)|дух захватывал|захватыва.{0,8}дух|turn heads|take (?:your|their) eyes off|unforgettable/iu
-const space=/архитектур[аы](?=,|$)|интерьер|экстерьер|фасад|лобби|вестибюл|пространств|планировк|архитектурн|архитектур[уа] (?:дома|здания|школы)|(?<!\p{L})здани|гостин(?:ую|ая|ой|иц)|(?<!\p{L})отел[яьею]|квартир|загородн.{0,10}дом|вилл[аыу]|особняк|(?:^|\s)моп(?:ы|ов|а)?(?=$|[\s.,])|\b(?:interior|exterior|façade|facade|lobby|hotel|villa|building|apartment|architecture)\b/iu
-const visual=/комикс|раскадровк|картин(?:к|ок)|изображени|дизайн|редизайн|\b(?:layouts?|floor plans?)\b|брендинг|айдентик|визуал|типограф|композиц|мудборд|арт[ -]?дирек|интерфейс|презентаци|слайд|палитр|рендер|логотип|макет|обложк|афиш|постер|иллюстрац|лендинг|сайт|первый экран|фирменн.{0,8}стил|\b(?:ui|ux|website|landing page|visual|moodboard|interface|logo|deck|presentation|poster|illustration|art direction|redesign|graphic design)\b/iu
-const story=/фантастическ|вымышленн|рассказ|сюжет|персонаж|сценари|стих(?:отвор|и|а|\s|$)|сказк|повест[ьи]|роман(?:а| |$)|фэнтези|\b(?:fantasy|fictional|novel|poem|plot|story|character|screenplay)\b/iu
-const ideas=/нейминг|названи|слоган|глубок.{0,14}переосмысл|(?<!\p{L})иде[ийюя]|вариант.{0,12}им[её]н|мозгов.{0,8}штурм|концепци|креатив|метафор|заголовк|теглайн|нестандартн.{0,20}решени|\b(?:naming|names?|slogans?|taglines?|brainstorm|ideas?|concepts?)\b/iu
+const space=/архитектур[аы](?=,|$)|интерьер|экстерьер|фасад|лобби|вестибюл|пространств|планировк|архитектурн|архитектур[уа] (?:дома|здания|школы)|(?<!\p{L})здани|гостин(?:ую|ая|ой|иц)|(?<!\p{L})отел[яьею]|квартир|(?:загородн|частн).{0,10}дом|(?:спроектируй|архитектур[уа]) (?:музе|кафе|библиотек|ресторан)|вилл[аыу]|особняк|(?:^|\s)моп(?:ы|ов|а)?(?=$|[\s.,])|\b(?:interior|exterior|façade|facade|lobby|hotel|villa|building|apartment|architecture)\b|\bdesign (?:a |an |the )?(?:museum|caf[eé]|restaurant|house|library)(?!\p{L})/iu
+const visual=/фотогалере|(?:3d|3д)[ -]модел(?:ь|и|ирование)(?!\p{L})|\b(?:photo gallery|3d model)\b|комикс|раскадровк|картин(?:к|ок)|изображени|дизайн|редизайн|\b(?:layouts?|floor plans?)\b|брендинг|брендбук|баннер|фирменн\p{L}* (?:упаковк|знак)|айдентик|визуал|типограф|композиц|мудборд|арт[ -]?дирек|интерфейс|презентаци|слайд|палитр|рендер|логотип|макет|обложк|афиш|постер|иллюстрац|лендинг|сайт|первый экран|фирменн.{0,8}стил|\b(?:ui|ux|website|landing page|visual|moodboard|interface|logo|deck|powerpoint|presentation|poster|banner|illustration|comics?|storyboards?|brand identity|branding|packaging|art direction|redesign|graphic design)\b/iu
+const story=/(?<!\p{L})(?:геро(?:я|ев|иню)|песн(?:ю|и)|пьес[уы]|либретто)(?!\p{L})|\b(?:songs?|lyrics|protagonist|screenplay)\b|фантастическ|вымышленн|рассказ(?!ыва|и)|сюжет|персонаж|сценари|стих(?:отвор|и|а|\s|$)|сказк|повест[ьи]|роман(?:а| |$)|фэнтези|шут(?:к|ок)|анекдот|юмор|панчлайн|(?<!\p{L})мем(?:ы|а|ов)?(?!\p{L})|скетч|диалог|басн|загадк|историю(?! (?:коммитов|изменений|чата|заказов|транзакций))|концовк|(?<!\p{L})финал(?!\p{L})|\b(?:fantasy|fictional|novel|poems?|plot|story|character|jokes?|punchline|dialog(?:ue)?|monologue|sketch|haiku|tale|humou?r|memes?)\b/iu
+const ideas=/рекламн\p{L}* (?:текст|ролик|объявлени)|(?:пост|контент) для (?:соцсет|социальн|блога|канала)|\b(?:ad copy|advertising copy|social media post|blog post)\b|нейминг|названи|слоган|рекламу|(?<!\p{L})игру|рекламн\p{L}* кампани|стратеги\p{L}* бренда|\b(?:ad|advertising|marketing) campaigns?\b|глубок.{0,14}переосмысл|(?<!\p{L})иде[ийюя]|вариант.{0,12}им[её]н|мозгов.{0,8}штурм|концепци|креатив|метафор|заголовк|теглайн|нестандартн.{0,20}решени|\b(?:naming|names?|slogans?|taglines?|brainstorm|ideas?|concepts?)\b/iu
 const naming=/нейминг|названи|слоган|теглайн|\b(?:naming|names?|slogans?|taglines?)\b/iu
-const engineering=/баз[ыау] данных|микросервис|сервер|архитектур.{0,12}(?:по(?!\p{L})|код|приложени|систем|сервис|программ|бэкенд)|структур[уа] данных|алгоритм|функци[ию]|таблиц[ыу] sql|\b(?:api|db|database|schema|sql|backend|software|algorithm|class|function|microservices?|(?:system|application) architecture)\b/iu
-const mechanical=/^(?:сделай (?:расч[её]т|смету|резервную копию|аудит|отч[её]т|перевод|замер|выгрузку|проверку|.{1,24} (?:больше|меньше|на \d+))|переведи|перефразируй|скопируй|извлеки|выведи|распознай|сосчитай|посчитай|вычисли|рассчитай|сколько|найди|проверь|что такое|объясни|суммируй|исправь (?:ошибк|опечат|баг)|translate|extract|calculate|count|what is|summarize|fix|debug)(?:\s|:)/iu
+const engineering=/баз[ыау] данных|микросервис|сервер|архитектур.{0,24}(?:по(?=$|[.,?!])|код|приложени|систем|сервис|программ|бэкенд)|структур[уа] данных|алгоритм|функци[ию]|таблиц[ыу] sql|\b(?:api|db|database|schema|sql|backend|software|algorithm|class|function|microservices?|(?:system|application|network|distributed|cloud|software|service|data|computer) architecture)\b/iu
+const mechanical=/^(?:сделай (?:расч[её]т|смету|резервную копию|аудит|отч[её]т|перевод|замер|выгрузку|проверку|.{1,24} (?:больше|меньше|на \d+))|переведи|перефразируй|скопируй|извлеки|выведи|распознай|сосчитай|посчитай|вычисли|рассчитай|сколько|найди|проверь|как (?:мне )?(?:создать|написать|сделать)|что такое|объясни|суммируй|исправь (?:ошибк|опечат|баг)|translate|extract|calculate|count|what is|summarize|fix|debug)(?:\s|[:,])/iu
 const implement=/(?:^|[\s,])(?:реализуй|сверстай|внедри|запрограммируй|внеси (?:его |это |изменения )?в (?:код|проект)|напиши код|собери (?:сайт|лендинг)|implement|build|code it)(?!\p{L})/iu
 const approved=/утвержд[её]н|согласованн|по (?:готовому|макету|образцу)|без (?:редизайна|изменения дизайна)|один в один|по figma|\b(?:approved|as is|pixel perfect|existing mockup)\b/iu
+// Distinguish the requested deliverable from the subject it describes.
+const routineOutput=/^(?:(?:подготовь|создай|сделай|напиши|собери|составь) (?:отч[её]т|смету|инструкцию|описание изображения|список названий|скрипт|(?:юнит-)?тест[ыа]?)|нужно (?:проверить|исправить ошибки)|подбери квартир\p{L}* по цене|(?:write|create|make|generate) (?:a |the )?(?:list of file names|(?:unit |integration )?tests?|report|plot of))(?!\p{L})/iu
+const technicalScenario=/(?:сценари\p{L}*.{0,60}(?:тестирован|разв[её]ртывани|маршрутизаци|регресси|авторизаци|нагрузк|работы модел|входа в систему)|тестов\p{L}* сценари)/iu
+// A technical topic in a poster, joke or brand name is not an engineering specification.
+const artSubject=/^(?:(?:создай|сделай|придумай|нарисуй|разработай|напиши|сочини|подготовь) (?:(?:\d+|три|две|пять|[а-яё-]+(?:ую|ой|ый|ые|ых)) ){0,2}(?:дизайн (?:сайта|лендинга)|сайт|лендинг|логотип|названи|слоган|афишу|постер|иллюстраци|шут(?:к|ок)|комикс|презентаци|юмористическ)|(?:design|draw|create|make|write) (?:a |an |the )?(?:poster|logo|website|illustration|landing page|slogan|joke|poem|presentation)\b)/iu
+// A new site requires a design decision even when 'design' is implicit.
+const webBuild=/^(?:собери (?:сайт|лендинг)|build (?:a |an |the |my )?(?:new |photo |photography |portfolio |responsive |modern |working |functional |static |full |complete |interactive |local |simple |small |personal |gallery |business |e-commerce |mobile-first ){0,4}(?:website|site|landing page))(?!\p{L}| (?:scraper|crawler|audit|tests?)\b)/iu
 const newDesign=/дизайн|концепци|придум|спроектиру|переосмысл|визуальн|\b(?:design|concept|redesign|imagine)\b/iu
 
 // The reference and challengers use the same code. Only the reviewed profile
@@ -114,22 +121,24 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   const avoid=/(?:не используй|do not use|don['’]t use)\s/iu.test(q)?exclusions(q):undefined
   const base={choice:pin,avoid}
   const x=q.replace(/^(?:(?:новая задача|new task)\s*:\s*|(?:а )?(?:теперь|now)\s+)/iu,"")
-  if(mechanical.test(x)&&!/(?:[.;]\s*| и )(?:придумай|разработай|переосмысли|design|invent)\s/iu.test(x))return {...base,implementation:false}
+  if((mechanical.test(x)||routineOutput.test(x)||technicalScenario.test(x))&&!/(?:[.;]\s*| и )(?:придумай|разработай|переосмысли|design|invent)\s/iu.test(x))return {...base,implementation:false}
   const build=implement.test(x)&&!/(?:не (?:реализуй|внедряй|пиши код)|без (?:кода|реализации)|do not implement|no code)/iu.test(x)
   // A brief can be a noun phrase. Technical delivery of a signed-off design
   // is a handoff, even without the imperative verb "implement".
   if(approved.test(x)&&/(?:реализаци|в[её]рстк|перенос в код|собери|сделай сайт|implementation|convert to code)/iu.test(x))
     return {...base,implementation:true}
   if(build&&(approved.test(x)||prior&&!newDesign.test(x)))return {...base,implementation:true}
+  const designingSite=webBuild.test(x)
   const original=direction.test(x),expressive=affect.test(x)
   if(/(?:без креатива|не придумывай|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
   const nameOnly=naming.test(x)&&!/(?:концепци|дизайн|интерьер|фасад|visual|concept).{0,80}(?:названи|слоган|name|slogan)/iu.test(x)
   const arrival=rules.entry==="broad"?/вход|\bentrance\b/iu.test(x):rules.entry==="scoped"&&entry.test(x)&&!utility.test(x)
-  const domain=nameOnly?"ideas":story.test(x)?"story":(space.test(x)||arrival)?"space":visual.test(x)?"visual":ideas.test(x)?"ideas":undefined
-  if(engineering.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
+  const freeIdea=/^(?:придумай (?:что[- ](?:нибудь|то)|чего[- ]нибудь)|пофантазируй|удиви меня|surprise me|use your imagination)(?!\p{L})/iu.test(x)
+  const domain=nameOnly?"ideas":story.test(x)?"story":(space.test(x)||arrival)?"space":visual.test(x)||designingSite||/^сделай (?:красиво|красивее)(?!\p{L})/iu.test(x)?"visual":ideas.test(x)||freeIdea?"ideas":undefined
+  if((engineering.test(x)||/[Аа]рхитектур.{0,24}ПО(?!\p{L})/u.test(x))&&!artSubject.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
   if(!domain&&!(prior&&(expressive||original)))return base
   const d=domain??prior!.domain
-  const nominal=/^(?:UI(?:\/UX)?|UX|презентаци[яи]|интерьер[ыа]?|фасад[ыа]?|архитектура|нейминг|слоган[ы]?|генерация идей|арт[ -]?дирекшн|визуальная концепция|дизайн|редизайн|мудборд|логотип)(?!\p{L})/iu.test(x)
+  const nominal=/^(?:иде[яи] для|UI(?:\/UX)?|UX|презентаци[яи]|интерьер[ыа]?|фасад[ыа]?|архитектура|нейминг|слоган[ы]?|генерация идей|арт[ -]?дирекшн|визуальная концепция|дизайн|редизайн|мудборд|логотип)(?!\p{L})/iu.test(x)
   if(nominal&&/сколько|стоимост|площадь|рассчитай|что (?:это|такое)|опечатк|исправь баг/iu.test(x)&&!creativeVerb.test(x))
     return {...base,implementation:false}
   // Critiquing design concepts is design work. Comparing quotes, costs
@@ -137,10 +146,10 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   const critique=/^(?:сравни|оцени|сопоставь|разбери|проанализируй|compare|evaluate|critique)\s/iu.test(x)&&
     /дизайн|айдентик|композиц|палитр|типограф|мудборд|визуальн|интерьер|фасад|планировк|лобби|вестибюл|зонирован|\b(?:designs?|visual|layouts?|interiors?|facades?|lobby|floor plans?)\b/iu.test(x)&&
     !/стоимост|смет|бюджет|цен[ауые]|договор|сроки|расход|площад|\b(?:price|cost|budget|contract)\b/iu.test(x)
-  const creative=/^(?:сгенер(?:ируй|ить|и)|сделай|создай|нарисуй|придумай).{0,80}(?:комикс|раскадровк|картин(?:к|ок)|изображени)/iu.test(x)||critique||nominal||creativeVerb.test(x)||expressive||original&&!!prior||
+  const creative=freeIdea||designingSite||/^(?:сгенер(?:ируй|ить|и)|сделай|создай|нарисуй|придумай).{0,80}(?:комикс|раскадровк|картин(?:к|ок)|изображени)/iu.test(x)||critique||nominal||creativeVerb.test(x)||expressive||original&&!!prior||
     /^(?:уникальная архитектурная|сложная визуальная|нестандартные решения)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
-    /^(?:идеи для|концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
-  if(!creative||build&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}
+    /^(?:концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
+  if(!creative||build&&!designingSite&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}
   const premium=expressive||original&&d!=="ideas"||/арт[ -]?дирек|глубок.{0,14}переосмысл|нестандартн.{0,20}решени|art direction/iu.test(x)
   return {...base,creative:{domain:d,effort:premium?"max":critique?"xhigh":d==="ideas"?"high":"xhigh",
     reason:expressive?"expressive":premium?"direction":d==="ideas"?"ideation":"design",mixed:build}}

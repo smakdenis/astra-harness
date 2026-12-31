@@ -5,7 +5,7 @@ const {inspect}=require(root+'catalog.ts')
 const {policy,inventory,analyse,preview,wantsReview}=require(root+'core.ts')
 const model=(providerID,id,extra={})=>({providerID,id,enabled:true,capabilities:{input:['text'],output:['text'],tools:true},
   limit:{context:64000,output:8192},...extra})
-const astra=model('single','gpt-6.3-astra'),sol=model('pair','gpt-6.2-sol'),terra=model('pair','gpt-6.1-terra')
+const astra=model('single','gpt-6.3-astra',{variants:[{id:'max'}]}),sol=model('pair','gpt-6.2-sol'),terra=model('pair','gpt-6.1-terra')
 const p=policy({providers:['single','pair']})
 const task=analyse([{text:'Придумай необычную входную группу жилого дома'}])
 const view=(models,rule=p,t=task)=>preview(inventory(models,rule),t,rule)
@@ -14,7 +14,9 @@ const source=(models,extra={})=>({models,providers:[{id:'single'},{id:'pair'}],
 
 test('an optional review can use a complete pair before any prompt leaves the controller',()=>{
   assert(wantsReview(task)&&!task.independent)
-  for(const models of [[astra,sol,terra],[terra,astra,sol]]){
+  assert.deepEqual(view([astra,sol,terra]).stages,[{stage:'execution',route:'single/gpt-6.3-astra#max'}])
+  const peer={...astra,providerID:'pair',id:'gpt-6.2-astra'}
+  for(const models of [[astra,sol,terra,peer],[peer,terra,astra,sol]]){
     const x=view(models)
     assert.equal(x.blocked,false)
     assert.deepEqual(x.stages.map(r=>r.stage),['execution','review'])
@@ -22,7 +24,7 @@ test('an optional review can use a complete pair before any prompt leaves the co
     assert.notEqual(x.stages[0].route,x.stages[1].route)
   }
   const cross=view([astra,sol,terra],{...p,crossProviderReview:true})
-  assert.equal(cross.stages[0].route,'single/gpt-6.3-astra')
+  assert.equal(cross.stages[0].route,'single/gpt-6.3-astra#max')
   assert.equal(cross.stages[1].stage,'review')
 })
 test('a voluntary second opinion preserves pins, provider priority, local execution and single-model operation',()=>{
@@ -31,7 +33,7 @@ test('a voluntary second opinion preserves pins, provider priority, local execut
     view(catalog,p,analyse([{text:task.last+'. Используй Astra'}])),
     view([{...astra,settings:{baseURL:'http://127.0.0.1:9000'}},sol,terra],{...p,discover:true})]){
     assert(!x.blocked)
-    assert.deepEqual(x.stages,[{stage:'execution',route:'single/gpt-6.3-astra'}])
+    assert.deepEqual(x.stages,[{stage:'execution',route:'single/gpt-6.3-astra#max'}])
   }
   const strict=analyse([{text:task.last+'. Нужна независимая проверка.'}])
   assert(view([astra],p,strict).blocked)

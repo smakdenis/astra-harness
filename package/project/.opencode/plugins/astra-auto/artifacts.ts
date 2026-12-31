@@ -17,11 +17,17 @@ export function toolRefusal(s:string){
 export function fileOrder(q:string){
   return imperative.test(q)&&!negated.test(q)&&!meta.test(q)&&/(?:^|\s)файл(?:ы|а|ов)?(?:\s|$)|\bfiles?\b/iu.test(q)
 }
+export const imageRoute="openai/ChatGPT Images"
+export function deliveryCalls(d:Delivery){
+  return Number(d.images>0)+d.images+Number(d.files.length>d.images)
+}
 const raster=/^(?:png|jpeg|jpg|webp)$/i
 export const isRaster=(f:Output)=>raster.test(f.format)
 const formatRe=/(?<![\p{L}\d_])(?:txt|md|csv|json|svg|xlsx|docx|pptx|pdf|png|jpe?g|webp)(?![\p{L}\d_])/giu
 export function planDelivery(q:string,goal:string):Delivery|undefined{
+  if(/^(?:экспортируй|сохрани|выгрузи|export|save)\s+(?:(?:эту|готовую|это|готовое|the|this)\s+)?(?:картинк|изображени|фотограф|фото|image|picture|photo).{0,30}\s(?:в|как|as|to)\s+\S*(?:png|jpe?g|webp)\b/iu.test(q))return
   const follow=correction.test(q)&&visual.test(goal)
+  if(/(?:только текст|только идея|не рисуй|не отрисовывай|без (?:генерации|отрисовки|картинок|иллюстраций)|text only|do not draw|no images)/iu.test(q))return
   if(!(imperative.test(q)||follow)||negated.test(q)||meta.test(q)||/из (?:файла|книги|таблицы)|(?:измени|обнови|переименуй|удали|открой|прочитай|отправь|загрузи|прикрепи|вставь в|на основе файла|содержимым:)|\b(?:existing|from file|read|delete|update|upload)\b/iu.test(q))return
   const head=q.split(/(?:\s[:—]\s|\n)/u,1)[0].replace(/[«»"“”\x60]/gu,"")
   const explicit=[...head.matchAll(formatRe)]

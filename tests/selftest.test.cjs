@@ -63,3 +63,34 @@ test('service diagnostics distinguish missing capacity from a clean audit withou
   assert.equal(full.capabilities.find(c=>c.id==='parallel').review,'separate')
   assert.doesNotMatch(renderHealth(full)+JSON.stringify(full),/fixture|gpt-|high|openai|provider|\.ts/)
 })
+test('50 intents on a mixed catalog: Max authors, no silent fallback, no generators in the audit',()=>{
+  const {creativeAudit}=require(root+'selftest.ts')
+  const settings=policy({discover:true,providers:['openai','vercel'],maxRequests:24,preferByKind:{creative:['vercel/amazon/ergo-1.0']}})
+  const models=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-sol','gpt-6.1-terra'].map(id=>model(id,'openai'))
+  const routes=inventory([...models,model('amazon/ergo-1.0','vercel'),model('zai/glm-5.4','vercel')],settings)
+  const a=creativeAudit(routes,settings)
+  assert.equal(a.requests,0)
+  assert.equal(a.count,50)
+  assert.equal(new Set(a.rows.map(x=>x.id)).size,50)
+  assert.equal(a.rows.filter(x=>x.expectedCreative).length,30)
+  assert.equal(a.blocked,0)
+  assert.deepEqual(a.rows.filter(x=>x.issues.length),[])
+  const row=id=>a.rows.find(x=>x.id===id)
+  for(const x of a.rows){
+    assert.equal(x.stages[0].route==='openai/gpt-6.3-astra#max',x.expectedCreative,x.id)
+    assert.equal(x.stages.some(s=>s.stage==='image'),['comic-series','poster','illustration','photo-series','brand-poster'].includes(x.id),x.id)
+  }
+  assert.equal(row('comic-series').plannedCalls,7)
+  assert.equal(row('api').kind,'code')
+  assert.equal(row('arithmetic').plannedCalls,0)
+  assert.deepEqual(row('exact-file').stages.map(s=>s.stage),['execution','readback'])
+  assert.equal(row('exact-file').stages.at(-1).route,'local')
+  assert.deepEqual(row('comic-series').stages.map(s=>s.stage),['concept','image','review','readback'])
+  assert.deepEqual(row('web-build').stages.slice(0,2).map(s=>s.stage),['concept','implementation'])
+  const reduced=routes.filter(c=>c.ref.variant!=='max')
+  assert(creativeAudit(reduced,settings).rows.every(x=>x.expectedCreative===x.blocked))
+  const fake=[{...model('untrusted-gpt-6.3-astra-fastest','openai')},
+    {...model('gpt-6.3-astra','openai'),modelID:'gpt-6.2-sol'},
+    {...model('gpt-6.2-astra','openai'),variants:[{id:'max',settings:{reasoningEffort:'low'}}]}]
+  assert(creativeAudit([...reduced,...inventory(fake,settings)],settings).rows.filter(x=>x.expectedCreative).every(x=>x.blocked))
+})

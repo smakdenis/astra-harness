@@ -1,5 +1,5 @@
 // Explicit, self-contained comparison. No network, model calls or history here.
-import {analyse,canReview,chatRecall,refKey,resumeRequest,reviewTask,select,upstream,
+import {analyse,canReview,chatRecall,refKey,resumeRequest,reviewTask,select,selectAuthor,upstream,
   type Candidate,type Policy,type Task} from "./core.ts"
 import {arenaBrief,arenaJudge} from "./arena.ts"
 
@@ -46,13 +46,14 @@ export function planArena(input:ArenaInput,p:Policy,pool:readonly Candidate[],at
   const task:Task={...source,tools:false,noShell:true,noWrite:true,noNetwork:true,textOnly:true,independent:false,
     bytes:Math.max(bytes(arenaBrief(text,0)),bytes(arenaBrief(text,1)))+(pro?2*arenaBytes+1024:0)}
   const review:Task={...reviewTask(task,0,!!source.creative),bytes:bytes(arenaJudge(text,"",""))+2*arenaBytes+256}
+  const leads=selectAuthor(pool,task,p).ranked
   const workers=select(pool,task,p).ranked
   const judges=select(pool,review,p).ranked
   const compatible=(a:Candidate,b:Candidate)=>a.ref.providerID===b.ref.providerID&&a.local===b.local&&
     a.subscription===b.subscription&&a.ref.id!==b.ref.id&&upstream(a.alias)!==upstream(b.alias)
   // Prefer the best available author. With only two independent models, two
   // separate contexts on the author can compete, but the judge must be distinct.
-  for(const {candidate:first} of workers){
+  for(const {candidate:first} of leads){
     const peers=judges.filter(({candidate:c})=>compatible(first,c)&&canReview(first,c,task,p))
     if(!peers.length)continue
     // Reserve the highest ranked independent judge before assigning the

@@ -13,7 +13,7 @@ const hook=registerHooks({resolve(id,context,next){
     return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(`
       export * from "${url}"
       export const chatGPT=async()=>"fixture"
-      export const draw=async()=>globalThis.fixtureImage()
+      export const draw=async(_,brief)=>globalThis.fixtureImage(JSON.parse(brief))
     `)}
   }
   if(id.startsWith('@opencode/plugin'))return {url:mock,shortCircuit:true}
@@ -132,7 +132,7 @@ test('review history switches a first worker, never the independent reviewer or 
   const settings={localProviders:['fixture'],maxRequests:2,preferByKind:{code:['fixture/'+judge]}}
   const change=extra=>fs.writeFileSync(config,JSON.stringify({...settings,...extra}))
   change({})
-  const model=id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+  const model=id=>({id,providerID:'fixture',enabled:true,variants:id.endsWith('astra')?[{id:'max'}]:[],settings:{baseURL:'http://127.0.0.1:1/v1'},
     capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}})
   let veto=false
   options.input=c=>c.model.id===a?300:50
@@ -147,7 +147,7 @@ test('review history switches a first worker, never the independent reviewer or 
   const again=await boot()
   const plan=JSON.parse(await again('preview','Astra: маршрут '+q(11)))
   assert.equal(plan.adaptation?.reason,'review-token-tie',JSON.stringify(plan))
-  assert.equal(plan.stages[0].route,'fixture/'+b)
+  assert.equal(plan.stages[0].route,'fixture/'+b+'#max')
   assert.equal(plan.stages[1].route,'fixture/'+judge)
   assert.equal(options.hits,20)
   veto=true
@@ -155,7 +155,7 @@ test('review history switches a first worker, never the independent reviewer or 
   assert.deepEqual(options.log.slice(-2),[[b,'execution'],[judge,'review']])
   const restored=JSON.parse(await again('after','Astra: маршрут '+q(12)))
   assert(!restored.adaptation)
-  assert.equal(restored.stages[0].route,'fixture/'+a)
+  assert.equal(restored.stages[0].route,'fixture/'+a+'#max')
   const report=JSON.parse(await again('metrics','Astra: эффективность json'))
   assert.equal(report.summary.total.adapted,1)
   assert.equal(report.summary.total.reviewRework,1)
@@ -174,7 +174,7 @@ test('an inline phone image retains its snapshot and the preview agrees with bot
   const file={name:'private.png',mime:'image/png',data,source:{type:'uri',uri:'file:///stale.png'}}
   const files=[{uri:'data:image/png;base64,'+data,name:file.name}]
   assert(data.length>400000)
-  const model=(id,context=64000,vision=true)=>({id,providerID:'fixture',enabled:true,
+  const model=(id,context=64000,vision=true)=>({id,providerID:'fixture',enabled:true,variants:id.endsWith('astra')?[{id:'max'}]:[],
     settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:vision?['text','image']:['text'],output:['text']},
     limit:{context,output:8192}})
   options.catalog=[model('gpt-6.3-astra'),model('gpt-6.2-sol'),model('gpt-6.1-terra',64000,false)]
@@ -188,7 +188,7 @@ test('an inline phone image retains its snapshot and the preview agrees with bot
   const plan=JSON.parse(await run('route-photo','Astra: маршрут '+task,files))
   assert.equal(plan.requests,0)
   assert.equal(options.hits,2)
-  assert.deepEqual(plan.stages.map(s=>s.route),options.log.map(([id])=>'fixture/'+id))
+  assert.deepEqual(plan.stages.map(s=>s.route),options.log.map(([id])=>'fixture/'+id+(id.endsWith('astra')?'#max':'')))
   await run('snapshot',task,[file])
   assert.equal(options.hits,4)
   for(const actual of delivered)assert(actual.length===1&&actual[0].uri===files[0].uri)
@@ -258,6 +258,8 @@ test('catalog failures do not turn remote diagnostics into an unhandled rejectio
 test('single-model ideation exposes a draft without claiming review, mandatory checks still stop before execution',async t=>{
   const {boot,options,store}=fixture(t),run=await boot()
   options.answer=()=>'Белая линия'
+  options.catalog=[{id:'gpt-6.3-astra',variants:[{id:'max'}],providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+    capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}]
   const q='Придумай название для отеля'
   const res=await run('draft',q)
   assert.match(res,/Белая линия/)
@@ -348,7 +350,7 @@ test('a cold project exposing only the controller can warm up before the first g
 const arenaBrief25='Придумай выразительную концепцию фасада отеля'
 function arenaFixture(t){
   const base=fixture(t),{options}=base
-  options.catalog=['alpha','beta'].map(id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+  options.catalog=['gpt-6.3-astra','beta'].map(id=>({id,providerID:'fixture',enabled:true,variants:[{id:'max'}],settings:{baseURL:'http://127.0.0.1:1/v1'},
     capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
   const strong='Рельефные панели ловят свет у главного входа.',weak='Медная кровля отражает цвет неба.'
   const inputs=[]
@@ -422,17 +424,25 @@ test('Arena will not continue after a budget change, retry a failed contest or m
 })
 test('image saved before veto, re-reviewed from disk once without edit or generation',{skip:!process.env.ASTRA_FILES_PYTHON},async t=>{
   const {boot,options,store}=fixture(t),run=await boot()
-  options.catalog=['gpt-6.3-astra','gpt-6.2-sol'].map(id=>({id,providerID:'openai',enabled:true,
+  options.catalog=['gpt-6.3-astra','gpt-6.2-sol'].map(id=>({id,providerID:'openai',enabled:true,variants:id.endsWith('astra')?[{id:'max'}]:[],
     capabilities:{tools:true,input:['text','image'],output:['text']},limit:{context:128000,output:8192}}))
   options.providers=[{id:'openai'}]
   options.link={type:'credential',method:'oauth'}
   options.url='https://api.openai.com/v1/responses'
   const bytes=require('./phone-image.cjs')(),file=path.join(options.root,'page.png')
   let draws=0,seen=false
-  globalThis.fixtureImage=()=>{draws++;return {data:{image:bytes.toString('base64')},tokens:null}}
+  globalThis.fixtureImage=({brief})=>{
+    assert.equal(brief.composition,'Сова летит над рекой')
+    draws++
+    return {data:{image:bytes.toString('base64')},tokens:null}}
   t.after(()=>delete globalThis.fixtureImage)
   const order='Нарисуй картинку с совой через ChatGPT Images и сохрани как page.png.'
-  options.answer=(_,prompt)=>{
+  options.answer=(c,prompt)=>{
+    if(c.metadata.astraStage==='concept'){
+      assert.equal(c.model.variant,'max')
+      assert.equal(c.model.id,'gpt-6.3-astra')
+      return JSON.stringify({style:'Акварель',pages:['Сова летит над рекой']})
+    }
     seen=fs.readFileSync(file).equals(bytes)&&prompt.includes('существенные нарушения')
     return '{"verdict":"fail","defects":["Нет совы"]}'
   }
@@ -452,8 +462,74 @@ test('image saved before veto, re-reviewed from disk once without edit or genera
   const answer=await run('art','Astra: рецензия page.png')
   assert.match(answer,/выполнено/,answer)
   assert.equal(draws,1)
-  assert.equal(options.hits,2)
+  assert.equal(options.hits,3)
   assert(permissions.every(x=>x==='read'))
   assert.equal(fs.statSync(file).mtimeMs,before)
   assert.deepEqual(fs.readFileSync(file),bytes)
+})
+test('one Astra Max concept drives five distinct pages, and incomplete direction stops before drawing',{skip:!process.env.ASTRA_FILES_PYTHON},async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  options.catalog=['gpt-6.3-astra','gpt-6.2-sol'].map(id=>({id,providerID:'openai',enabled:true,variants:[{id:'max'},{id:'high'}],
+    capabilities:{input:['text','image'],output:['text']},limit:{context:64000,output:8192}}))
+  options.providers=[{id:'openai'}]
+  options.link={type:'credential',method:'oauth'}
+  options.url='https://api.openai.com/v1/responses'
+  const pages=Array.from({length:5},(_,i)=>'Сюжет '+(i+1)),drawn=[]
+  const image=require('./phone-image.cjs')().toString('base64')
+  globalThis.fixtureImage=({brief,image:n,total})=>{
+    drawn.push(brief.composition)
+    assert.equal(brief.style,'Витраж')
+    assert.equal(brief.composition,pages[n-1])
+    assert.equal(total,5)
+    return {data:{image},tokens:null}
+  }
+  t.after(()=>delete globalThis.fixtureImage)
+  const order='Сделай 5 комиксов из 9 картинок про сову.'
+  let valid=false
+  options.answer=(c,prompt)=>{
+    if(c.metadata.astraStage==='review'){
+      assert.equal(c.model.id,'gpt-6.2-sol')
+      assert(pages.every(page=>prompt.includes(page)))
+      return '{"verdict":"pass","defects":[]}'
+    }
+    assert.equal(c.metadata.astraStage,'concept')
+    assert.equal(c.model.variant,'max')
+    assert.equal(c.model.id,'gpt-6.3-astra')
+    return JSON.stringify({style:'Витраж',pages:valid?pages:pages.slice(0,4)})
+  }
+  const plan=JSON.parse(await run('plan','Astra: маршрут '+order))
+  assert.equal(plan.plannedCalls,7)
+  assert.equal(options.hits,0)
+  assert.match(await run('bad',order),/НЕ ПРИНЯТО/)
+  assert.equal(options.hits,1)
+  assert.equal(drawn.length,0)
+  valid=true
+  const result=await run('batch',order)
+  assert.match(result,/выполнено.*astra Max.*ChatGPT Images/,result)
+  assert.deepEqual(drawn,pages)
+  const receipt=[...store.values()].find(x=>x?.state==='accepted'&&x.delivery)
+  assert.equal(receipt.requests,7)
+  assert.equal(receipt.selection.concept,'openai/gpt-6.3-astra#max')
+  assert.equal(receipt.checkpoint.files.length,5)
+  assert.equal(options.hits,3)
+})
+test('failed concept never falls through to implementation or a weaker author',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  options.catalog=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra'].map(id=>({id,providerID:'fixture',enabled:true,
+    settings:{baseURL:'http://127.0.0.1:1/v1'},variants:[{id:'max'},{id:'high'}],capabilities:{tools:true,input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+  options.answer=()=> 'Не могу выполнить задачу.'
+  const output=await run('website','Создай дизайн сайта и реализуй его в проекте.')
+  assert.match(output,/НЕ ПРИНЯТО/)
+  assert.deepEqual(options.log,[['gpt-6.3-astra','concept']])
+  options.catalog=options.catalog.filter(c=>!c.id.includes('astra'))
+  assert.match(await run('missing','Сочини шутку про енота'),/ASTRA_MAX_REQUIRED/)
+  assert.equal(options.hits,1)
+})
+test('the 50-case command reaches the creative audit even without Astra and never prompts a model',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  const result=JSON.parse(await run('audit','Astra: самотест 50'))
+  assert.equal(result.mode,'creative-audit')
+  assert.equal(result.count,50)
+  assert(result.rows.filter(x=>x.expectedCreative).every(x=>x.blocked))
+  assert.equal(options.hits,0)
 })

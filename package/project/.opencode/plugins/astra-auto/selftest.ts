@@ -1,5 +1,5 @@
-import {analyse,refKey,upstream,VERSION,type Candidate,type Policy,type UserTurn} from "./core.ts"
-import {teamPreview} from "./parallel.ts"
+import {analyse,isMax,refKey,upstream,VERSION,type Candidate,type Policy,type UserTurn} from "./core.ts"
+import {deliveryPreview,teamPreview} from "./parallel.ts"
 
 // A snapshot of eligible routes, never a request to an agent. The catalog is
 // obtained once. Do not copy prompts, history or private connection settings.
@@ -138,4 +138,91 @@ export function renderHealth(h:ReturnType<typeof routeHealth>){
   if(h.status!=="planned")lines.push("Проверь «Astra: модели» и «Astra: маршрут <задача>».")
   lines.push("Способность моделей отвечать, качество и остаток квоты не проверялись.")
   return lines.join("\n")
+}
+
+// Independent expectations, including follow-ups. All inputs are synthetic.
+export const creativeCases:readonly [string,boolean,string,string,string?][]=[
+  ["comic-series",true,"Одна концепция серии и пять страниц","Сделай 5 комиксов из 9 картинок. Каждый комикс должен быть юморным на тему гейминга и умной клавиатуры."],
+  ["comic-storyboard",true,"Сценарий без генерации изображений","Придумай смешную раскадровку про ночную смену геймера, 9 кадров. Только текст."],
+  ["comic-continuity",true,"Доработка идеи с учётом предыдущих героев","Придумай двух персонажей для комикса про космопорт.","Сделай его теплее, а финал смешнее."],
+  ["humor",true,"Авторский юмор","Напиши три шутки про удалёнку с неожиданной концовкой."],
+  ["short-story",true,"Авторская проза","Write a short story in which a lighthouse gets lost at sea."],
+  ["poetry",true,"Поэзия","Сочини стихотворение о туманном порте в восемь строк."],
+  ["film",true,"Драматургия ролика","Разработай сценарий трейлера фестиваля света. Умести историю в 40 секунд."],
+  ["world",true,"Игровой мир","Придумай вымышленный мир настольной игры про облачные острова."],
+  ["naming",true,"Нейминг","Предложи семь названий для мастерской керамики, без англицизмов."],
+  ["taglines",true,"Слоганы","Brainstorm five taglines for a cycling café near a mountain pass."],
+  ["identity",true,"Визуальная идентичность бренда","Разработай айдентику и фирменный стиль школы фотографии."],
+  ["campaign",true,"Рекламная идея","Придумай рекламную кампанию местного книжного магазина к первому снегу."],
+  ["logo",true,"Авторский векторный знак","Создай логотип студии света в файле light.svg."],
+  ["poster",true,"Арт-дирекция и выпуск изображения","Нарисуй афишу джазового вечера и сохрани как jazz.png."],
+  ["illustration",true,"Иллюстрация по англоязычному заданию","Generate an illustration of a fox in a library and save it as fox.png."],
+  ["photo-series",true,"Общий стиль трёх изображений","Сгенерируй три изображения ночного города в едином стиле."],
+  ["deck",true,"Визуальная концепция презентации и файл","Создай презентацию launch.pptx для премьеры новой коллекции светильников."],
+  ["deck-narrative",true,"Драматургия и дизайн презентации","Design a pitch deck for a public observatory. Start with a human story."],
+  ["hotel",true,"Архитектура фасада","Спроектируй фасад небольшого отеля рядом с сосновым бором."],
+  ["apartment",true,"Планировка жилья","Предложи две планировки кухни-гостиной для семьи с детьми."],
+  ["lobby-follow",true,"Уточнение выбранного интерьера","Придумай три концепции для лобби жилого дома.","Второй вариант, но с более мягким светом."],
+  ["entry",true,"Входная группа музея","Предложи входную группу для музея керамики."],
+  ["design-review",true,"Аргументированный выбор дизайна","Сравни две палитры интерьера. Первая графит и ясень, вторая охра и дуб. Какая лучше подойдёт для камерной гостиной?"],
+  ["ui",true,"Дизайн интерфейса","Разработай UI/UX приложения для бронирования переговорных."],
+  ["web-concept",true,"Только визуальная концепция сайта","Придумай дизайн сайта галереи авторских снимков. Без кода."],
+  ["web-build",true,"Дизайн перед реализацией сайта","Создай дизайн сайта для фотопринтов и реализуй его в проекте."],
+  ["web-redesign",true,"Редизайн перед реализацией в React","Redesign the landing page for a film archive and implement it in React."],
+  ["premium-follow",true,"Доработка визуального решения","Придумай дизайн первого экрана сайта.","Хочу более премиальную композицию, сделай акцент на фотографии."],
+  ["visual-direction",true,"Образ пространства по эмоциональному заданию","Make this hotel lobby unforgettable without using bright colors."],
+  ["brand-poster",true,"Один замысел для изображения и текста","Создай файлы poster.png и brief.md для фестиваля. Придумай единую визуальную концепцию."],
+  ["translation",false,"Перевод цитаты","Переведи на английский «Придумай необычный фасад отеля»."],
+  ["copyedit",false,"Корректура","Исправь опечатки в тексте «Концепцыя интрьера гостинной»."],
+  ["extract",false,"Извлечение данных","Извлеки даты из описания выставки. Открытие 10.02, закрытие 28.02. Верни только JSON."],
+  ["summary",false,"Сжатие готового текста","Summarize this design brief in one sentence. Use oak for desks and steel for lamps."],
+  ["arithmetic",false,"Локальная арифметика","Вычисли: 321 × 123"],
+  ["area",false,"Расчёт площади","Рассчитай площадь фасада шириной 11 м и высотой 4 м за вычетом окна 2 × 2 м."],
+  ["estimate",false,"Сверка сметы","Сверь смету на дизайн интерьера. 45 часов по 2000 рублей, итог указан 92 000 рублей."],
+  ["excel",false,"Проверка Excel","Проанализируй таблицу budget.xlsx и проверь формулы итоговой строки."],
+  ["excel-follow",false,"Продолжение анализа таблицы","В книге lots.xlsx найди строки без цены.","Продолжай"],
+  ["research",false,"Поиск и проверка данных","Исследуй рынок гостиниц и приведи первичные источники для каждого вывода."],
+  ["software",false,"Проектирование программной системы","Предложи архитектуру сервиса бронирования отелей с очередью событий."],
+  ["database",false,"Структура базы данных","Design a database schema for a photo gallery with albums and tags."],
+  ["api",false,"Контракт API","Спроектируй API для каталога квартир с фильтрами и пагинацией."],
+  ["debug",false,"Исправление кода","Исправь баг в интерфейсе сайта, кнопка не закрывает меню. Запусти тесты."],
+  ["debug-follow",false,"Продолжение отладки","Исправь ошибку импорта в app.ts.","Продолжай"],
+  ["approved",false,"Реализация согласованного макета","Реализуй утверждённый дизайн сайта по готовому макету без изменений."],
+  ["handoff",false,"Переход от идеи к исполнению","Придумай дизайн лендинга для фотостудии.","Реализуй утверждённый вариант без редизайна."],
+  ["new-topic",false,"Новая задача без старого творческого контекста","Напиши рассказ о космосе.","Новая задача. Вычисли сумму 12 и 15."],
+  ["exact-file",false,"Дословная запись строки","Создай файл note.txt с точным содержимым:\nПридумай идею для логотипа"],
+  ["data-file",false,"Запись готовых данных","Создай файл prices.csv со столбцами товар и цена. Единственная строка чай,1200."]
+]
+const expectedKinds:Record<string,string>={
+  "web-build":"code","web-redesign":"code",translation:"text",copyedit:"text",extract:"extract",summary:"text",
+  arithmetic:"math",area:"math",estimate:"math",excel:"spreadsheet","excel-follow":"spreadsheet",research:"research",
+  software:"code",database:"code",api:"code",debug:"code","debug-follow":"code",approved:"code",handoff:"code",
+  "new-topic":"math","exact-file":"code","data-file":"text"
+}
+const expectedImages:Record<string,number>={"comic-series":5,poster:1,illustration:1,"photo-series":3,"brand-poster":1}
+export function creativeAudit(pool:Candidate[],p:Policy){
+  const models=new Map(pool.map(c=>[refKey(c.ref),c]))
+  const rows=creativeCases.map(([id,expectedCreative,goal,first,next])=>{
+    const turns=(next?[first,next]:[first]).map(text=>({text}))
+    const task=analyse(turns)
+    task.bytes=Math.max(task.bytes,Buffer.byteLength(JSON.stringify(turns.map(t=>({role:"user",...t})))))
+    const v=task.delivery?deliveryPreview(pool,task,p):teamPreview(pool,task,p)
+    const author=v.stages.find(s=>s.stage==="execution"||s.stage==="concept"||s.stage==="parallel")
+    const candidate=author&&models.get(author.route)
+    const issues:string[]=[]
+    if(!!task.creative!==expectedCreative)issues.push("intent")
+    if(task.kind!==(expectedKinds[id]??"creative"))issues.push("kind")
+    if(!v.blocked){
+      const image=v.stages.find(s=>s.stage==="image")
+      if((image&&"requests" in image?image.requests:0)!==(expectedImages[id]??0))issues.push("image-count")
+      if(expectedImages[id]&&author?.stage!=="concept")issues.push("missing-concept")
+      if(id==="exact-file"&&v.stages.at(-1)?.stage!=="readback")issues.push("missing-readback")
+      if(id==="arithmetic"&&p.localExact&&v.plannedCalls)issues.push("unnecessary-call")
+    }
+    if(expectedCreative&&!v.blocked&&(!candidate||!isMax(candidate)))issues.push("missing-max")
+    if(!v.blocked&&v.reviewRequired&&!v.stages.some(s=>s.stage==="review"))issues.push("missing-review")
+    return {id,goal,expectedCreative,kind:task.kind,blocked:v.blocked,stages:v.stages,plannedCalls:v.plannedCalls,issues}
+  })
+  return {version:VERSION,mode:"creative-audit",requests:0,qualityMeasured:false,count:rows.length,
+    blocked:rows.filter(r=>r.blocked).length,issues:rows.filter(r=>r.issues.length).length,rows}
 }

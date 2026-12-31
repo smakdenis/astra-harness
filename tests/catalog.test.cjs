@@ -168,7 +168,7 @@ test('plan helper is project-scoped, dry by default, idempotent and preserves th
 test('mixed catalog: creative comparison, analysis, extraction and spreadsheet work',async()=>{
   const {pool}=await inspect(source([...gpt,...v,model('gpt-6.1-sol','openai')]),base)
   const expected=[
-    ['Сравни три концепции дизайна отеля','creative','openai/gpt-6.3-astra#xhigh'],
+    ['Сравни три концепции дизайна отеля','creative','openai/gpt-6.3-astra#max'],
     ['Исследуй рынок оконных систем Москвы','research','vercel/moonshotai/kimi-k3.1-pro#high'],
     ['Найди свежие тендеры на проектирование школ','research','vercel/moonshotai/kimi-k3.1-pro#high'],
     ['Очисти Excel-файл от дублей и проверь формулы','spreadsheet','openai/gpt-6.2-sol#xhigh'],

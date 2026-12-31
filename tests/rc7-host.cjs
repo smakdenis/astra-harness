@@ -111,7 +111,10 @@ async function main(){
       else if(step===1)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: album.html\n+<main><h1>Серия</h1><details><summary>Подпись</summary>Утро</details></main><!--'+'x'.repeat(42000)+'-->\n*** End Patch'})}
       else answer='Сохранил album.html с раскрывающейся подписью. В браузере не запускал.'
     }else if(mode.startsWith('photo-site-')){
-      if(input.model!=='worker'){
+      if(messages.includes('Этап концепции.')){
+        answer='Крупный заголовок над счётчиком, акцент на фотографиях.'
+        step-- // concept precedes the indexed implementation steps
+      }else if(input.model!=='worker'){
         if(mode==='photo-site-stale')await fs.appendFile(path.join(project,mode+'.js'),'// changed')
         if(mode==='photo-site-script')await fs.appendFile(path.join(project,'existing.js'),'// changed')
         const facts=mode==='photo-site-points'?['В h1 указано «Фотографии».','Параграф #count расположен сразу после h1.']:[]
@@ -628,6 +631,8 @@ async function main(){
     }
     if(process.argv.includes('--file-stamps'))return
     // Two independent reviewers must be available for the single-review assertion to be meaningful.
+    const maxAuthor={name:'gpt-6.3-astra',...def,variants:[{id:'max',settings:{reasoningEffort:'max'}}]}
+    provider.models[maxAuthor.name]=maxAuthor
     provider.models.arbiter={name:'arbiter',...def}
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await scenario('photo-site-large',{maxOutput:4096,maxTaskRequests:72,research:false})
@@ -642,7 +647,10 @@ async function main(){
       const separate=name==='photo-site-separate'
       const request=separate?'Нужны две отдельные рецензии дизайна и кода.':'Нужна проверка.'
       const output=await prompt('Создай на диске рабочий сайт для фотографий. Прочитай photo-rules.md и photo-data.js. Запиши четыре файла '+['.html','.css','.js','.md'].map(ext=>name+ext).join(', ')+'. Без shell, сети. '+request+points)
-      const flow=calls.slice(at)
+      assert.equal(calls[at].model,maxAuthor.name)
+      assert.equal(calls[at].effort,'max')
+      assert.equal(calls[at].tools,0)
+      const flow=calls.slice(at+1)
       assert.equal(flow.length,name==='photo-site-input'?9:separate?11:10,output.out)
       assert(flow.slice(0,9).every(c=>c.model==='worker'),output.out)
       assert.match(flow[0].messages,/цельные файлы/)
@@ -680,6 +688,7 @@ async function main(){
       else assert.match(output.out,/НЕ ПРИНЯТО/)
     }
     delete provider.models.arbiter
+    delete provider.models[maxAuthor.name]
     // Distinct design and implementation models exercise the handoff to a non-creative worker task.
     {
       const previous=provider.models
@@ -1533,7 +1542,9 @@ async function main(){
       assert.equal(currentCalls().at(-1).model,'judge')
       console.log('V215_RECOVERY_OK automatic review, timeout, restart, one blind read-only reviewer, no write or replay, stale copy blocked')
       const from=calls.length
-      await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      provider.models={[maxAuthor.name]:maxAuthor,judge:{...previousModels.judge,capabilities:{...def.capabilities,tools:false}}}
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('round-site',{maxTaskRequests:72,prefer:['fixture/gpt-6.3-astra','fixture/judge']})
       const goal='https://example.org/ делаем полное обновление сайта. Со всей информацией, файлами о заводе. Нужно сделать логотипы заново.'
       const site=await prompt(goal+'\nAttached file: '+String.fromCharCode(96)+path.join(root,'example.SKILL.md')+String.fromCharCode(96))
       const rounds=calls.slice(from)
@@ -1567,9 +1578,9 @@ async function main(){
       await fs.writeFile(path.join(project,'check.cjs'),'// '+('test line '.repeat(16)+'\n// ').repeat(103)+'END_CHECK_SOURCE\nconsole.log("Manifest: 91 files")')
       for(const folder of ['good','broken'])await fs.mkdir(path.join(project,folder))
       await fs.writeFile(path.join(project,'good','page.html'),'<html><title>Other</title><body>Page</body></html>')
-      await scenario('round-static',{maxTaskRequests:120,detailedReports:false,prefer:['fixture/gpt-6.2-sol','fixture/judge']})
+      await scenario('round-static',{maxTaskRequests:120,detailedReports:false,prefer:['fixture/gpt-6.3-astra','fixture/judge']})
       const success=await prompt(goal)
-      assert.match(success.out,/Astra Auto · выполнено · gpt-6.2-sol · проверка judge$/,success.out)
+      assert.match(success.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,success.out)
       assert(calls.at(-1).messages.includes('siteBuild')&&calls.at(-1).messages.includes('pages'))
       const beforeRecheck=calls.length
       assert.match((await prompt('Astra: проверить',[],success.id)).out,/Содержимое совпадает/)
@@ -1586,10 +1597,10 @@ async function main(){
       await fs.mkdir(path.join(project,'other'))
       mode='round-recheck';step=0
       const checkedAgain=await prompt(goal)
-      assert.match(checkedAgain.out,/Astra Auto · выполнено · gpt-6.2-sol · проверка judge$/,checkedAgain.out)
+      assert.match(checkedAgain.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,checkedAgain.out)
       assert(calls.at(-1).messages.includes('END_CHECK_SOURCE')&&calls.at(-1).messages.includes('testReported')&&calls.at(-1).messages.includes('previewReads'))
       assert.match(checkedAgain.out,/Охват уточнён/)
-      assert.deepEqual(calls.slice(-3).map(c=>[c.model,c.tools]),[['judge',0],['gpt-6.2-sol',0],['judge',0]])
+      assert.deepEqual(calls.slice(-3).map(c=>[c.model,c.tools]),[['judge',0],['gpt-6.3-astra',0],['judge',0]])
       await fs.unlink(path.join(project,'other','index.html'))
       mode='round-recheck-block';step=0
       const vetoed=await prompt(goal)
@@ -1599,7 +1610,7 @@ async function main(){
       mode='round-recheck-continue';step=0
       const finished=await prompt('Продолжай',[],vetoed.id)
       assert.match(finished.out,/Охват уточнён.*Astra Auto · выполнено/s,finished.out)
-      assert.deepEqual(calls.slice(atVeto).map(c=>[c.model,c.tools]),[['gpt-6.2-sol',0],['judge',0]])
+      assert.deepEqual(calls.slice(atVeto).map(c=>[c.model,c.tools]),[['gpt-6.3-astra',0],['judge',0]])
       console.log('REPORT_OK correction and fresh veto-capable review were both tool-free')
       await fs.mkdir(path.join(project,'again'))
       await fs.copyFile(path.join(project,'good','page.html'),path.join(project,'again','page.html'))
@@ -1613,7 +1624,7 @@ async function main(){
       const priorCalls=calls.length
       mode='round-static-retry';step=0
       const recovered=await prompt('Astra: рецензия',[],rejected.id)
-      assert.match(recovered.out,/Astra Auto · выполнено · gpt-6.2-sol · проверка judge$/,recovered.out)
+      assert.match(recovered.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,recovered.out)
       assert.equal(calls.length,priorCalls+1)
       assert(calls.at(-1).messages.includes('siteBuild')&&calls.at(-1).tools===0)
       await fs.mkdir(path.join(project,'rebuilt'))

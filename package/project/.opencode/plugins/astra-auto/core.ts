@@ -1,4 +1,4 @@
-import {artFollow,fileOrder,planDelivery,toolRefusal,type Delivery} from "./artifacts.ts"
+import {deliveryCalls,artFollow,fileOrder,planDelivery,toolRefusal,type Delivery} from "./artifacts.ts"
 import {combineAvoid,upstream,released,variantFollow,type Rules,intent,directionFor,designFollow,familyRe,matchesChoice,type Intent} from "./creative.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
@@ -58,7 +58,8 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
     const local=(p.discover||p.localProviders.includes(m.providerID))&&isLoopback(m.settings?.baseURL)
     if(!m.id||!m.providerID||/[#\s]/u.test(m.id)||/[#\s/]/u.test(m.providerID)||!m.capabilities.input?.includes("text"))continue
     if(!local&&!p.providers.includes(m.providerID))continue
-    const levels=[...new Set((m.variants??[]).filter(v=>v.enabled!==false&&v.id&&!v.id.includes("#")&&v.id!=="persistent"&&v.settings?.reasoningEffort!=="disabled").map(v=>v.id))]
+    const levels=[...new Set((m.variants??[]).filter(v=>v.enabled!==false&&v.id&&!v.id.includes("#")&&v.id!=="persistent"&&v.settings?.reasoningEffort!=="disabled"&&
+      (v.id!=="max"||v.settings?.reasoningEffort==null||v.settings.reasoningEffort==="max")).map(v=>v.id))]
     if(m.variants?.length&&!levels.length)continue
     const rate=m.cost?.[0]
     const price=rate?.input!=null&&rate.output!=null&&rate.input>=0&&rate.output>=0&&rate.input+rate.output>0?rate.input*3+rate.output:undefined
@@ -282,7 +283,7 @@ function classify(text:string){
   if(literalTransform.test(text))return "text"
   if(transformRe.test(text)&&!fileRe.test(text))return "text"
   if(sheetRe.test(text))return "spreadsheet"
-  if(technicalBrief.test(text)||softwareSystem.test(text))return "code"
+  if(technicalBrief.test(text)||softwareSystem.test(text)||/^(?:спроектируй|разработай|design|develop) (?:an? )?API\b/iu.test(text))return "code"
   if(/^(?:ведомость|реестр|остатки|inventory|ledger)(?!\p{L})/iu.test(text)&&/[\[({]\s*(?:код|артикул|sku|id|code)\s*[,;]/iu.test(text)&&!languageRe.test(text)&&!inlineCodeRe.test(text))
     return "extract"
   if(analysisRe.test(text)&&!/^(?:извлеки|extract)/iu.test(text))return "research"
@@ -874,7 +875,7 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
     const plan=planDelivery(order,t.goal)
     if(plan){
       t.delivery=plan;t.tools=true
-      if(plan.images||plan.files.some(f=>f.format==="svg")){
+      if(plan.images||plan.files.some(f=>f.format==="svg"||f.format==="pptx")){
         t.kind="creative";t.creative={domain:"visual",effort:"xhigh",reason:"design",mixed:false}
       }
     }else if(fileOrder(order))t.tools=true
@@ -1140,7 +1141,7 @@ export function complexity(t:Task){
   if(t.kind==="math"&&t.expected===undefined||t.last!==t.goal||t.bytes>600)return 1
   return 0
 }
-export function wantsReview(t:Task){return !t.solo&&(t.independent||!t.statusOnly&&(!!t.creative||complexity(t)>=2))}
+export function wantsReview(t:Task){return !t.solo&&(t.independent||!t.statusOnly&&!t.createExact&&(!!t.creative||complexity(t)>=2))}
 export function reviewTimeoutMs(p:Policy){return (p.maxReviewSeconds??120)*1000}
 // maxRequests remains a hard per-turn ceiling, including the review.
 export function resources(t:Task,p:Policy){
@@ -1856,7 +1857,11 @@ export function reviewOverhead(t:Task,fullPrompt:string){
 export function reviewTask(t:Task,extraBytes=0,art=false):Task{
   // Proof bytes count for context admission, but do not by themselves
   // increase the planned effort of a file-only site reviewer.
-  return {...t,pairedBrief:false,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes,
+  // Each controller-rendered preview is a separate vision input (<=540 px).
+  // Apply the same 4096 reserve as for a small inline image, not its base64 size.
+  const images=t.delivery?.images??0
+  return {...t,pairedBrief:false,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes+4096*images,
+    modalities:images?["image"]:t.modalities,
     localSiteReviewer:!art&&t.bytes<=40000&&jointSiteReview(t),
     creative:art?t.creative:undefined,implementation:false,
     kind:art?"creative":t.creative?"code":t.kind,
@@ -1867,13 +1872,36 @@ export function canReview(worker:Candidate,other:Candidate,t:Task,p:Policy){
     upstream(worker.alias)!==upstream(other.alias)&&(worker.ref.providerID===other.ref.providerID||
     p.crossProviderReview&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
 }
+// A creative author is a hard role, not a score bonus. Only a direct model
+// instruction in the user task overrides Auto. Critics are selected separately.
+export function needsMax(t:Task){
+  if(!t.creative)return false
+  const pin=t.choice
+  if(pin&&!(pin.family==="astra"&&(!pin.effort||pin.effort==="max"))&&
+    !/\/gpt-[\d.]+-astra(?:#max)?$/i.test(pin.route??""))return false
+  const excluded=(c:NonNullable<Task["avoid"]>):boolean=>
+    c.family==="astra"&&(!c.effort||c.effort==="max")||
+    /\/gpt-[\d.]+-astra(?:#max)?$/i.test(c.route??"")||!!c.also?.some(excluded)
+  return !t.avoid||!excluded(t.avoid)
+}
+export const isMax=(c:Candidate)=>/^gpt-\d+(?:\.\d+)?-astra$/i.test(c.alias)&&c.ref.variant==="max"
+export function selectAuthor(pool:readonly Candidate[],t:Task,p:Policy,obs:Observation[]=[]){
+  const plan=select(pool,t,p,obs)
+  if(needsMax(t))plan.ranked=plan.ranked.filter(row=>{
+    if(isMax(row.candidate))return true
+    plan.skip[row.key]="astra-max"
+    return false
+  })
+  return plan
+}
 export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){
   const original=catalog
-  let task=source
+  // In a delivery the controller owns the tools. The author supplies only data.
+  let task=source.delivery?{...source,tools:false,noWrite:true}:source
   let concept:{task:Task;candidate:Candidate}|undefined
   // Leave room for execution, the answer after a tool call and a review. Never
   // split a pinned, solo, strictly local calculation or exact file request.
-  if(source.creative?.mixed&&!source.solo&&!source.choice&&!source.createExact&&
+  if(!source.delivery&&source.creative?.mixed&&!source.solo&&!source.choice&&!source.createExact&&
      p.maxRequests>=(source.tools?4:3)&&!source.modalities.includes("file")){
     // Remember eligibility before stripping creative intent. Selection and
     // request generation must reserve the same output window.
@@ -1881,18 +1909,16 @@ export function stages(catalog:Candidate[],source:Task,p:Policy,obs:Observation[
     const brief={...source,tools:false,noWrite:true,noNetwork:true,kind:"creative",strict:undefined,
       creative:{...source.creative,mixed:false,effort:"max" as const}}
     const writers=select(catalog,build,p,obs).ranked
-    const designers=select(catalog,brief,p,obs).ranked
-    // Do not move an ordinary task to a secondary connection just to add a stage.
-    const pair=writers[0]
-    const designer=pair&&designers.find(d=>d.candidate.ref.providerID===pair.candidate.ref.providerID)
-    if(designer&&designer.candidate.alias!==pair.candidate.alias){
+    const designers=selectAuthor(catalog,brief,p,obs).ranked
+    const designer=designers.find(d=>writers.some(w=>w.candidate.ref.providerID===d.candidate.ref.providerID&&w.candidate.alias!==d.candidate.alias))
+    if(designer){
       concept={task:brief,candidate:designer.candidate}
-      catalog=catalog.filter(c=>c.ref.providerID===pair.candidate.ref.providerID&&c.alias!==designer.candidate.alias)
+      catalog=catalog.filter(c=>c.ref.providerID===designer.candidate.ref.providerID&&c.alias!==designer.candidate.alias)
       task=build
     }
   }
-  const plan=select(catalog,task,p,obs)
-  const minimum=(concept?1:0)+(source.tools?2:1)+1
+  const plan=selectAuthor(catalog,task,p,obs)
+  const minimum=(source.delivery?deliveryCalls(source.delivery):(concept?1:0)+(source.tools?2:1))+1
   const canAfford=!source.solo&&resources(source,p).requests>=minimum
   const primary=plan.ranked[0]
   // Choose a viable pair before sending anything. An optional review may
@@ -1928,15 +1954,16 @@ export function preview(catalog:Candidate[],source:Task,p:Policy,obs:Observation
   const {first,concept,plan}=stages(catalog,source,p,obs)
   const local=p.localExact&&source.expected!==undefined&&!source.independent&&!source.tools&&!source.modalities.length
   const budget=resources(source,p).requests
-  const expectedWorkerCalls=(concept?1:0)+(source.tools?2:1)
+  const expectedWorkerCalls=source.delivery?deliveryCalls(source.delivery):(concept?1:0)+(source.tools?2:1)
   const {critic,reviewer}=first&&wantsReview(source)?critics(catalog,source,p,obs,first.candidate,0,budget-expectedWorkerCalls):{}
   const blocked=source.stopped||source.solo&&source.independent||!local&&(!first||source.independent&&!reviewer)
   const list=blocked?[]:local?[{stage:"exact",route:"local"}]:[
     ...(concept?[{stage:"concept",route:refKey(concept.candidate.ref)}]:[]),
     {stage:concept?"implementation":"execution",route:first!.key},
     ...(critic?[{stage:"design-review",route:refKey(critic.ref)}]:[]),
-    ...(reviewer?[{stage:"review",route:refKey(reviewer.ref)}]:[])]
-  return {version:VERSION,mode:"preview",requests:0,reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:source.creative??null,
+    ...(reviewer?[{stage:"review",route:refKey(reviewer.ref)}]:[]),
+    ...(source.createExact?[{stage:"readback",route:"local"}]:[])]
+  return {version:VERSION,mode:"preview",requests:0,reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:needsMax(source)?{...source.creative,effort:"max"}:source.creative??null,
     ...(reviewer&&jointSiteReview(source)&&!blocked?{reviewChecks:["design","implementation"]}:{}),
     requested:source.choice??null,substitution:!!source.choice&&!!first&&!matchesRequest(source,first.candidate),
     merit:meritDomain(source),workload:workload(source),budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}

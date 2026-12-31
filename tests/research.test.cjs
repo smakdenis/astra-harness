@@ -8,10 +8,10 @@ const read=(...texts)=>analyse(texts.map(text=>({text})))
 test('locked search is deterministic, bounded, and declines cheaper regressions',()=>{
   const result=experiment()
   assert.deepEqual(result,experiment())
-  assert.equal(result.suite,'cf2c94334b20713b3a9f7793521b90ac116224432c3d9b3117443f9cd648bf8d')
+  assert.equal(result.suite,'3706f2e215d79bb54be7f5c9f9c29375698a47356c7aef4bd4ffedee4320b24e')
   assert.equal(result.requests,0)
   assert(result.verified&&!result.applied&&!result.qualityMeasured&&result.savingsPct===null)
-  assert.deepEqual(result.reference.failed,['entry','portal','rules'])
+  assert.deepEqual(result.reference.failed,['entry','rules'])
   assert.deepEqual(result.current.failed,[])
   assert.deepEqual(result.validation.failed,[])
   assert.equal(result.validation.cases,12)
@@ -51,8 +51,8 @@ test('offline forecasts honor empty, partial and unbranded catalogs',()=>{
   const pool=inventory([{providerID:'fixture',id:'custom',enabled:true,capabilities:{input:['text'],output:['text'],tools:true},limit:{context:65536,output:8192}}],p)
   const v=compatibility(pool,p)
   assert.equal(v.eligible,1)
-  assert.deepEqual(v.forecasts.map(f=>f.blocked),[false,true,false])
-  assert.deepEqual(v.forecasts.map(f=>f.stages.map(s=>s.route)),[['fixture/custom'],[],['fixture/custom']])
+  assert.deepEqual(v.forecasts.map(f=>f.blocked),[true,true,false])
+  assert.deepEqual(v.forecasts.map(f=>f.stages.map(s=>s.route)),[[],[],['fixture/custom']])
 })
 test('only allowlisted counters and model fingerprints, cache totals match benchmark, missing usage stays unknown',()=>{
   const a={requested:'private/name#high',actual:'private/name#high',role:'worker',requests:1,

@@ -30,7 +30,7 @@ test('a budget or missing specialist never silently removes mandatory checks for
     assert(v.blocked&&v.reviewRequired&&!v.plannedCalls)
   }
   const unknown=inventory([model('a'),model('b')],p)
-  assert(teamPreview(unknown,t,p).parallel.enabled)
+  assert(teamPreview(unknown,t,p).blocked)
   assert.equal(teamPreview(unknown,task('Привет'),p).plannedCalls,1)
   assert.equal(teamPreview([],task('Вычисли: 7 × 12'),p).plannedCalls,0)
 })

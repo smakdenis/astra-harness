@@ -1,5 +1,6 @@
+import {deliveryCalls,imageRoute} from "./artifacts.ts"
 import {combineAvoid} from "./creative.ts"
-import {literalTransform,workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,select,stages,validate,
+import {literalTransform,workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,selectAuthor,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
 
 // Split only an unambiguous, self-contained request. Never promote instructions
@@ -158,7 +159,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     bytes:source.bytes+items.length*(limit+96)+1024}
   // Once a multi-part brief is admitted, a smaller budget may reduce fan-out,
   // but must never waive the review or omit an unnumbered requirement.
-  const serial:Task={...source,complex:true,kind:task.kind,independent:true,splitBrief:!source.tools}
+  const serial:Task={...source,creative:source.creative??items.find(x=>x.task.creative)?.task.creative,complex:true,kind:task.kind,independent:true,splitBrief:!source.tools}
   const fallback=(reason:string):Decision=>({enabled:false,reason,serial})
   // The cheap path still covers every instruction and must get an independent
   // review. Explicit fan-out, file work and in-depth briefs have a separate budget.
@@ -166,7 +167,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
     items.every(x=>!x.task.tools&&!x.needsReview&&x.task.creative?.effort!=="max")&&
     !/(?:подробн|глубок|исчерпывающ|полный|сравни|обоснуй|не менее|сценари|вариант|критери|ограничени|проведи аудит|\b(?:audit|compare|in.depth|detailed|comprehensive|alternatives|tradeoffs?|constraints?)\b)/iu.test(q)
   if(shortPair&&(!forced||p.maxParallel===1))return {enabled:false,reason:p.maxParallel===1?"disabled":"compact-pair",
-    serial:{...serial,pairedBrief:true,independent:true,creative:undefined}}
+    serial:{...serial,pairedBrief:true,independent:true}}
   if(p.maxParallel===1)return fallback("disabled")
   const minimum=items.reduce((n,x)=>n+x.requests,0)+(task.tools?2:1)+1
   if(resources(task,p).requests<minimum)return fallback("budget")
@@ -176,7 +177,7 @@ export function planTeam(pool:Candidate[],source:Task,p:Policy,obs:Observation[]
   const lanes:Lane[]=[]
   for(const item of items){
     const live=p.crossProviderParallel&&!source.tools&&!source.local?pool:same
-    const candidate=select(live,item.task,item.policy,obs).ranked[0]?.candidate
+    const candidate=selectAuthor(live,item.task,item.policy,obs).ranked[0]?.candidate
     if(!candidate)return fallback("specialist-unavailable")
     lanes.push({...item,candidate})
   }
@@ -201,6 +202,23 @@ export function teamReviewer(pool:Candidate[],task:Task,p:Policy,obs:Observation
   const fresh=pool.filter(c=>!lanes.some(l=>l.candidate.alias===c.alias))
   const result=critics(fresh,task,p,obs,worker,extra,left)
   return result.reviewer?result:critics(pool,task,p,obs,worker,extra,left)
+}
+export function deliveryPreview(pool:Candidate[],source:Task,p:Policy){
+  const d=source.delivery!
+  const catalog=d.images?pool.filter(c=>c.ref.providerID==="openai"&&!c.local):pool
+  const base=preview(catalog,source,{...p,crossProviderReview:false,crossProviderFallback:false})
+  const calls=deliveryCalls(d)
+  const blocked=!!d.error||base.blocked||calls>resources(source,p).worker||
+    !!d.images&&(source.local||source.noNetwork||!!source.noShell||!!source.choice?.required||!!source.avoid||
+      !!p.disabledModels?.includes(imageRoute)||!p.discover&&!p.providers.includes("openai")&&!p.allowModels?.includes(imageRoute))
+  const writer=base.stages.find(s=>s.stage==="execution")
+  const stages=blocked||!writer?[]:[
+    ...(d.images?[{stage:"concept",route:writer.route}]:[]),
+    ...(d.files.length>d.images?[writer]:[]),
+    ...(d.images?[{stage:"image",route:imageRoute,requests:d.images}]:[]),
+    ...base.stages.filter(s=>s.stage==="review"),{stage:"readback",route:"local"}]
+  return {...base,blocked:blocked||!writer,outputs:d.files.map(f=>f.name),imageRoute:d.images?imageRoute:undefined,
+    stages,plannedCalls:stages.length?calls+1:0}
 }
 export function teamPreview(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){
   source=compoundSource(source)

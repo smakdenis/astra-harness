@@ -3,10 +3,11 @@ const test=require('node:test'),assert=require('node:assert/strict')
 const root='../package/project/.opencode/plugins/astra-auto/'
 const {policy,inventory,analyse,validate,reviewVerdict,reviewPrompt,requirements,missingBasis,reviewInstructions,exact}=require(root+'core.ts')
 const {reviewedRoute,reviewSample,reviewScope,efficiency,measurement}=require(root+'research.ts')
-const [a,b,j]=['fixture/gpt-6.3-astra','fixture/gpt-6.2-astra','fixture/gpt-6.2-sol']
+const [a,b,j]=['fixture/gpt-6.3-astra#max','fixture/gpt-6.2-astra#max','fixture/gpt-6.2-sol']
 const p=policy({providers:['fixture'],maxRequests:4,preferByKind:{code:[j]}})
 const t=analyse([{text:'Придумай название для отеля у озера.'}])
-const pool=inventory([a,b,j].map(route=>({id:route.split('/')[1],providerID:'fixture',enabled:true,
+const pool=inventory([a,b,j].map(route=>({id:route.split('/')[1].split('#')[0],providerID:'fixture',enabled:true,
+  variants:route===j?[]:[{id:'max'}],
   capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}})),p)
 function sample(key,id,total,bad=false,cache=0){
   const pair=[{stage:'execution',role:'worker',requested:key,actual:key,requests:1,tokens:{
@@ -39,7 +40,7 @@ test('a same-effort verified peer needs five separate sessions, comparable revie
   assert(!pick(rows.concat(Array(200).fill({}))))
   assert(!reviewedRoute(t,p,pool.slice(0,2),rows))
   assert(!reviewedRoute(t,p,pool.map((c,i)=>i===1?{...c,modelID:'replacement'}:c),rows))
-  assert(!reviewedRoute(t,{...p,disabledModels:[b]},pool,rows))
+  assert(!reviewedRoute(t,{...p,disabledModels:[b.split('#')[0]]},pool,rows))
   assert(!reviewedRoute(t,{...p,prefer:[a]},pool,rows))
   assert.doesNotMatch(JSON.stringify(rows),/fixture|astra|озера|session-|название/i)
 })

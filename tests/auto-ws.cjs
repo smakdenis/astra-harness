@@ -172,7 +172,7 @@ async function main(){
     assert(sends.every(f=>f.type==='response.create'&&f.path==='/v1/responses'&&!f.tools))
     const ordered=[...sends.slice(0,2).sort((a,b)=>a.stage.localeCompare(b.stage)),...sends.slice(2)]
     assert.deepEqual(ordered.map(f=>[f.stage,f.model,f.effort]),[
-      ['1','gpt-6.3-astra','xhigh'],['2',model,'high'],['synthesis',model,'high'],['review','gpt-6.1-terra','high']])
+      ['1','gpt-6.3-astra','max'],['2',model,'high'],['synthesis',model,'high'],['review','gpt-6.1-terra','high']])
     assert.match(ordered[2].input,/WS-FIRST.*WS-SECOND/)
     assert.match(ordered[3].input,/WS-JOINED/)
     const ledger=JSON.parse(await fs.readFile(env.ASTRA_BENCH_TRACE,'utf8'))

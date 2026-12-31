@@ -10,7 +10,7 @@ const queries={
 }
 const sample=require('./merit-architecture.cjs')[0]
 const p=policy({providers:['fixture'],maxRequests:4,maxOutput:1024})
-const pool=inventory(['one','two'].map(id=>({id,providerID:'fixture',enabled:true,variants:[{id:'low'}],
+const pool=inventory(['gpt-6.3-astra','two'].map(id=>({id,providerID:'fixture',enabled:true,variants:[{id:id==='two'?'low':'max'}],
   capabilities:{input:['text'],output:['text']},limit:{context:16384,output:1024}})),p)
 const answer='Было 72 заказа на 300 визитов. Общая конверсия равна 24%, а не 30%.'
 const first={quote:'72 заказа на 300 визитов',reason:'48 + 24 заказа приходятся на 240 + 60 посещений.'}
