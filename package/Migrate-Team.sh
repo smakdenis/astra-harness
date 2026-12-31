@@ -95,6 +95,10 @@ files=(
   .opencode/plugins/astra-auto/research.ts
   .opencode/plugins/astra-auto/code-only.ts
   .opencode/plugins/astra-auto/reconcile.ts
+  .opencode/plugins/astra-auto/review-depth.ts
+  .opencode/plugins/astra-auto/layout.ts
+  .opencode/plugins/astra-auto/pro-review.ts
+  .opencode/plugins/astra-auto/js-cases.ts
   .opencode/plugins/astra-auto/creative.ts
   .opencode/plugins/astra-auto/artifacts.ts
   .opencode/plugins/astra-auto/delivery.ts

@@ -30,7 +30,7 @@ function run(target=project,ok=true,enableAuto=false){
   return p.stdout
 }
 try{
-  const migratedPlugins=['creative.ts','research.ts','code-only.ts','reconcile.ts','parallel.ts','catalog.ts','selftest.ts','arena.ts','arena-plan.ts']
+  const migratedPlugins=['creative.ts','research.ts','code-only.ts','reconcile.ts','review-depth.ts','layout.ts','pro-review.ts','js-cases.ts','parallel.ts','catalog.ts','selftest.ts','arena.ts','arena-plan.ts']
   const fresh=run()
   assert.match(fresh,/TEAM_PROJECT=/)
   assert.ok(fresh.includes('Astral Harness '+fs.readFileSync(path.join(root,'VERSION'),'utf8').trim()+' installed'))
@@ -52,7 +52,7 @@ try{
   assert.deepEqual(check(project,global).issues,['project:outdated:core.ts'])
   fs.writeFileSync(controller,good)
   const globalConfig=parseConfig(fs.readFileSync(path.join(global,'opencode.json'),'utf8')).value
-  assert.equal(globalConfig.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.26')
+  assert.equal(globalConfig.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.29 Pro')
   assert.equal(globalConfig.default_agent,undefined)
   assert.equal(globalConfig.model,undefined)
   assert.equal(globalConfig.compaction.background,false)
@@ -84,7 +84,7 @@ try{
   }
   const previous=parseConfig(fs.readFileSync(configFile,'utf8')).value
   assert.equal(previous.providers['astra-auto'].name,'Astral Harness (local controller)')
-  assert.equal(previous.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.26')
+  assert.equal(previous.providers['astra-auto'].models.auto.name,'Astral Harness 2.1 RC.29 Pro')
   assert.equal(previous.default_agent,'team-lead')
   assert.equal(previous.model,config.model)
   const optIn=run(project,true,true)

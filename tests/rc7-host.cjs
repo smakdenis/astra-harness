@@ -181,6 +181,12 @@ async function main(){
         answer=review?pass:!step?'Старт-270. '+'А'.repeat(9100)+'\nЛОТ-567, итоговый документ ledger.csv уже сохранён.\n'+'Я'.repeat(8800)+'\n'+overlap:overlap+'Финиш-378.'
       }else if(mode==='delivery-follow')answer=review?pass:'Файл относится к рассматриваемому лоту.'
       else answer=review?pass:'Новая тема.'
+    }else if(mode==='restart-report'){
+      if(review&&step===3){step++;return}
+      if(review)answer='{"verdict":"pass","defects":[]}'
+      else if(step===0)tool={name:'read',arguments:JSON.stringify({path:'restart-input.csv'})}
+      else if(step===1)tool={name:'write',arguments:JSON.stringify({path:path.join(project,'restart-report.json'),content:'{"sum":7}\n'})}
+      else answer='Отчёт сохранён. Итог 7.'
     }else if(mode.startsWith('round-')){
       const file=path.join(project,mode+'.txt')
       const next=messages.includes('Продолжай исходную задачу в этой же сессии')
@@ -490,6 +496,52 @@ async function main(){
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
+    if(process.argv.includes('--restart-review')||process.argv.includes('--restart-review-stale')){
+      const stale=process.argv.includes('--restart-review-stale')
+      await fs.writeFile(path.join(project,'restart-input.csv'),'value\n3\n4\n')
+      await scenario('restart-report')
+      const {id}=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data
+      const session='/api/session/'+id
+      await api(session+'/prompt',{text:'Прочитай restart-input.csv. Создай в корне только restart-report.json, исходники не меняй. Суммируй значения. Без shell и сети. Нужна независимая рецензия.'})
+      for(let i=0;i<200&&calls.length<4;i++)await delay(60)
+      assert.equal(calls.length,4,JSON.stringify((await api(session+'/context')).data.flatMap(m=>
+        m.type==='assistant'?m.content.filter(p=>p.type==='text').map(p=>p.text):[])))
+      assert.equal(calls.at(-1).model,'judge')
+      const result=path.join(project,'restart-report.json')
+      const before=await fs.stat(result,{bigint:true})
+      const done=once(host,'exit')
+      host.kill('SIGKILL')
+      await done
+      if(stale)await fs.writeFile(result,'{"sum":8}\n')
+      await restart()
+      await api('/api/agent')
+      let context
+      const expected=stale?'Автопроверка после перезапуска остановлена':'выполнено после перезапуска'
+      for(let i=0;i<150;i++){
+        context=(await api(session+'/context')).data
+        if(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected))))break
+        await delay(80)
+      }
+      assert.equal(context.filter(m=>m.type==='user').length,1)
+      assert(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected))))
+      if(stale){
+        assert.equal(calls.length,4)
+        assert.equal(await fs.readFile(result,'utf8'),'{"sum":8}\n')
+        console.log('RESTART_STALE_OK changed output is preserved and no reviewer is called')
+        return
+      }
+      assert.deepEqual(calls.map(c=>c.model),['worker','worker','worker','judge','judge'],
+        JSON.stringify(context.map(m=>[m.type,m.outcome,m.error?.type,m.type==='assistant'&&m.content.filter(p=>p.type==='text').map(p=>p.text)])))
+      assert.equal(calls.at(-1).tools,0)
+      assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,before.mtimeNs)
+      assert.equal(await fs.readFile(result,'utf8'),'{"sum":7}\n')
+      await restart()
+      await api('/api/agent')
+      await delay(500)
+      assert.equal(calls.length,5,'a second restart cannot re-run the review')
+      console.log('RESTART_REVIEW_OK hard restart, one user turn, one write, review only, no duplicate attempt')
+      return
+    }
     async function checkPatchDeadline(){
       const worker='gpt-6.2-sol'
       shipped.providers.fixture={...provider,package:'@opencode/ai/providers/openai/responses',
@@ -1168,6 +1220,9 @@ async function main(){
     await api('/api/experimental/session/'+memory.id+'/wait',{})
     const memoryWindow=(await api('/api/session/'+memory.id+'/context')).data
     assert(memoryWindow.some(m=>m.type==='compaction'&&m.status==='completed'&&m.metadata?.astraTaskV1),JSON.stringify(memoryWindow.map(m=>[m.type,m.status,m.error?.message,Object.keys(m.metadata||{})])))
+    const compactReply=memoryWindow.findLast(m=>m.type==='assistant')
+    if(compactReply)assert.equal(compactReply.content.filter(p=>p.type==='text').map(p=>p.text).join(''),
+      'История текущей задачи сохранена.')
     await restart()
     const savedTask=await prompt('Astra: задача',[],memory.id)
     assert.match(savedTask.out,/ALPHA-921/,savedTask.out)
@@ -1181,6 +1236,7 @@ async function main(){
     assert.equal(compactRows.filter(m=>m.type==='user').length,5)
     assert(compactRows.find(m=>m.type==='user').text.includes('ALPHA-921'))
     assert(!JSON.stringify(compactRows).includes('Astra: задача'))
+    assert.doesNotMatch(JSON.stringify(compactRows),/История текущей задачи сохранена|Нет коррелированного сообщения/)
     assert.equal(calls.length,beforeCompact)
     await prompt('Продолжай',[],memory.id)
     assert(calls.length>beforeCompact&&calls[beforeCompact].messages.includes('ALPHA-921'))

@@ -215,3 +215,81 @@ test('saved workbook recovery binds the output to the worker and rejects unsafe 
   assert.equal(temporaryWorkbookFailure({...failed,state:{...failed.state,metadata:{exit:1,truncated:true}}}),false)
   assert.equal(temporaryWorkbookFailure({...failed,state:{...failed.state,content:[{text:'write failed'}]}}),false)
 })
+
+test('a follow-up about a schedule retains constraints and the proposed solution, not its output schema',()=>{
+  const text='Минимизируй срок. Только JSON. Нужна независимая проверка.\n1. Учитывай длительность работ A, E и G.\n2. Станок X недоступен утром.'
+  const previousReply='{"starts":[3,5,10]}'
+  for(const question of [
+    'В том же расписании можно поменять A и E местами и остаться оптимальным по всем трём критериям? Ответь кратко.',
+    'В этом же графике сохранится ли сумма?', 'Почему нельзя начать A в 5, а E в 3?',
+    'Можно начать G в 9, оставив E на месте?','Что если поставить A в 0 и E в 5?'
+  ]){
+    const t=analyse([{text},{text:question,previousReply}])
+    assert.equal(t.startIndex,0,question)
+    assert(t.historyOnly&&t.noWrite&&!t.tools&&t.noNetwork&&t.independent)
+    assert.equal(t.strict,undefined)
+    assert.deepEqual(requirements([{role:'user',text},{role:'assistant',text:previousReply},{role:'user',text:question}]),[])
+  }
+  const format=analyse([{text},{text:'В том же расписании допустим сдвиг? Ответь только JSON.',previousReply}])
+  assert(format.historyOnly&&format.strict==='json')
+})
+test('new topics, attachments, unrelated years and incomplete label matches are isolated',()=>{
+  const first={text:'Составь график работ A, E, B12. Без сети.'}
+  for(const text of ['Новая задача. В том же графике можно поменять A и E местами?',
+    'В том же году были заморозки?', 'Как поменять A и Z местами?', 'Почему нельзя начать A в 5, а B1 в 3?',
+    'В том же маршруте есть остановка?', 'В том же расписании запусти скрипт?']){
+    const t=analyse([first,{text}])
+    assert.equal(t.startIndex,1,text)
+    assert(!t.historyOnly&&!t.noNetwork,text)
+  }
+  const withFile=analyse([first,{text:'В том же графике можно поменять A и E местами?',files:[{uri:'file:///new.txt',name:'new.txt'}]}])
+  assert(!withFile.historyOnly)
+  const unrelated=analyse([{text:'Назови витамины A и E.'},{text:'Как поменять A и E местами?'}])
+  assert.equal(unrelated.startIndex,1)
+})
+test('a missing-input clarification cannot be marked done, while an audit observation can',()=>{
+  const {incomplete,answerStatus}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  for(const text of ['Не вижу исходного расписания и трёх критериев. Пришлите их, пожалуйста.',
+    'У меня нет предыдущего плана. Покажите его.', 'Напомните исходные критерии.',
+    'Пришлите расписание.']){
+    assert.equal(incomplete(text),'требуется уточнение',text)
+  }
+  assert.equal(incomplete('Не вижу пересечений. Все критерии соблюдены.'),undefined)
+  assert.equal(incomplete('Не хватает двух часов. Сдвиг нарушает дедлайн.'),undefined)
+  const phrase='Не вижу расписания. Пришлите его.'
+  assert.equal(answerStatus(analyse([{text:'Переведи: '+phrase}]),phrase),undefined)
+})
+test('a comparison retains requested formats and search permissions without binding unrelated letter pairs',()=>{
+  const text='Составь график работ A и E. Длительность каждой 2 часа.'
+  for(const other of ['Как в Excel поменять столбцы A и E местами?', 'Как поменять A и E местами на клавиатуре?']){
+    assert.equal(analyse([{text},{text:other}]).startIndex,1)
+  }
+  const ask='В том же расписании какие даты? Найди источник в интернете.'
+  const search=analyse([{text},{text:ask}])
+  assert(search.startIndex===0&&search.tools&&!search.noNetwork&&!search.historyOnly)
+  const offline=analyse([{text:text+' Без сети.'},{text:ask}])
+  assert(offline.startIndex===0&&offline.noNetwork)
+  const first={text:text+' Только JSON с ключами starts и sum.'}
+  const keep=analyse([first,{text:'В том же расписании возможен сдвиг? Формат прежний.'}])
+  assert.equal(keep.strict,'json')
+  assert.deepEqual(keep.requiredKeys,analyse([first]).requiredKeys)
+  assert.equal(require('../package/project/.opencode/plugins/astra-auto/core.ts').incomplete(
+    'Не вижу исходного расписания. Пришлите, пожалуйста, его.'),'требуется уточнение')
+})
+
+test('a chat-only design proposal after a file job keeps context beyond the short-feedback limit',()=>{
+  const prior={text:'Собери новогоднюю страницу winter.html и запиши цены в price.txt.'}
+  for(const n of [0,6,12,48]){
+    const q='А теперь для той же новогодней придумай два варианта первого экрана. '+
+      'Сохрани кедр и прежнюю сетку. '.repeat(n)+'Только предложение в чате, файлы не трогай. Нужна независимая проверка.'
+    const t=analyse([prior,{text:q,previousReply:'Готова открытка winter.html.'}])
+    assert.equal(t.startIndex,0)
+    assert(t.textOnly&&t.noWrite&&!t.tools&&t.visualFeedback&&t.independent)
+    assert(t.creative&&!t.creative.mixed)
+  }
+  const read=analyse([prior,{text:'А теперь прочитай winter.html. Только предложение в чате, файлы не трогай.'}])
+  assert(read.tools&&read.noWrite&&!read.textOnly)
+  const fresh=analyse([prior,{text:'Новая задача. Придумай макет рекламы. Только предложение в чате.'}])
+  assert.equal(fresh.startIndex,1)
+  assert(!fresh.tools&&!fresh.visualFeedback)
+})

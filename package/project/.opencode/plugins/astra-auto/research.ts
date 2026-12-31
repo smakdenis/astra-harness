@@ -110,7 +110,7 @@ export function compatibility(pool:Candidate[],p:Policy){
   })}
 }
 
-type Attempt={stage?:string;role:string;requested:string;actual:string|null;requests:number;retries?:number;
+export type Attempt={partialTokens?:NonNullable<Attempt["tokens"]>;stage?:string;role:string;requested:string;actual:string|null;requests:number;retries?:number;
   tokens:{input:number;output:number;reasoning:number;cache:{read:number;write:number}}|null}
 
 // Adapt only the first call of standalone, fully constrained tasks. An accepted
@@ -125,7 +125,7 @@ export function learningScope(t:Task,p:Policy){
   return [t.kind,complexity(t),exact?"exact":"format",shape,/\d/u.test(t.goal)?"digits":"plain"].join("/")
 }
 type Feedback={scope:string;first:string;correctedBy?:string;withdrawn?:true}
-const fingerprint=(c:Candidate,p:Policy)=>hash([VERSION,refKey(c.ref),c.alias,c.modelID,c.local,c.subscription??false,c.price,c.input,c.tools,c.context,c.maxInput,c.output,p]).slice(0,24)
+export const fingerprint=(c:Candidate,p:Policy)=>hash([VERSION,refKey(c.ref),c.alias,c.modelID,c.local,c.subscription??false,c.price,c.input,c.tools,c.context,c.maxInput,c.output,p]).slice(0,24)
 type Step={ref:string;result:string}
 export function verifiedFeedback(task:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,adapted=false):Feedback|undefined{
   const scope=learningScope(task,p)
@@ -202,7 +202,7 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
   return {kind,accepted,ms:Math.max(0,elapsed),requests,retries,reviews,routes:[...routes],
     tokens:complete?total:null,uncached:complete?total-cached:null}
 }
-export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean;reviewed?:ReviewSample}
+export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean;reviewed?:ReviewSample;depth?:import("./review-depth.ts").DepthRecord}
 export function statistics(rows:Sample[]){
   const byKind:Record<string,number>={},byRoute:Record<string,number>={}
   let accepted=0,requests=0,retries=0,reviews=0,knownTokens=0,knownUncached=0,incomplete=0,ms=0
@@ -345,6 +345,9 @@ export function efficiency(rows:Sample[]){
     return {turns:items.length,accepted,notAccepted:items.length-accepted,requests:total("requests"),
       reviews:total("reviews"),retries:total("retries"),incomplete,
       reviewedFirstPass:items.filter(r=>r.reviewed?.outcome==="pass").length,
+      proLocal:items.filter(r=>r.depth?.event==="pro").length,
+      optionalLocal:items.filter(r=>r.depth?.event==="local").length,
+      depthResets:items.filter(r=>r.depth?.event==="reset"||r.depth?.revoked).length,
       reviewRework:items.filter(r=>r.reviewed?.outcome==="rework").length,
       adapted:items.filter(r=>r.adapted).length,allPerAccepted:perAccepted("tokens"),
       uncachedPerAccepted:perAccepted("uncached"),p50ms:percentile(duration,.5),p95ms:percentile(duration,.95)}
@@ -378,7 +381,8 @@ export function tokenBill(attempts:readonly Attempt[],prior?:TokenBill):TokenBil
   // An attempt already covers every charged step, including continuations.
   for(const a of attempts){
     if(!a.requests)continue
-    const t=a.tokens
+    if(!a.tokens)complete=false
+    const t=a.tokens??a.partialTokens
     if(!a.actual||a.actual!==a.requested||!t||
        ![t.input,t.output,t.reasoning,t.cache?.read,t.cache?.write].every(validCount)){
       complete=false;continue
@@ -412,7 +416,7 @@ const digits=(n:number)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,"\u202f")
 export function tokenLine(bill:TokenBill,details=false){
   const {rows,complete}=bill
   const total=rows.reduce((n,r)=>n+r.tokens,0),cache=rows.reduce((n,r)=>n+r.cache,0)
-  if(!complete)return "расход неполный"+(total?" · учтено "+digits(total)+" ток. без кэша":"")
+  if(!complete&&(!details||!rows.length))return "расход неполный"+(total?" · учтено "+digits(total)+" ток. без кэша":"")
   if(!rows.length)return "0 ток."
   // Largest remainders keep rounded tenths at exactly 100.0%.
   const units=rows.map(r=>total?Math.floor(r.tokens/total*1000):0)
@@ -426,6 +430,6 @@ export function tokenLine(bill:TokenBill,details=false){
     return (r.review&&!r.worker?"проверка ":"")+label+(r.max?" Max":"")+" "+digits(r.tokens)+
       (rows.length===1?" ток.":"")+(total?" ("+pct+")":"")
   })
-  return [rows.length>1&&digits(total)+" ток. без кэша",...parts,cache&&"кэш +"+digits(cache),
+  return [!complete&&"расход неполный · доли известных токенов",rows.length>1&&digits(total)+" ток. без кэша",...parts,cache&&"кэш +"+digits(cache),
     details&&cache&&"вместе с кэшем "+digits(total+cache)].filter(Boolean).join(" · ")
 }
