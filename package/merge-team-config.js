@@ -229,7 +229,7 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
   });
   // Rename only exact factory defaults. Keep custom descriptions, prompts,
   // model and provider names, and the IDs referenced by existing sessions.
-  var presetNames=["Astra Auto 2.0 RC","Astra Auto 2.1 RC","Astra Auto 2.1 RC.24 Pro","Astra Auto 2.1 RC.25 Pro"];
+  var presetNames=["Astra Auto 2.0 RC","Astra Auto 2.1 RC","Astra Auto 2.1 RC.24 Pro","Astra Auto 2.1 RC.25 Pro","Astral Harness 2.1 RC.25"];
   function refreshPreset(path,previous){
     var current=getValue(state,path);
     if(previous.indexOf(current)===-1)return;

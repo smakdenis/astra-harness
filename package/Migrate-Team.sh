@@ -93,6 +93,8 @@ files=(
   .opencode/plugins/astra-auto/selftest.ts
   .opencode/plugins/astra-auto/catalog.ts
   .opencode/plugins/astra-auto/research.ts
+  .opencode/plugins/astra-auto/code-only.ts
+  .opencode/plugins/astra-auto/reconcile.ts
   .opencode/plugins/astra-auto/creative.ts
   .opencode/plugins/astra-auto/artifacts.ts
   .opencode/plugins/astra-auto/delivery.ts

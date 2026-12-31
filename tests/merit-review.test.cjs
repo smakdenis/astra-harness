@@ -131,3 +131,10 @@ test('negated defects and quotes from the source can support a proper decision',
   const quote='Пункт не выполнен'
   assert(reviewVerdict(vote([{quote,reason:'Сохранено точное исходное сообщение.'},second]),0,quote+'. '+answer))
 })
+test('detailed reviews avoid a redundant call only when every extra citation and finding checks out',()=>{
+  const third={quote:'Общая конверсия',reason:'Размеры двух групп различны, поэтому нужно делить суммарные заказы на суммарные визиты.'}
+  assert(reviewVerdict(vote([first,second,third]),0,answer))
+  for(const extra of [first,{...third,quote:'Подмена'},{...third,reason:first.reason},{...third,reason:'В расчёте допущена ошибка.'}]){
+    assert(!reviewVerdict(vote([first,second,extra]),0,answer))
+  }
+})

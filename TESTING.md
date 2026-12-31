@@ -1,4 +1,10 @@
-# Проверки Astral Harness 2.1.0-rc.25
+# Проверки Astral Harness 2.1.0-rc.26
+
+## RC.26
+
+`node --test tests/code-only26.test.cjs tests/reconcile26.test.cjs tests/controller22.test.cjs tests/merit-review.test.cjs` проверяет формат кода, отдельный запрос статистики, границы расчёта реестра, маршруты и основания рецензии. Полный цикл включает `node tests/check-all.cjs` и `node tests/check-host.cjs`.
+
+Для сравнения в OpenCode сохраняйте одинаковый исходный запрос и независимые чаты. Суммируйте вход, выход и рассуждение всех этапов, включая повторы и проверку. Кэш учитывайте отдельно. [Контрольный замер и ограничения](docs/v2/Astra-RC26.md).
 
 ## RC.25
 

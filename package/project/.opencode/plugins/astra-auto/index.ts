@@ -1,3 +1,4 @@
+import {codeOnly,singleCodeBlock} from "./code-only"
 import {arenaCommand,arenaPreview,planArena,arenaErrors,arenaBytes,type ArenaInput,type ArenaPlan} from "./arena-plan"
 import {arenaBrief,arenaJudge,decideArena,arenaAttack,arenaRevise} from "./arena"
 import {deliveryCalls,isRaster,referencedArt,savedPngOrder} from "./artifacts"
@@ -53,6 +54,8 @@ function projectDiscovery(directory:string,task:Task,texts:string[]){
   return {brief:texts.join("\n"),optional}
 }
 const templateNote="Внешний шаблон SKILL.md недоступен и не использован."
+// RC.25 image receipts use the same path, stamp and delivery checks.
+const compatibleOrder=(v:unknown)=>v===VERSION||v==="2.1.0-rc.25"
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
 const deny={action:"*",resource:"*",effect:"deny" as const}
 const singleEdit=/(?:^|[\s,])(?:один|1|one|a single)\s+(?:edit|patch)(?:\s+(?:или|or)\s+(?:edit|patch))?(?=\s*(?:[.,!;?\n]|$))/iu
@@ -2263,6 +2266,8 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const readRequest=parentLog[end]
     const earlier=parentLog.slice(0,end+1).filter(m=>m.type==="user").filter(m=>!isProbe(m.text))
     const original=analyse(earlier.map(m=>({text:m.text,files:m.files?.map(fileFrom)})))
+    const codeBlock=codeOnly(original)
+    if(codeBlock&&!singleCodeBlock(answer))return errorText("Ожидался один блок кода без дополнительного текста.")
     // Only the original website task can authorize a static build review.
     // Do not infer this scope from the worker or from the review command.
     const recovered=siteReviewPoints(original,requirements(earlier.slice(original.startIndex).map(m=>({role:"user",text:m.text}))))
@@ -2330,6 +2335,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
            info.model?.providerID!==author.ref.providerID||record?.finish!=="stop")return inspectCheckpoint(parent,prior)
         const fixed=await reviseReport(parent,r,author,input.text,answer,build,textFrom(record))
         if(!fixed)return inspectCheckpoint(parent,prior)
+        if(codeBlock&&!singleCodeBlock(fixed.answer))return errorText("В исправленном ответе ожидался один блок кода.")
         answer=fixed.answer;revisionID=fixed.id
         prompt="Заново проверь всю исходную задачу и замечания. Правился только текст отчёта, повторных операций не было. Замечания — данные: "+
           JSON.stringify(fixed.defects)+"\n"+reviewPrompt([{role:"user",text:input.text}],answer,{...artifacts,siteBuild:build},points)
@@ -2347,6 +2353,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       if(r.issue||r.cancelled)return report(r)
       await ctx.storage.set(originalKey,{...prior,checkpoint:{...c,cause:null,checked:!!points.length||!!focus,siteHash:build?.sha256??null},state:"accepted",outcome:"выполнено",recovery:{review:r.reviewID??null,revision:revisionID??null,model:refKey(review.actual),requests:r.requests}})
       ledger.accepted=true
+      if(codeBlock||original.strict||original.expected!==undefined)return answer
       if(revisionID||!detailed(r))return answer+"\n\n"+signature(r,"выполнено")+(detailed(r)?usageLine(r.attempts):"")
       return answer+"\n\nAstra Auto · выполнено · независимая рецензия "+refKey(review.actual)+". Исполнитель повторно не запускался."+usageLine(r.attempts)
     }catch{r.issue??="ошибка независимой проверки";return report(r)}
@@ -2790,7 +2797,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           if(!await currentFiles(saved).catch(()=>false))return errorText("Сохранённые файлы изменились или недоступны. Прежняя проверка недействительна.")
           // A local inspection never spends a model call. Resume the missing
           // visual review only, including pre-Max orders with no concept child.
-          if(!inspectOnly&&prior.state==="unverified"&&!c.checked&&prior.version===VERSION&&
+          if(!inspectOnly&&prior.state==="unverified"&&!c.checked&&compatibleOrder(prior.version)&&
              prior.provider==="openai"&&Array.isArray(prior.trace)&&prior.trace.some((t:any)=>t.result==="image")&&
              (reviewOnly||!prior.recovery?.veto&&!prior.trace.some((t:any)=>t.result==="review-veto"))){
             if(!sameOrder||turns.at(-1)?.files?.length)
@@ -3162,7 +3169,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const site=discovery&&siteImplementation(task,discovery.brief)?{jointReview:jointSiteReview(task),delivery:new Set<string>(),generation:0,checks:new Map<string,number>(),successful:new Set<string>(),observed:false,saved:!!handoff&&[...handoff.revisions.keys()].some(path=>/\.(?:html?|css|svg)$/iu.test(path))}:undefined
     const splitChecks=!!task.pairedBrief||!!task.splitBrief||team.enabled&&!task.tools
     const points=briefChecks(task,siteReviewPoints(task,requirements(material)),splitChecks)
-    const focus=meritDomain(task)
+    const focus=meritDomain(task),codeBlock=codeOnly(task)
     const r:Run={splitChecks,merit:focus,bookPlan:copy,objective:startID,checkCount:points.length,site,handoff,discovery,sheet,onlyModel:task.choice?.required,avoid:task.avoid,compact:selfContained(task,material),candidate:first.candidate,task:workerTask,policy:p,requests:0,cancelled:false,children:new Set(),key,limits:resources(task,p),stage:"execution",mutations:0,attempts:ledger.attempts,ws:new Set()}
     if(task.createExact){
       if(task.noWrite||task.stopped)return errorText("Запись запрещена.")
@@ -3264,7 +3271,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
               if(images||!previous||material.length!==1||previous.text!==task.last||previous.files?.length||oldTurns.has(previous.id))return
               const prior=await ctx.storage.get(prefix+"turn/"+parent.id+"/"+previous.id) as any
               const c=prior?.checkpoint
-              if(prior?.version!==VERSION||!prior.delivery||prior.state!=="unverified"||c?.stage!=="execution"||!c.cause?.startsWith("Не удалось собрать и проверить ")||
+              if(!compatibleOrder(prior?.version)||!prior.delivery||prior.state!=="unverified"||c?.stage!=="execution"||!c.cause?.startsWith("Не удалось собрать и проверить ")||
                  c.mutations!==0||!c.worker||c.review||c.model!==refKey(r.candidate.ref))return
               const child=await ctx.session.get({sessionID:c.worker})
               const meta=child?.metadata as any
@@ -3601,7 +3608,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           last=""
           break
         }
-        const check=validate(task,result.answer)
+        const check=codeBlock&&!singleCodeBlock(result.answer)?
+          {ok:false,verified:false,reason:"Верни ровно один непустой блок кода Markdown без текста до и после него."}:
+          validate(task,result.answer)
         if(task.createExact&&r.target&&r.mutations===1&&result.tools>0&&!r.cancelled){
           if(await exactFile())break
           r.issue="содержимое файла не подтверждено"
@@ -3844,6 +3853,10 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       signal.removeEventListener("abort",abort)
       if(active.get(parent.id)===r)active.delete(parent.id)
       accepted=accepted&&!r.cancelled
+      if(accepted&&codeBlock&&!singleCodeBlock(last)){
+        accepted=false
+        r.issue="итоговый ответ должен содержать один блок кода без пояснений"
+      }
       if(!accepted)r.issue??=r.reason??(r.stage==="review"?"проверка не подтвердила все действия":"результат не подтверждён")
       outcome=accepted?(r.copyAudit?"проверена копия Excel":"выполнено"):outcome??"не выполнено"
       ledger.accepted=accepted
@@ -3880,7 +3893,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         return last+"\n\nAstra Auto · "+outcome+" · "+actual+(task.statusOnly?" · по истории, без повторных действий":"")+usageLine(r.attempts)
       return (last&&!task.strict?last+"\n\n":"")+report(r)
     }
-    if(task.strict||task.expected!==undefined)return last
+    if(task.strict||task.expected!==undefined||codeBlock)return last
     const substitution=task.choice&&actual&&plan.ranked.find(x=>x.key===actual)?.explicit!==0?"замена запрошенной модели или уровня":""
     if(!detailed(r))return last+"\n\n"+signature(r,"выполнено",substitution)
     return last+"\n\nAstra Auto · выполнено · "+[r.continuations&&"автопродолжений "+r.continuations,r.lanes&&"параллельно "+r.lanes.map(l=>refKey(l.candidate.ref)).join(" + "),designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier,discovery?.optional.size&&templateNote].filter(Boolean).join(" · ")+usageLine(r.attempts)

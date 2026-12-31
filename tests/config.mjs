@@ -9,12 +9,12 @@ assert.equal(Object.keys(config.agents).length,19)
 const previousModel='openai/gpt-6.3-astra#high'
 assert.equal(config.default_agent,'astra-auto')
 assert.equal(config.model,'astra-auto/auto')
-const displayName='Astral Harness 2.1 RC.25'
+const displayName='Astral Harness 2.1 RC.26'
 assert.equal(config.providers['astra-auto'].models.auto.name,displayName)
 assert.equal(config.providers['astra-auto'].name,'Astral Harness (local controller)')
 assert.ok(config.agents['astra-auto'].description.startsWith(displayName))
 for(const globalMode of [false,true]){
-  for(const name of ['Astra Auto 2.0 RC','Astra Auto 2.1 RC','Astra Auto 2.1 RC.24 Pro','Astra Auto 2.1 RC.25 Pro']){
+  for(const name of ['Astra Auto 2.0 RC','Astra Auto 2.1 RC','Astra Auto 2.1 RC.24 Pro','Astra Auto 2.1 RC.25 Pro','Astral Harness 2.1 RC.25']){
     const old=JSON.parse(latest)
     old.providers['astra-auto'].name='Astra Auto (local controller)'
     old.providers['astra-auto'].models.auto.name=name

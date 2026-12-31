@@ -573,6 +573,7 @@ function legacyBatch(t){
 const pngTest={skip:!process.env.ASTRA_FILES_PYTHON}
 test('legacy saved batch resumes only the visual review, binds all five outputs, survives another interrupted review',pngTest,async t=>{
   const {boot,store,options,origin,pointer,files,permissions}=legacyBatch(t)
+  store.get(origin).version='2.1.0-rc.25'
   const run=await boot()
   options.messageID='inspect'
   assert.match(await run('art','Astra: проверить'),/Сверены только файлы/)
@@ -682,4 +683,25 @@ test('numeric answers stay machine-readable and a zero-token local calculation s
   options.messageID='after-local'
   assert.equal(await run('numbers','Astra: токены'),'Astra Auto · за задачу · 0 ток.')
   assert.equal(options.hits,1)
+})
+test('a reviewed code-only answer stays one fenced block, usage is still available and verified',async t=>{
+  const {boot,options}=fixture(t)
+  options.catalog=['gpt-6.2-sol','gpt-6.1-sol'].map(id=>({id,providerID:'fixture',enabled:true,variants:[{id:'high'}],
+    settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+  const answer=['```js','function count(s) { return s.length }','```'].join('\n')
+  const ask='Напиши JavaScript функцию count(s) для длины строки в единицах UTF-16 за время O(1). Верни только один блок кода. Без инструментов, не создавай файлы.'
+  options.answer=(c,prompt)=>{
+    if(c.metadata.astraStage!=='review')return answer
+    assert.match(prompt,/асимптотику/)
+    return JSON.stringify({verdict:'pass',defects:[],basis:[
+      {quote:'s.length',reason:'Для пустой строки значение длины равно нулю.'},
+      {quote:'function count(s)',reason:'Нет цикла, чтение свойства имеет постоянную сложность.'}]})
+  }
+  const run=await boot()
+  assert.equal(await run('block',ask),answer)
+  assert.equal(options.hits,2)
+  options.history=[{type:'user',id:'message',text:ask}]
+  options.messageID='usage'
+  assert.match(await run('block','Astra: токены'),/16 ток.*50%.*50%/)
+  assert.equal(options.hits,2)
 })
