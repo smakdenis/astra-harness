@@ -181,11 +181,18 @@ async function main(){
         answer=review?pass:!step?'Старт-270. '+'А'.repeat(9100)+'\nЛОТ-567, итоговый документ ledger.csv уже сохранён.\n'+'Я'.repeat(8800)+'\n'+overlap:overlap+'Финиш-378.'
       }else if(mode==='delivery-follow')answer=review?pass:'Файл относится к рассматриваемому лоту.'
       else answer=review?pass:'Новая тема.'
-    }else if(mode==='restart-report'){
-      if(review&&step===3){step++;return}
+    }else if(mode.startsWith('restart-report')){
+      const writer=mode.startsWith('restart-report-writer')
+      if(writer&&!review&&step>=2){step++;return}
+      if(!writer&&review&&step===3){step++;return}
       if(review)answer='{"verdict":"pass","defects":[]}'
       else if(step===0)tool={name:'read',arguments:JSON.stringify({path:'restart-input.csv'})}
-      else if(step===1)tool={name:'write',arguments:JSON.stringify({path:path.join(project,'restart-report.json'),content:'{"sum":7}\n'})}
+      else if(step===1){
+        const output=path.join(project,'restart-report.json')
+        // Matching bytes on disk cannot substitute for a successful worker receipt.
+        if(mode==='restart-report-writer-failed')await fs.writeFile(output,'{"sum":7}\n',{flag:'wx'})
+        tool={name:'write',arguments:JSON.stringify({path:output,content:'{"sum":7}\n'})}
+      }
       else answer='Отчёт сохранён. Итог 7.'
     }else if(mode.startsWith('round-')){
       const file=path.join(project,mode+'.txt')
@@ -496,50 +503,109 @@ async function main(){
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
-    if(process.argv.includes('--restart-review')||process.argv.includes('--restart-review-stale')){
-      const stale=process.argv.includes('--restart-review-stale')
-      await fs.writeFile(path.join(project,'restart-input.csv'),'value\n3\n4\n')
-      await scenario('restart-report')
+    if(['--restart-review','--restart-review-stale','--restart-writer','--restart-writer-failed','--restart-writer-stale-source'].some(flag=>process.argv.includes(flag))){
+      const staleSource=process.argv.includes('--restart-writer-stale-source')
+      const stale=staleSource||process.argv.includes('--restart-review-stale')
+      const failed=process.argv.includes('--restart-writer-failed')
+      const writer=failed||staleSource||process.argv.includes('--restart-writer')
+      const source=path.join(project,'restart-input.csv')
+      await fs.writeFile(source,'value\n3\n4\n')
+      const sourceBefore=await fs.stat(source,{bigint:true})
+      await scenario(writer?'restart-report-writer'+(failed?'-failed':''):'restart-report')
       const {id}=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data
       const session='/api/session/'+id
+      function turnReceipt(){
+        const {DatabaseSync}=require('node:sqlite')
+        const db=new DatabaseSync(path.join(env.XDG_DATA_HOME,'opencode','opencode.db'),{readOnly:true})
+        try{
+          return JSON.parse(db.prepare('SELECT value FROM kv WHERE key LIKE ?').get('%/turn/'+id+'/%').value)
+        }finally{db.close()}
+      }
       await api(session+'/prompt',{text:'Прочитай restart-input.csv. Создай в корне только restart-report.json, исходники не меняй. Суммируй значения. Без shell и сети. Нужна независимая рецензия.'})
-      for(let i=0;i<200&&calls.length<4;i++)await delay(60)
-      assert.equal(calls.length,4,JSON.stringify((await api(session+'/context')).data.flatMap(m=>
+      const beforeCalls=writer?3:4
+      for(let i=0;i<200&&calls.length<beforeCalls;i++)await delay(60)
+      assert.equal(calls.length,beforeCalls,JSON.stringify((await api(session+'/context')).data.flatMap(m=>
         m.type==='assistant'?m.content.filter(p=>p.type==='text').map(p=>p.text):[])))
-      assert.equal(calls.at(-1).model,'judge')
+      assert.equal(calls.at(-1).model,writer?'worker':'judge')
       const result=path.join(project,'restart-report.json')
       const before=await fs.stat(result,{bigint:true})
+      if(writer){
+        const {checkpoint}=turnReceipt()
+        assert.equal(checkpoint.stage,'execution')
+        assert.equal(checkpoint.ready,false)
+        const history=(await api('/api/session/'+checkpoint.worker+'/context')).data
+        const receipts=history.filter(m=>m.type==='assistant').flatMap(m=>m.content.filter(p=>p.type==='tool'&&p.name==='write'))
+        assert.equal(receipts.length,1)
+        assert.equal(receipts[0].state.status,failed?'error':'completed')
+        assert.equal(history.some(m=>m.type==='assistant'&&m.finish==='stop'),false)
+      }
       const done=once(host,'exit')
       host.kill('SIGKILL')
       await done
-      if(stale)await fs.writeFile(result,'{"sum":8}\n')
+      if(staleSource)await fs.writeFile(source,'value\n3\n5\n')
+      else if(stale)await fs.writeFile(result,'{"sum":8}\n')
       await restart()
       await api('/api/agent')
       let context
+      if(failed){
+        await delay(800)
+        context=(await api(session+'/context')).data
+        assert.equal(context.filter(m=>m.type==='user').length,1)
+        assert.equal(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes('выполнено после перезапуска'))),false)
+        assert.equal(calls.length,beforeCalls)
+        assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,before.mtimeNs)
+        assert.equal(await fs.readFile(result,'utf8'),'{"sum":7}\n')
+        console.log('RESTART_WRITER_FAILED_OK valid-looking file alone never triggers a review or a second write')
+        return
+      }
       const expected=stale?'Автопроверка после перезапуска остановлена':'выполнено после перезапуска'
+      const showsOutcome=messages=>messages.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected)))
       for(let i=0;i<150;i++){
         context=(await api(session+'/context')).data
-        if(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected))))break
+        if(showsOutcome(context))break
         await delay(80)
       }
       assert.equal(context.filter(m=>m.type==='user').length,1)
-      assert(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected))))
+      const summary=JSON.stringify(context.map(m=>[m.type,m.outcome,m.error?.type,
+        m.type==='assistant'&&m.content.filter(p=>p.type==='text').map(p=>p.text)]))
+      assert(showsOutcome(context),summary)
       if(stale){
-        assert.equal(calls.length,4)
-        assert.equal(await fs.readFile(result,'utf8'),'{"sum":8}\n')
-        console.log('RESTART_STALE_OK changed output is preserved and no reviewer is called')
+        assert.equal(calls.length,beforeCalls)
+        assert.equal(await fs.readFile(result,'utf8'),staleSource?'{"sum":7}\n':'{"sum":8}\n')
+        if(staleSource){
+          assert.equal(await fs.readFile(source,'utf8'),'value\n3\n5\n')
+          assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,before.mtimeNs)
+        }
+        console.log((staleSource?'RESTART_WRITER_STALE_SOURCE_OK':'RESTART_STALE_OK')+' changed data is preserved and no reviewer is called')
         return
       }
-      assert.deepEqual(calls.map(c=>c.model),['worker','worker','worker','judge','judge'],
-        JSON.stringify(context.map(m=>[m.type,m.outcome,m.error?.type,m.type==='assistant'&&m.content.filter(p=>p.type==='text').map(p=>p.text)])))
-      assert.equal(calls.at(-1).tools,0)
-      assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,before.mtimeNs)
+      assert.deepEqual(calls.map(c=>c.model),['worker','worker','worker',...(writer?[]:['judge']),'judge'],summary)
+      const review=calls.at(-1)
+      assert.equal(review.tools,0)
+      const accepted=turnReceipt()
+      assert.equal(accepted.state,'accepted')
+      assert.equal(accepted.recovery.restart,true)
+      assert.equal(accepted.checkpoint.mutations,1)
+      assert.equal(accepted.requests,beforeCalls+1)
+      if(writer){
+        const request=JSON.parse(review.messages).findLast(m=>m.role==='user')
+        const content=typeof request.content==='string'?request.content:request.content.map(part=>part.text??'').join('\n')
+        const packet=JSON.parse(content.trimEnd().split('\n').at(-1))
+        assert.deepEqual(packet.observedFiles.map(({path,text})=>({path,text})),[{path:'restart-report.json',text:'{"sum":7}\n'}])
+        assert.deepEqual(packet.sourceFiles.map(({path,text})=>({path,text})),[{path:'restart-input.csv',text:'value\n3\n4\n'}])
+        assert.deepEqual(packet.steps.flatMap(step=>step.operations.map(op=>op.tool)),['read','write'])
+      }
+      const restored=await fs.stat(result,{bigint:true})
+      assert.equal(restored.mtimeNs,before.mtimeNs)
+      assert.equal(restored.ino,before.ino)
       assert.equal(await fs.readFile(result,'utf8'),'{"sum":7}\n')
+      assert.equal((await fs.stat(source,{bigint:true})).mtimeNs,sourceBefore.mtimeNs)
+      assert.equal(await fs.readFile(source,'utf8'),'value\n3\n4\n')
       await restart()
       await api('/api/agent')
       await delay(500)
-      assert.equal(calls.length,5,'a second restart cannot re-run the review')
-      console.log('RESTART_REVIEW_OK hard restart, one user turn, one write, review only, no duplicate attempt')
+      assert.equal(calls.length,beforeCalls+1,'a second restart cannot re-run the review')
+      console.log((writer?'RESTART_WRITER_OK':'RESTART_REVIEW_OK')+' hard restart, one user turn, one write, review only, no duplicate attempt')
       return
     }
     async function checkPatchDeadline(){

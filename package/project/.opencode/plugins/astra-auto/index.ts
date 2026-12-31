@@ -76,7 +76,10 @@ type Result={images:{uri:string}[];answer:string;actual:Ref;tools:number;id:stri
 type Tokens={input:number;output:number;reasoning:number;cache:{read:number;write:number}}
 type Attempt={partialTokens?:Tokens;retries?:number;stage?:string;role:"worker"|"review";requested:string;actual:string|null;requests:number;tokens:Tokens|null;cost:number|null}
 type Ledger={v:1;sessionID:string;accepted:boolean;attempts:Attempt[]}
-type RestartReview={nonce:string;owner:string;turn:string;at:number;policy:string;prompt:string;proof:string;route:string;review:string;brief:string;tokens:TokenBill;requests:number;claimed?:boolean}
+type RestartClaim={nonce:string;owner:string;turn:string;at:number;policy:string;brief:string;route:string;requests:number;claimed?:boolean}
+type RestartReview=RestartClaim&{kind?:"review";prompt:string;proof:string;review:string;tokens:TokenBill}
+type RestartOutput=RestartClaim&{kind:"output";worker:string;path:string;operation:string}
+type RestartTicket=RestartReview|RestartOutput
 const restartDigest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value??null)).digest("hex")
 // Use the very same controller instructions when recognizing archived steps.
 const nextStep="Продолжай исходную задачу в этой же сессии с первого незавершённого шага."
@@ -440,6 +443,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
   const instance=randomUUID(),restartPrefix=prefix+"restart-review/"
   const shuttingDown=new Set<string>()
   const restartPlan=new WeakMap<Run,Omit<RestartReview,"review">>()
+  const restartOutput=new WeakMap<Run,{turn:string;brief:string;path:string}>()
   const restartRecorded=new WeakSet<Run>()
   const lab=prefix+"research/"+VERSION+"/"
   const tracking=new WeakMap<Ledger,string>()
@@ -1008,6 +1012,16 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       (!r.site.delivery.size||r.requests>=9&&r.site.delivery.size<2))
       r.site.delivery.add(e.id)
     await checkpoint(r)
+    const planned=restartOutput.get(r)
+    if(planned&&confirmed&&receipt?.paths?.length===1&&r.workerID===e.sessionID&&r.stage==="execution"&&
+      !r.cancelled&&r.mutations===1&&r.confirmed?.size===1&&r.confirmed.has(planned.path)&&
+      createsOnly(planned.path,root,e.tool,e.input as Record<string,unknown>)&&typeof ctx.storage.scan==="function"){
+      const ticket:RestartOutput={...planned,kind:"output",nonce:randomUUID(),owner:instance,at:Date.now(),
+        policy:restartDigest(r.policy),route:refKey(r.candidate.ref),worker:e.sessionID,
+        operation:operationKey(root,e.tool,e.input),requests:r.requests}
+      await ctx.storage.set(restartPrefix+r.parentID!,ticket)
+      restartRecorded.add(r)
+    }
   })
   await ctx.tool.hook("execute.before", async e=>{
     if(e.agent!==WORKER)return
@@ -1921,9 +1935,9 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     }
     return files
   }
-  async function readback(parent:any,childID:string,readRequest?:string,discovery?:Run["discovery"],sourceBrief?:string,privatePhotos=false){
+  async function readback(parent:any,childID:string,readRequest?:string,discovery?:Run["discovery"],sourceBrief?:string,privatePhotos=false,confirmedLog?:Log){
     const live=active.get(parent.id)
-    const messages=settledLog(await workerLog(parent,childID),live?.workerID===childID?live.interruptedSteps:undefined)
+    const messages=confirmedLog??settledLog(await workerLog(parent,childID),live?.workerID===childID?live.interruptedSteps:undefined)
     const tools=workerActivity(messages,discovery).final
     const paths=new Set<string>()
     const reads=new Map<string,typeof tools>()
@@ -3777,6 +3791,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(signal.aborted||(lastPrompts.has(parent.id)&&lastPrompts.get(parent.id)!.id!==user.id))
       return errorText("Новый ввод или отмена до запуска исполнителя.")
     await ctx.storage.set(key,{state:"running",at:Date.now(),version:VERSION})
+    if(task.newOutput?.endsWith(".json")&&task.independent&&!task.risk&&!task.privatePhotos&&!task.choice&&
+      !task.creative&&!task.delivery&&(!task.strict||task.strict==="json")&&
+      !concept&&!team.enabled&&!focus&&!points.length&&!files.length&&!handoff&&
+      material.length===1&&material[0].role==="user"&&material[0].text===user.text)
+      restartOutput.set(r,{turn:user.id,brief:restartDigest(user.text),path:task.newOutput})
     if(!savedOrder&&!task.statusOnly&&!task.historyOnly)await ctx.storage.set(pointer,key)
     active.set(parent.id,r)
     const abort=()=>{void cancel(r,"Запрос прерван. Проверь частичные изменения.")}
@@ -4611,15 +4630,51 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(!detailed(r))return last+"\n\n"+signature(r,outcome,proReview?"локальная проверка":substitution)
     return last+"\n\nAstra Auto · "+outcome+" · "+[r.continuations&&"автопродолжений "+r.continuations,r.lanes&&"параллельно "+r.lanes.map(l=>refKey(l.candidate.ref)).join(" + "),designedBy&&"концепция "+designedBy,actual,substitution,critique,verifier,discovery?.optional.size&&templateNote].filter(Boolean).join(" · ")+usageLine(r.attempts)
   }
-  async function resumeAfterRestart(parent:any,user:any,key:string,ticket:RestartReview,signal:AbortSignal,ledger:Ledger){
+  async function confirmedRestartOutput(parent:any,ticket:RestartOutput,brief:string){
+    const messages=await ctx.session.context({sessionID:ticket.worker as any})
+    // Keep only the original receipts if OpenCode also tried to wake the old child.
+    const boundary=messages.findIndex(m=>m.type==="synthetic"&&m.metadata?.notice==="restart")
+    if(boundary>=0&&messages.slice(boundary+1).some(m=>m.type==="user"||
+      m.type==="assistant"&&m.content.some(part=>part.type==="tool")))return
+    const log=boundary>=0?messages.slice(0,boundary):messages
+    const users=log.filter(m=>m.type==="user")
+    const replies=log.filter(m=>m.type==="assistant")
+    if(users.length!==1||users[0].files?.length||!replies.length||replies.some((m,i)=>
+      !m.model||refKey(m.model)!==ticket.route||m.error&&(m.error.type!=="aborted"||i!==replies.length-1)))return
+    const activity=workerActivity(log)
+    if(activity.pending||activity.unfinished||activity.unapplied||activity.missed||toolFailure(activity.final)||
+      activity.final.some(t=>t.providerExecuted||t.state.status!=="completed"))return
+    const writes=activity.final.filter(t=>t.name!=="read")
+    const write=writes[0]
+    const root=parent.location.directory
+    if(writes.length!==1||!createsOnly(ticket.path,root,write.name,write.state.input)||
+      operationKey(root,write.name,write.state.input)!==ticket.operation)return
+    const proof=await readback(parent,ticket.worker,undefined,undefined,brief,false,log)
+    if(proof?.observedFiles.length!==1||proof.observedFiles[0].path!==ticket.path)return
+    const sources=new Map(proof.sourceFiles?.map(file=>[file.path,file.text]))
+    const required=readChecklist(brief)
+    if(!required.length||required.some(file=>!sources.has(file)))return
+    if(activity.final.some(t=>{
+      if(t.name!=="read")return false
+      const path=t.state.input?.path??t.state.input?.filePath
+      if(typeof path!=="string")return true
+      const local=relative(root,resolve(root,path))
+      const text=local===ticket.path?proof.observedFiles[0].text:sources.get(local)
+      return text===undefined||!completeSource(t,text)
+    }))return
+    return {proof,log}
+  }
+  async function resumeAfterRestart(parent:any,user:any,key:string,ticket:RestartTicket,signal:AbortSignal,ledger:Ledger){
     const marker=restartPrefix+parent.id
     const prior=await ctx.storage.get(key) as any
     const c=prior?.checkpoint
     const stopped=()=>errorText("Автопроверка после перезапуска остановлена. Запись файла не повторялась.")
     if(!c||prior.version!==VERSION||
       prior.state!=="running"&&!(prior.state==="cancelled"&&prior.restartAfterShutdown===true)||
-      c.stage!=="review"||!c.ready||c.risk||c.shellCount||c.mutations!==1||c.files?.length!==1||
-      c.review!==ticket.review||c.model!==ticket.route||restartDigest(user.text)!==ticket.brief||ticket.claimed||
+      c.risk||c.shellCount||c.mutations!==1||c.files?.length!==1||c.model!==ticket.route||
+      (ticket.kind==="output"?c.stage!=="execution"||c.worker!==ticket.worker||c.files[0].name!==ticket.path:
+        c.stage!=="review"||!c.ready||c.review!==ticket.review)||
+      restartDigest(user.text)!==ticket.brief||ticket.claimed||
       Date.now()-ticket.at>86400000||signal.aborted)return stopped()
     // Consume this recovery before any provider call. The original turn's
     // write claim remains in place even if the second process also stops.
@@ -4627,38 +4682,60 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const p=await loadPolicy()
     if(restartDigest(p)!==ticket.policy)return stopped()
     const worker=await ctx.session.get({sessionID:c.worker})
-    const reviewer=await ctx.session.get({sessionID:c.review})
+    const reviewer=ticket.kind==="output"?undefined:await ctx.session.get({sessionID:c.review})
     const ours=(session:typeof worker,stage:string)=>session.location.directory===parent.location.directory&&
       session.metadata?.astraAutoParent===parent.id&&session.metadata?.astraAutoTurn===user.id&&session.metadata?.astraStage===stage
-    if(!ours(worker,"execution")||!ours(reviewer,"review")||!worker.model||!reviewer.model||
+    if(!ours(worker,"execution")||!worker.model||reviewer&&(!ours(reviewer,"review")||!reviewer.model||
       worker.model.providerID!==reviewer.model.providerID||worker.model.id===reviewer.model.id||
-      refKey(reviewer.model)!==ticket.route)return stopped()
-    const log=await ctx.session.context({sessionID:worker.id})
-    const workerEnd=log.at(-1)
-    if(workerEnd?.type!=="idle"||workerEnd.outcome!=="succeeded")return stopped()
-    const answer=completeAnswer(log)
-    if(!answer||incomplete(answer)||roundStatus(answer)!=="final")return stopped()
+      refKey(reviewer.model)!==ticket.route))return stopped()
     const original=analyse([{text:user.text}])
     if(!original.newOutput||original.risk||original.privatePhotos||!original.independent)return stopped()
     const revisions:Round={parent:parent.id,revisions:new Map(c.files.map((file:any)=>[file.name,file.stamp])),
       seen:new Set(),end:0,closeAt:0,closing:true}
-    const proof=await readback(parent,worker.id,undefined,undefined,user.text)
-    if(!proof||restartDigest(proof)!==ticket.proof||!await currentFiles(revisions))return stopped()
+    const confirmed=ticket.kind==="output"?await confirmedRestartOutput(parent,ticket,user.text):undefined
+    const proof=confirmed?.proof??(ticket.kind!=="output"?await readback(parent,worker.id,undefined,undefined,user.text):undefined)
+    if(!proof||ticket.kind!=="output"&&restartDigest(proof)!==ticket.proof||!await currentFiles(revisions))return stopped()
+    const proofDigest=restartDigest(proof)
+    let answer:string
+    if(confirmed){
+      // The persisted report is the candidate. A truncated writer response
+      // cannot attest to what was done or checked.
+      try{
+        const content=proof.observedFiles[0].text
+        JSON.parse(content)
+        answer=content.trim()
+      }catch{return stopped()}
+      if(!validate(original,answer).ok)return stopped()
+    }else{
+      const log=await ctx.session.context({sessionID:worker.id})
+      const workerEnd=log.at(-1)
+      if(workerEnd?.type!=="idle"||workerEnd.outcome!=="succeeded")return stopped()
+      answer=completeAnswer(log)
+      if(!answer||incomplete(answer)||roundStatus(answer)!=="final")return stopped()
+    }
     // Reuse the native review input and its exact hash. A missing initial
     // message is recoverable only if the standard prompt matches bit for bit.
-    const judges=await ctx.session.context({sessionID:reviewer.id})
+    const judges=reviewer?await ctx.session.context({sessionID:reviewer.id}):[]
     const request=judges.find(m=>m.type==="user")
     const prompt=request?.text??reviewPrompt([{role:"user",text:user.text}],answer,proof)
-    if(request?.files?.length||restartDigest(prompt)!==ticket.prompt||
+    if(request?.files?.length||ticket.kind!=="output"&&restartDigest(prompt)!==ticket.prompt||
       judges.some(m=>m.type==="assistant"&&(!m.model||refKey(m.model)!==ticket.route||m.content.some(part=>part.type==="tool"))))return stopped()
     if(signal.aborted||(await ctx.session.context({sessionID:parent.id})).findLast(m=>m.type==="user")?.id!==user.id)return stopped()
     const previous=judges.findLast(m=>m.type==="assistant")
     const end=judges.at(-1)
-    const previousBill={...ticket.tokens,complete:ticket.tokens.complete&&c.requests===ticket.requests}
+    let previousBill:TokenBill
+    if(confirmed){
+      const attempt:Attempt={role:"worker",requested:ticket.route,actual:null,tokens:null,cost:null,requests:c.requests}
+      usage(attempt,billedSteps(confirmed.log,attempt))
+      previousBill=tokenBill([attempt])
+    }else if(ticket.kind!=="output")previousBill={...ticket.tokens,complete:ticket.tokens.complete&&c.requests===ticket.requests}
+    else return stopped()
     carried.set(ledger.attempts,previousBill)
     const task=reviewTask(original,Buffer.byteLength(prompt))
-    const candidate=(await candidates(p)).find(x=>refKey(x.ref)===ticket.route&&
-      upstream(x.alias)!==upstream(c.workerAlias))
+    const available=(await candidates(p)).filter(x=>x.ref.providerID===worker.model!.providerID)
+    const author=ticket.kind==="output"?available.find(x=>refKey(x.ref)===ticket.route&&upstream(x.alias)===upstream(c.workerAlias)):undefined
+    const candidate=ticket.kind==="output"?author&&critics(available,original,p,[],author,Buffer.byteLength(prompt),c.budget-c.requests).reviewer:
+      available.find(x=>refKey(x.ref)===ticket.route&&upstream(x.alias)!==upstream(c.workerAlias))
     if(!candidate)return stopped()
     const run:Run={compact:false,candidate,task,policy:p,limits:resources(task,{...p,maxRequests:1}),stage:"review",
       key:prefix+"restart-attempt/"+parent.id+"/"+user.id,workerID:worker.id,workerAlias:c.workerAlias,
@@ -4669,7 +4746,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     admission.set(ledger.attempts,JSON.stringify(p))
     let verdict:string,reviewID:string
     try{
-      if(previous?.finish==="stop"&&!previous.error&&end?.type==="idle"&&end.outcome==="succeeded"){
+      if(reviewer&&previous?.finish==="stop"&&!previous.error&&end?.type==="idle"&&end.outcome==="succeeded"){
         verdict=textFrom(previous)
         reviewID=reviewer.id
       }else{
@@ -4679,10 +4756,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         reviewID=result.id
       }
       if(!reviewVerdict(verdict))return errorText(reviewFailure(verdict)+" · файл сохранён")
-      if(run.cancelled||signal.aborted||!await currentFiles(revisions)||
-        restartDigest(await readback(parent,worker.id,undefined,undefined,user.text))!==ticket.proof)return stopped()
+      const after=ticket.kind==="output"?(await confirmedRestartOutput(parent,ticket,user.text))?.proof:
+        await readback(parent,worker.id,undefined,undefined,user.text)
+      if(run.cancelled||signal.aborted||!await currentFiles(revisions)||restartDigest(after)!==proofDigest)return stopped()
       await ctx.storage.set(key,{...prior,state:"accepted",outcome:"выполнено",at:Date.now(),
-        checkpoint:{...c,cause:null,checked:true,recovered:true,review:reviewID,requests:c.requests+run.requests},
+        checkpoint:{...c,stage:"review",cause:null,checked:true,recovered:true,review:reviewID,requests:c.requests+run.requests},
         recovery:{restart:true,review:reviewID,requests:run.requests},requests:c.requests+run.requests,
         tokenBill:bill(ledger.attempts)})
       ledger.accepted=true
@@ -4696,7 +4774,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     if(typeof ctx.storage.scan!=="function"||typeof ctx.session.synthetic!=="function")return
     const pending=await ctx.storage.scan({prefix:restartPrefix,limit:64})
     for(const {key:marker,value} of pending.entries){
-      const ticket=value as RestartReview
+      const ticket=value as RestartTicket
       const sid=marker.slice(restartPrefix.length)
       if(!ticket||ticket.owner===instance||!ticket.nonce||!ticket.turn)continue
       if(Date.now()-ticket.at>86400000){
@@ -4780,7 +4858,12 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       void monitor().catch(()=>{})
       const trigger=history.slice(lastUser+1).findLast(m=>m.type==="synthetic"&&
         (m.metadata?.notice==="restart"||typeof m.metadata?.astraRestartReview==="string"))
-      const ticket=trigger?await ctx.storage.get(restartPrefix+parent.id) as RestartReview|undefined:undefined
+      const ticket=trigger?await ctx.storage.get(restartPrefix+parent.id) as RestartTicket|undefined:undefined
+      const resumed=inFlight.get(key)
+      if(resumed){events.abort();e.request.signal.removeEventListener("abort",abort);e.response=stream(resumed);return}
+      if(completed.has(key)){
+        events.abort();e.request.signal.removeEventListener("abort",abort);e.response=stream(completed.get(key)!);return
+      }
       const restarting=ticket&&(trigger?.metadata?.notice==="restart"||trigger?.metadata?.astraRestartReview===ticket.nonce)&&
         ticket.turn===user.id&&ticket.owner!==instance
       const answer=(restarting?resumeAfterRestart(parent,user,key,ticket,lifetime.signal,ledger):
@@ -4805,10 +4888,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }).then(async text=>{
         if(restarting){
           const marker=restartPrefix+parent.id
-          const claimed=await ctx.storage.get(marker).catch(()=>undefined) as RestartReview|undefined
+          const claimed=await ctx.storage.get(marker).catch(()=>undefined) as RestartTicket|undefined
           if(claimed?.nonce===ticket.nonce&&claimed.claimed){
             const prior=await ctx.storage.get(key).catch(()=>undefined) as any
-            if(!ledger.accepted&&prior?.state==="running"&&prior.checkpoint?.review===ticket.review){
+            if(!ledger.accepted&&prior?.state==="running"&&(ticket.kind==="output"?
+              prior.checkpoint?.worker===ticket.worker:prior.checkpoint?.review===ticket.review)){
               const added=ledger.attempts.reduce((sum,a)=>sum+a.requests,0)
               await ctx.storage.set(key,{...prior,state:"unverified",at:Date.now(),
                 checkpoint:{...prior.checkpoint,cause:"автопроверка после перезапуска не завершена",requests:prior.checkpoint.requests+added},
