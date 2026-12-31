@@ -490,7 +490,7 @@ test('one Astra Max concept drives five distinct pages, and incomplete direction
     if(c.metadata.astraStage==='review'){
       assert.equal(c.model.id,'gpt-6.2-sol')
       assert(pages.every(page=>prompt.includes(page)))
-      return '{"verdict":"pass","defects":[]}'
+      return JSON.stringify({verdict:'pass',defects:[],checks:pages.map((page,i)=>({id:i+1,ok:true,evidence:page+' про сову'}))})
     }
     assert.equal(c.metadata.astraStage,'concept')
     assert.equal(c.model.variant,'max')
@@ -532,4 +532,154 @@ test('the 50-case command reaches the creative audit even without Astra and neve
   assert.equal(result.count,50)
   assert(result.rows.filter(x=>x.expectedCreative).every(x=>x.blocked))
   assert.equal(options.hits,0)
+})
+
+function legacyBatch(t){
+  const app=fixture(t),{options,store}=app
+  options.catalog=[{id:'gpt-6.2-sol',providerID:'openai',enabled:true,variants:[{id:'high'}],
+    capabilities:{input:['text','image'],output:['text']},limit:{context:64000,output:8192}}]
+  options.providers=[{id:'openai'}]
+  options.link={type:'credential',method:'oauth'}
+  options.url='https://api.openai.com/v1/responses'
+  const order='Сделай 5 комиксов из 9 картинок про сову.'
+  const prefix='astra-auto/v2/'+encodeURIComponent(options.root)+'/'
+  const pointer=prefix+'latest/art',origin=prefix+'turn/art/order'
+  const image=require('./phone-image.cjs')()
+  const sha=require('node:crypto').createHash('sha256').update(image).digest('hex')
+  const files=Array.from({length:5},(_,i)=>{
+    const name='Astra-1234abcd-'+(i+1)+'.png',file=path.join(options.root,name)
+    fs.writeFileSync(file,image)
+    const s=fs.statSync(file,{bigint:true})
+    return {name,stamp:[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs,sha].join(':')}
+  })
+  const {VERSION}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const checkpoint={objective:'order',requests:5,checked:false,mutations:5,files,stage:'execution',cause:'Проверка содержимого не завершилась.'}
+  store.set(pointer,origin)
+  store.set(origin,{delivery:true,version:VERSION,provider:'openai',state:'unverified',checkpoint,
+    selection:{concept:null},trace:files.map(()=>({ref:'openai/ChatGPT Images',result:'image'}))})
+  options.history=[{type:'user',id:'order',text:order}]
+  options.messageID='retry'
+  const permissions=[]
+  options.permission=req=>permissions.push(req.action)
+  const verdict=JSON.stringify({verdict:'pass',defects:[],checks:files.map((f,i)=>({id:i+1,ok:true,evidence:'9 кадров, сова ищет ключ '+(i+1)}))})
+  options.answer=(c,prompt)=>{
+    assert.equal(c.metadata.astraStage,'review')
+    assert(prompt.includes(order))
+    assert(files.every(f=>prompt.includes(f.name)))
+    return verdict
+  }
+  return {...app,origin,pointer,files,permissions,verdict}
+}
+const pngTest={skip:!process.env.ASTRA_FILES_PYTHON}
+test('legacy saved batch resumes only the visual review, binds all five outputs, survives another interrupted review',pngTest,async t=>{
+  const {boot,store,options,origin,pointer,files,permissions}=legacyBatch(t)
+  const run=await boot()
+  options.messageID='inspect'
+  assert.match(await run('art','Astra: проверить'),/Сверены только файлы/)
+  assert.equal(options.hits,0)
+  const seen=[]
+  options.onFiles=items=>seen.push(items.length)
+  const pass=options.answer
+  options.answer=()=>'{"verdict":"pass","defects":[]}'
+  options.messageID='partial'
+  assert.match(await run('art','Astra: рецензия'),/НЕ ПРИНЯТО.*Astra: рецензия/)
+  assert.equal(store.get(origin).state,'unverified')
+  assert.equal(store.get(pointer),origin)
+  options.answer=pass
+  options.messageID='resume'
+  const next=await boot()
+  const out=await next('art','Продолжай')
+  assert.match(out,/выполнено.*проверка gpt-6.2-sol/,out)
+  assert.deepEqual(seen,[5,5])
+  assert.equal(store.get(origin).recovery.turn,'resume')
+  assert.equal(store.get(origin).state,'accepted')
+  assert.equal(store.get(origin).checkpoint.checked,true)
+  assert.deepEqual(store.get(origin).checkpoint.files,files)
+  assert.equal(store.get(origin).checkpoint.mutations,5)
+  assert.equal(store.get(origin.replace('/order','/resume')).checkpoint.mutations,0)
+  options.history.push({type:'user',id:'resume',text:'Продолжай'})
+  options.messageID='verified'
+  assert.match(await next('art','Продолжай'),/сверены без повторной генерации/)
+  options.messageID='verified-review'
+  assert.match(await next('art','Astra: рецензия'),/сверены без повторной генерации/)
+  assert(permissions.every(x=>x==='read'))
+  assert.deepEqual(options.log,[['gpt-6.2-sol','review'],['gpt-6.2-sol','review']])
+})
+test('a partial set or changed PNG cannot be sent to a reviewer or regenerated',pngTest,async t=>{
+  const {boot,options,files,permissions}=legacyBatch(t)
+  const run=await boot(),last=files.pop()
+  assert.match(await run('art','Astra: рецензия'),/Нет полного исходного комплекта/)
+  files.push(last)
+  options.messageID='changed'
+  fs.appendFileSync(path.join(options.root,last.name),'changed')
+  assert.match(await run('art','Продолжай'),/изменились или недоступны/)
+  assert.equal(options.hits,0)
+  assert(permissions.every(x=>x==='read'))
+})
+test('a stale saved batch cannot be accepted after review, reviewer veto has an actionable reason',pngTest,async t=>{
+  const {boot,options,store,origin,files,verdict}=legacyBatch(t)
+  const run=await boot()
+  options.answer=()=>'{"verdict":"fail","defects":["На странице 3 восемь кадров."]}'
+  const veto=await run('art','Astra: рецензия')
+  assert.match(veto,/НЕ ПРИНЯТО.*странице 3/)
+  assert.equal(store.get(origin).state,'unverified')
+  options.messageID='after-veto'
+  assert.match(await run('art','Продолжай'),/Черновик/)
+  assert.equal(options.hits,1)
+  options.messageID='race'
+  options.answer=()=>{
+    fs.appendFileSync(path.join(options.root,files[0].name),'stale')
+    return verdict
+  }
+  const stale=await run('art','Astra: рецензия')
+  assert.match(stale,/изменились или недоступны после рецензии/,stale)
+  assert.equal(store.get(origin).state,'unverified')
+})
+
+test('task bill follows the actual chat, skips diagnostic prompts, survives restart and resets for a new task',async t=>{
+  const {boot,store,options}=fixture(t),run=await boot()
+  const original=await run('spend','Переведи: house')
+  assert.match(original,/Astra Auto · выполнено · fixture 8 ток\. \(100%\)$/)
+  options.history=[{type:'user',id:'message',text:'Переведи: house'},{type:'user',id:'check',text:'Astra: самотест'}]
+  options.messageID='tokens'
+  const reload=await boot()
+  assert.match(await reload('spend','Astra: токены'),/fixture 8 ток\. \(100%\)$/)
+  assert.equal(options.hits,1)
+  assert.doesNotMatch(await reload('different-chat','Astra: tokens'),/fixture|100%/)
+  options.messageID='new'
+  assert.match(await reload('spend','Новая задача: переведи: home'),/fixture 8 ток\. \(100%\)$/)
+  assert.equal(options.hits,2)
+  assert.equal([...store.values()].filter(r=>r?.tokenBill).length,2)
+})
+test('legacy image batch and review are linked by turn ID in the same project only',async t=>{
+  const {boot,store,options,origin}=legacyBatch(t)
+  store.get(origin).usage=' · openai/ChatGPT Images ×5 · токены: вход 4000, выход 500, рассуждение 0, кэш чтение/запись 700/0'
+  const retry={retryOf:'order',checkpoint:{stage:'review'},usage:' · openai/gpt-6.2-sol#high ×1 · токены: вход 400, выход 90, рассуждение 10, кэш чтение/запись 0/0'}
+  store.set(origin.replace('/order','/review'),retry)
+  options.history.push({type:'user',id:'review',text:'Astra: рецензия'})
+  options.messageID='spend'
+  const run=await boot()
+  assert.match(await run('art','Astra: токены'),/5 000 ток.*ChatGPT Images 4 500 \(90%\).*проверка gpt-6.2-sol 500 \(10%\).*5 700/)
+  retry.retryOf='another/session/order'
+  options.messageID='again'
+  assert.match(await run('art','Astra: токены'),/неполный/)
+  assert.equal(options.hits,0)
+})
+test('numeric answers stay machine-readable and a zero-token local calculation supersedes a paid answer',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  options.answer=()=>'4'
+  const first='Подтверди значение четыре, только число'
+  assert.equal(await run('numbers',first),'4')
+  assert.equal(options.hits,1)
+  options.history=[{type:'user',id:'message',text:first}]
+  options.messageID='receipt'
+  assert.match(await run('numbers','Astra: токены'),/fixture 8 ток\. \(100%\)$/)
+  const next='Вычисли 2+2'
+  options.history.push({type:'user',id:'receipt',text:'Astra: токены'})
+  options.messageID='local'
+  assert.equal(await run('numbers',next),'4')
+  options.history.push({type:'user',id:'local',text:next})
+  options.messageID='after-local'
+  assert.equal(await run('numbers','Astra: токены'),'Astra Auto · за задачу · 0 ток.')
+  assert.equal(options.hits,1)
 })

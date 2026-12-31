@@ -353,3 +353,79 @@ export function efficiency(rows:Sample[]){
     .flatMap(kind=>{const cases=history.filter(r=>r.kind===kind);return cases.length?[[kind,group(cases)]]:[]}))
   return {total:group(history),byKind,qualityMeasured:false,quotaMeasured:false,savingsPct:null}
 }
+
+// Task receipts are private to the current session. They are never added to
+// the anonymous research samples, the model prompt or the host's billed usage.
+type Share={model:string;max:boolean;worker:boolean;review:boolean;tokens:number;cache:number}
+export type TokenBill={complete:boolean;rows:Share[]}
+const validCount=(n:number)=>Number.isSafeInteger(n)&&n>=0
+const validModel=(s:string)=>typeof s==="string"&&s.length<=240&&/^[^\s/#]+\/(?:[^#\s]+|ChatGPT Images)$/u.test(s)
+export function tokenBill(attempts:readonly Attempt[],prior?:TokenBill):TokenBill{
+  const rows=new Map<string,Share>()
+  let complete=!prior||prior.complete===true
+  function add(row:Share){
+    if(!row||!validModel(row.model)||!validCount(row.tokens)||!validCount(row.cache)||
+       ![row.max,row.worker,row.review].every(v=>typeof v==="boolean")){complete=false;return}
+    const prev=rows.get(row.model)
+    if(!prev){rows.set(row.model,{...row});return}
+    prev.tokens+=row.tokens;prev.cache+=row.cache
+    prev.max||=row.max;prev.worker||=row.worker;prev.review||=row.review
+  }
+  if(prior){
+    if(!Array.isArray(prior.rows))complete=false
+    else for(const row of prior.rows)add(row)
+  }
+  // An attempt already covers every charged step, including continuations.
+  for(const a of attempts){
+    if(!a.requests)continue
+    const t=a.tokens
+    if(!a.actual||a.actual!==a.requested||!t||
+       ![t.input,t.output,t.reasoning,t.cache?.read,t.cache?.write].every(validCount)){
+      complete=false;continue
+    }
+    const tokens=t.input+t.output+t.reasoning,cache=t.cache.read+t.cache.write
+    if(!tokens&&!cache){complete=false;continue}
+    const [model,variant]=a.actual.split("#")
+    add({model,max:variant==="max",worker:a.role==="worker",review:a.role==="review",tokens,cache})
+  }
+  const list=[...rows.values()]
+  if(!validCount(list.reduce((n,r)=>n+r.tokens+r.cache,0)))return {complete:false,rows:[]}
+  return {complete,rows:list}
+}
+
+// Legacy receipts contain totals, not a split. The split is recoverable only
+// when all calls in the receipt were confirmed on the same model.
+export function receiptBill(row:any):TokenBill{
+  if(row?.tokenBill)return tokenBill([],row.tokenBill)
+  const missing={complete:false,rows:[]}
+  const hit=typeof row?.usage==="string"&&/^ · (.+) · токены: вход (\d+), выход (\d+), рассуждение (\d+), кэш чтение\/запись (\d+)\/(\d+)$/u.exec(row.usage)
+  if(!hit)return missing
+  const refs=hit[1].split(", ").map(piece=>/^(.+) ×[1-9]\d*$/u.exec(piece)?.[1]??"")
+  const model=refs[0].split("#")[0]
+  if(!validModel(model)||refs.some(ref=>ref.split("#")[0]!==model||ref.includes("(запрошена)")))return missing
+  const [input,output,reasoning,read,write]=hit.slice(2).map(Number)
+  const route=refs.find(ref=>ref.endsWith("#max"))??refs[0]
+  return tokenBill([{requests:1,role:row.retryOf&&row.checkpoint?.stage==="review"?"review":"worker",
+    actual:route,requested:route,tokens:{input,output,reasoning,cache:{read,write}}}])
+}
+const digits=(n:number)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,"\u202f")
+export function tokenLine(bill:TokenBill,details=false){
+  const {rows,complete}=bill
+  const total=rows.reduce((n,r)=>n+r.tokens,0),cache=rows.reduce((n,r)=>n+r.cache,0)
+  if(!complete)return "расход неполный"+(total?" · учтено "+digits(total)+" ток. без кэша":"")
+  if(!rows.length)return "0 ток."
+  // Largest remainders keep rounded tenths at exactly 100.0%.
+  const units=rows.map(r=>total?Math.floor(r.tokens/total*1000):0)
+  const order=rows.map((r,i)=>({i,rest:total?r.tokens/total*1000-units[i]:0})).sort((a,b)=>b.rest-a.rest)
+  if(total)for(const {i} of order.slice(0,1000-units.reduce((a,b)=>a+b,0)))units[i]++
+  const short=(s:string)=>s.slice(s.indexOf("/")+1)
+  const names=rows.map(r=>short(r.model))
+  const parts=rows.map((r,i)=>{
+    const label=names.indexOf(names[i])===names.lastIndexOf(names[i])?names[i]:r.model
+    const pct=String(units[i]/10).replace(".",",")+"%"
+    return (r.review&&!r.worker?"проверка ":"")+label+(r.max?" Max":"")+" "+digits(r.tokens)+
+      (rows.length===1?" ток.":"")+(total?" ("+pct+")":"")
+  })
+  return [rows.length>1&&digits(total)+" ток. без кэша",...parts,cache&&"кэш +"+digits(cache),
+    details&&cache&&"вместе с кэшем "+digits(total+cache)].filter(Boolean).join(" · ")
+}

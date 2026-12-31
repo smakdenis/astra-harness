@@ -1297,7 +1297,7 @@ async function main(){
     console.log('V216_EVIDENCE_OK timeout, ordered reads, private discovery, independent deadline, stale and incomplete evidence blocked')
     await scenario('round-progress',{maxTaskRequests:120,detailedReports:false})
     const liveProgress=await prompt('Исправь файл round-progress.txt в проекте и проверь результат.')
-    assert.match(liveProgress.out,/\n\nAstra Auto · выполнено · worker · проверка judge$/,liveProgress.out)
+    assert.match(liveProgress.out,/\n\nAstra Auto · выполнено · [\d\u202f]+ ток\. без кэша · worker [\d\u202f]+ \([\d,]+%\) · проверка judge [\d\u202f]+ \([\d,]+%\)$/,liveProgress.out)
     assert.doesNotMatch(liveProgress.out,/токены|shell|проверены формат|×|fixture\//)
     const details=await prompt('Astra: проверить',[],liveProgress.id)
     assert.match(details.out,/токены: вход/)
@@ -1318,7 +1318,7 @@ async function main(){
     const longStart=calls.length
     mode='round-over';step=0
     const completed=await prompt(task.replace('26','73'))
-    assert.match(completed.out,/Astra Auto · выполнено · worker · проверка judge$/,completed.out)
+    assert.match(completed.out,/Astra Auto · выполнено · [\d\u202f]+ ток\. без кэша · worker [\d\u202f]+ \([\d,]+%\) · проверка judge [\d\u202f]+ \([\d,]+%\)$/,completed.out)
     assert.equal(await fs.readFile(path.join(project,'round-over.txt'),'utf8'),'step 73\n')
     assert(calls.length-longStart>72&&calls.length-longStart<=120)
     assert.equal(calls.at(-1).model,'judge')
@@ -1580,7 +1580,7 @@ async function main(){
       await fs.writeFile(path.join(project,'good','page.html'),'<html><title>Other</title><body>Page</body></html>')
       await scenario('round-static',{maxTaskRequests:120,detailedReports:false,prefer:['fixture/gpt-6.3-astra','fixture/judge']})
       const success=await prompt(goal)
-      assert.match(success.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,success.out)
+      assert.match(success.out,/Astra Auto · выполнено · [\d\u202f]+ ток\. без кэша · gpt-6.3-astra Max [\d\u202f]+ \([\d,]+%\) · проверка judge [\d\u202f]+ \([\d,]+%\)$/,success.out)
       assert(calls.at(-1).messages.includes('siteBuild')&&calls.at(-1).messages.includes('pages'))
       const beforeRecheck=calls.length
       assert.match((await prompt('Astra: проверить',[],success.id)).out,/Содержимое совпадает/)
@@ -1597,7 +1597,7 @@ async function main(){
       await fs.mkdir(path.join(project,'other'))
       mode='round-recheck';step=0
       const checkedAgain=await prompt(goal)
-      assert.match(checkedAgain.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,checkedAgain.out)
+      assert.match(checkedAgain.out,/Astra Auto · выполнено · [\d\u202f]+ ток\. без кэша · gpt-6.3-astra Max [\d\u202f]+ \([\d,]+%\) · проверка judge [\d\u202f]+ \([\d,]+%\)$/,checkedAgain.out)
       assert(calls.at(-1).messages.includes('END_CHECK_SOURCE')&&calls.at(-1).messages.includes('testReported')&&calls.at(-1).messages.includes('previewReads'))
       assert.match(checkedAgain.out,/Охват уточнён/)
       assert.deepEqual(calls.slice(-3).map(c=>[c.model,c.tools]),[['judge',0],['gpt-6.3-astra',0],['judge',0]])
@@ -1624,7 +1624,7 @@ async function main(){
       const priorCalls=calls.length
       mode='round-static-retry';step=0
       const recovered=await prompt('Astra: рецензия',[],rejected.id)
-      assert.match(recovered.out,/Astra Auto · выполнено · gpt-6.3-astra Max · проверка judge$/,recovered.out)
+      assert.match(recovered.out,/Astra Auto · выполнено · [\d\u202f]+ ток\. без кэша · gpt-6.3-astra Max [\d\u202f]+ \([\d,]+%\) · проверка judge [\d\u202f]+ \([\d,]+%\)$/,recovered.out)
       assert.equal(calls.length,priorCalls+1)
       assert(calls.at(-1).messages.includes('siteBuild')&&calls.at(-1).tools===0)
       await fs.mkdir(path.join(project,'rebuilt'))

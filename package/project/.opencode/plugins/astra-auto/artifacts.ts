@@ -104,3 +104,22 @@ export function referencedArt(q:string,goal:string,continued:boolean,replies:str
   }
   return exact||correction.test(q)||continued&&artFollow(q,goal)?{missing:true}:{}
 }
+
+// Only the original order and controller receipts can name a saved batch.
+// Never parse output links or glob the project to reconstruct a missing file.
+export function savedPngOrder(d:Delivery|undefined,receipts:{name:string;stamp:string}[]|undefined){
+  if(!d||d.error||!d.images||d.images!==d.files.length||!Array.isArray(receipts)||receipts.length!==d.images)return
+  const files:Output[]=[]
+  const stamps=new Map<string,string>()
+  let batch:string|undefined
+  for(const [i,item] of d.files.entries()){
+    const receipt=receipts[i]
+    if(item.format!=="png"||!receipt||typeof receipt.name!=="string"||typeof receipt.stamp!=="string"||
+       !/^(?:\d+:){5}[a-f0-9]{64}$/u.test(receipt.stamp)||stamps.has(receipt.name))return
+    if(item.automatic)batch??=receipt.name.match(/^Astra-[a-f0-9]{8}(?=[.-])/u)?.[0]
+    if(item.automatic&&!batch||receipt.name!==(item.automatic?item.name.replace(/^Astra/u,batch!):item.name))return
+    files.push({name:receipt.name,format:"png"})
+    stamps.set(receipt.name,receipt.stamp)
+  }
+  return {files,stamps}
+}
