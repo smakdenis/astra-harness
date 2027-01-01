@@ -11,6 +11,112 @@ const source=(models,extra={})=>({models,providers:[...new Set(models.map(m=>m.p
 const read=(...texts)=>analyse(texts.map(text=>({text})))
 const plan=(pool,text,p=base)=>preview(pool,read(text),p)
 const first=(pool,text,p=base)=>plan(pool,text,p).stages[0]?.route
+const xiaomi='xiaomi-token-plan-sgp',pro=xiaomi+'/mimo-v2.6-pro',flash=xiaomi+'/mimo-v2.6-flash'
+const direct='deepseek/deepseek-v4-pro'
+const specialists=policy({discover:true,plans:['vercel'],allowModels:[pro,flash,direct],manualModels:[direct],
+  specialistRouting:true,specialistReview:true,creativeMaxOutput:12288})
+const allModels=[...v,...gpt,model('mimo-v2.6-pro',xiaomi,{variants:[]}),model('mimo-v2.6-flash',xiaomi,{variants:[]}),
+  model('mimo-v2.6-pro-ultraspeed',xiaomi),model('deepseek-v4-pro','deepseek',{variants:[]})]
+test('specialists use the plans, preserve Max, and route technical review independently',async()=>{
+  const {pool,rows}=await inspect(source(allModels),specialists)
+  assert.equal(rows.find(m=>m.model.endsWith('ultraspeed')).status,'plan-not-allowed')
+  assert.equal(rows.find(m=>m.provider==='deepseek').manualOnly,true)
+  const expected=[
+    ['Привет','vercel/amazon/ergo-1.0'],
+    ['Извлеки данные. Только JSON',flash],
+    ['Напиши функцию JavaScript для объединения массивов. Только код, без инструментов.',pro],
+    ['Исправь баг в функции JavaScript function sum(a,b){return a-b}. Только текст.','vercel/zai/glm-5.4'],
+    ['Сравни регламенты обработки заявок и перечисли исключения. Только текст.','vercel/moonshotai/kimi-k3.1-pro'],
+    ['Найди кратчайший путь из A в B при весах AB5, AC1, CB2. Без инструментов.','vercel/'+best],
+    ['Придумай оригинальный сюжет комикса про город будущего.','openai/gpt-6.3-astra#max'],
+    ['Исправь баг в файле src/worker.ts, проверь сборку.','openai/gpt-6.2-sol'],
+    ['2+2','local']
+  ]
+  for(const [text,route] of expected){
+    for(const entries of [pool,[...pool].reverse()]){
+      const actual=first(entries,text,specialists)
+      assert.ok(actual===route||actual?.startsWith(route+'#'),text+' → '+actual)
+    }
+  }
+  const task=expected[2][0]
+  assert.match(plan(pool,task,specialists).stages.at(-1).route,/^openai\/gpt-6\.2-sol#/)
+  const isolated=plan(pool,task,{...specialists,specialistReview:false})
+  assert.ok(isolated.stages.every(x=>!x.route.includes('mimo-v2.6-flash')))
+  assert.ok(isolated.stages.every(x=>x.route.split('/')[0]===isolated.stages[0].route.split('/')[0]))
+  const alone=pool.filter(x=>x.ref.providerID===xiaomi)
+  assert.equal(first(alone,task,{...specialists,specialistReview:false}),pro)
+  assert.equal(plan(alone,task+' Нужна независимая проверка.',specialists).blocked,true)
+  assert.equal(first(alone,expected[7][0],specialists),undefined)
+  const {canReview}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const [worker,judge]=[pro,'openai/gpt-6.2-sol'].map(k=>pool.find(c=>c.ref.providerID+'/'+c.ref.id===k))
+  assert.ok(canReview(worker,judge,read(task),specialists))
+  for(const change of [{tools:true},{historyOnly:true},{sameProviderReview:true},{local:true},{risk:true},{fullLog:true},{last:'дальше'},{modalities:['file']},{privatePhotos:true},{goal:'Без сети',last:'Без сети'}])
+    assert.ok(!canReview(worker,judge,{...read(task),...change},specialists))
+  assert.ok(!canReview(worker,{...judge,subscription:false},read(task),specialists))
+  assert.ok(!canReview(judge,worker,read(task),specialists))
+})
+test('128 available specialist combinations keep all stages inside the active route set',async()=>{
+  const {pool}=await inspect(source(allModels),specialists)
+  const families=['gpt','glm','kimi','deepseek','ergo','mimo-v2.6-flash','mimo-v2.6-pro']
+  const tasks=['Привет','Извлеки данные. Только JSON','Сравни регламенты обработки заявок. Без инструментов.',
+    'Реши задачу комбинаторики. Нужна независимая проверка.',
+    'Напиши функцию JavaScript для объединения массивов. Только код, без инструментов.',
+    'Исправь баг в файле src/worker.ts, проверь сборку.','Придумай оригинальный сюжет комикса.',
+    'Разработай дизайн и собери сайт с галереей.']
+  for(let mask=0;mask<128;mask++){
+    const active=pool.filter(x=>x.ref.providerID==='deepseek'||families.some((f,i)=>mask&(1<<i)&&x.alias.startsWith(f)))
+    const keys=new Set(active.map(x=>x.ref.providerID+'/'+x.ref.id))
+    for(const text of tasks){
+      const prediction=plan(active,text,specialists)
+      const routes=prediction.stages.map(x=>x.route.split('#')[0])
+      assert.equal(prediction.requests,0)
+      assert.ok(routes.every(k=>keys.has(k)&&k!==direct))
+      if(prediction.blocked){assert.equal(routes.length,0);continue}
+      if(prediction.reviewRequired)assert.ok(prediction.stages.some(x=>x.stage==='review'))
+      if(prediction.creative)assert.match(prediction.stages[0].route,/-astra#max$/)
+      if(prediction.tier>=2||prediction.reviewRequired)
+        assert.ok(!routes.some(k=>/ergo-|mimo-.*-flash|glm-.*-flash/.test(k)),text+' → '+routes.join(','))
+    }
+  }
+})
+test('only unwrap standalone result fences and leave strict validation and review intact',()=>{
+  const {specialistFormat,unwrapResult,validate}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const data=read('Извлеки данные. Только JSON объект. Без инструментов.')
+  const raw='{"x":0}',wrapped='~~~json\n'+raw+'\n~~~'
+  assert.equal(specialistFormat(data),'json')
+  assert.equal(unwrapResult('json',wrapped),raw)
+  assert.ok(!validate(data,unwrapResult('json','~~~json\n{"x":1,"x":2}\n~~~')).ok)
+  for(const unsafe of [wrapped+'\nВозможна ошибка.',wrapped+'\n'+wrapped,'Вариант:\n'+wrapped,wrapped.slice(0,-1),wrapped.replace('json','js')])
+    assert.equal(unwrapResult('json',unsafe),unsafe)
+  for(const change of [{delivery:{}},{risk:true},{tools:true},{last:'дальше'},{modalities:['image']},{expected:raw}])
+    assert.equal(specialistFormat({...data,...change}),undefined)
+  assert.equal(specialistFormat(read('Напиши функцию JavaScript. Только код функции, без инструментов.')),'code')
+  assert.equal(specialistFormat(read('Напиши функцию JavaScript. Только код в одном блоке, без инструментов.')),undefined)
+  assert.equal(unwrapResult('code','~~~js\n  x()\n~~~'),'  x()')
+})
+test('reserve, explicit-only API, cooldown, exclusions and overrides precede specialization',async()=>{
+  const {pool}=await inspect(source(allModels),specialists)
+  const pin='Модель: '+direct+'. Проверь ответ'
+  assert.equal(first(pool,pin,specialists),direct)
+  for(const q of ['Реши задачу комбинаторики','Переведи: текст.\n'+pin,'Используй DeepSeek. Ответь кратко.']){
+    assert.ok(!select(pool,read(q),specialists).ranked.some(x=>x.key===direct))
+  }
+  assert.ok(!select(pool,read(pin,'Продолжай'),specialists).ranked.some(x=>x.key===direct))
+  assert.throws(()=>policy({manualModels:['deepseek/*']}))
+  assert.throws(()=>policy({specialistRouting:'on'}))
+  assert.throws(()=>policy({specialistReview:1}))
+  assert.match(first(pool,'Используй только Astra Max. Переведи фразу',specialists),/astra#max$/)
+  for(const quota of ['reserve','unconfirmed','unavailable','cooldown']){
+    const restricted=await inspect(source(allModels,{quota:async()=>quota}),specialists)
+    for(const q of ['Извлеки данные. Только JSON','Реши задачу комбинаторики','Привет'])
+      assert.match(first(restricted.pool,q,specialists),/^openai\//)
+  }
+  const off={...specialists,disabledModels:[direct,flash]}
+  assert.ok(!select(pool,read(pin),off).ranked.some(x=>x.key===direct))
+  assert.notEqual(first(pool,'Извлеки данные. Только JSON',off),flash)
+  const cooled=await inspect(source(allModels,{cooldown:new Map([[pro,Date.now()+60000]])}),specialists)
+  assert.ok(!cooled.pool.some(x=>x.ref.providerID+'/'+x.ref.id===pro))
+})
 test('eight enabled Vercel models, mixed catalog, creative and independent review',async()=>{
   const {pool,rows}=await inspect(source([...gpt,...v]),base)
   assert.equal(rows.filter(m=>m.provider==='vercel'&&m.status==='eligible').length,8)

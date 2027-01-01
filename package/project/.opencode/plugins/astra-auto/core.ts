@@ -6,11 +6,11 @@ import {boundedPlan} from "./bounded-review.ts"
 import {reconcile,stockCounter} from "./reconcile.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.4.0-rc.2"
+export const VERSION = "2.4.0-rc.3"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
-export type Policy = { adaptiveRouting?:boolean; detailedReports?:boolean; maxTaskRequests?:number; maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxReviewSeconds?:number; maxOutput:number; creativeMaxOutput?:number; localSiteMaxOutput?:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
+export type Policy = { specialistRouting?:boolean; specialistReview?:boolean; manualModels?:string[]; adaptiveRouting?:boolean; detailedReports?:boolean; maxTaskRequests?:number; maxParallel?:number; crossProviderParallel?:boolean; plans?:string[]; allowModels?:string[]; disabledModels?:string[]; research?:boolean; providers:string[]; prefer:string[]; preferByKind:Record<string,string[]>; localProviders:string[]; maxRequests:number; maxChildSeconds?:number; maxReviewSeconds?:number; maxOutput:number; creativeMaxOutput?:number; localSiteMaxOutput?:number; crossProviderReview:boolean; discover:boolean; connected:boolean; localExact:boolean; crossProviderFallback:boolean }
 export const defaultPolicy:Policy = {providers:[],prefer:[],preferByKind:{},localProviders:[],maxRequests:24,maxOutput:4096,crossProviderReview:false,discover:true,connected:false,localExact:true,crossProviderFallback:false}
 export function policy(value:unknown,directory?:string):Policy {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("Invalid Astra Auto policy")
@@ -25,8 +25,8 @@ export function policy(value:unknown,directory?:string):Policy {
     if(!["code","text","math","extract","vision","research","creative","spreadsheet"].includes(k))throw Error("Invalid task class")
     preferByKind[k]=list(a,k)
   }
-  for(const k of ["detailedReports","research","adaptiveRouting","crossProviderParallel","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
-  const plans=strings("plans"),allowModels=strings("allowModels"),disabledModels=strings("disabledModels")
+  for(const k of ["specialistRouting","specialistReview","detailedReports","research","adaptiveRouting","crossProviderParallel","crossProviderReview","discover","connected","localExact","crossProviderFallback"])if(v[k]!==undefined&&typeof v[k]!=="boolean")throw Error("Invalid policy "+k)
+  const plans=strings("plans"),manualModels=strings("manualModels"),allowModels=strings("allowModels"),disabledModels=strings("disabledModels")
   const projects=v.planProjects??{}
   if(typeof projects!=="object"||Array.isArray(projects))throw Error("Invalid planProjects")
   const knownPlan=(id:string)=>["vercel","xiaomi-token-plan-sgp"].includes(id)
@@ -36,8 +36,9 @@ export function policy(value:unknown,directory?:string):Policy {
     const allowed=list(dirs,"planProjects")
     if(directory&&allowed.includes(directory)&&!plans.includes(id))plans.push(id)
   }
-  if([...allowModels,...disabledModels].some(id=>!/^[^\s/#]+\/[^\s#]+$/u.test(id)))throw Error("Expected provider/model without variant")
-  return {...(v.adaptiveRouting===false?{adaptiveRouting:false}:{}),...(v.detailedReports===true?{detailedReports:true}:{}),...(v.maxTaskRequests!==undefined?{maxTaskRequests:integer("maxTaskRequests",24,24,120)}:{}),...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),...(v.maxReviewSeconds!==undefined?{maxReviewSeconds:integer("maxReviewSeconds",120,1,120)}:{}),maxOutput:integer("maxOutput",4096,256,16384),...(v.creativeMaxOutput!==undefined?{creativeMaxOutput:integer("creativeMaxOutput",0,256,16384)}:{}),...(v.localSiteMaxOutput!==undefined?{localSiteMaxOutput:integer("localSiteMaxOutput",0,256,16384)}:{}),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
+  if([...allowModels,...manualModels,...disabledModels].some(id=>!/^[^\s/#]+\/[^\s#]+$/u.test(id)))throw Error("Expected provider/model without variant")
+  return {...(v.specialistRouting===true?{specialistRouting:true}:{}),...(v.specialistReview===true?{specialistReview:true}:{}),...(manualModels.length?{manualModels}:{}),
+    ...(v.adaptiveRouting===false?{adaptiveRouting:false}:{}),...(v.detailedReports===true?{detailedReports:true}:{}),...(v.maxTaskRequests!==undefined?{maxTaskRequests:integer("maxTaskRequests",24,24,120)}:{}),...(v.maxParallel!==undefined?{maxParallel:integer("maxParallel",3,1,4)}:{}),...(v.crossProviderParallel===true?{crossProviderParallel:true}:{}),...(plans.length?{plans}:{}),...(allowModels.length?{allowModels}:{}),...(disabledModels.length?{disabledModels}:{}),research:v.research!==false,providers:strings("providers"),prefer:strings("prefer"),preferByKind,localProviders:strings("localProviders"),maxRequests:integer("maxRequests",8,1,24),maxChildSeconds:integer("maxChildSeconds",600,1,600),...(v.maxReviewSeconds!==undefined?{maxReviewSeconds:integer("maxReviewSeconds",120,1,120)}:{}),maxOutput:integer("maxOutput",4096,256,16384),...(v.creativeMaxOutput!==undefined?{creativeMaxOutput:integer("creativeMaxOutput",0,256,16384)}:{}),...(v.localSiteMaxOutput!==undefined?{localSiteMaxOutput:integer("localSiteMaxOutput",0,256,16384)}:{}),crossProviderReview:v.crossProviderReview===true,crossProviderFallback:v.crossProviderFallback===true,discover:v.discover===true,connected:v.connected===true,localExact:v.localExact!==false}
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
@@ -77,7 +78,7 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
   return out
 }
 export type UserTurn={text?:string;previousReply?:string;hasSummary?:boolean;files?:readonly {uri:string;name?:string}[];id?:string}
-export type Task=Intent & {deckWriter?:boolean;storyWriter?:boolean;projectUI?:boolean;newOutput?:string;visualFeedback?:boolean;privatePhotos?:boolean;offlineOutput?:boolean;autoMerit?:boolean;delivery?:Delivery;diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;splitBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
+export type Task=Intent & {sameProviderReview?:boolean;technicalReview?:boolean;deckWriter?:boolean;storyWriter?:boolean;projectUI?:boolean;newOutput?:string;visualFeedback?:boolean;privatePhotos?:boolean;offlineOutput?:boolean;autoMerit?:boolean;delivery?:Delivery;diagnostic?:ReturnType<typeof diagnosticWork>;pairedBrief?:boolean;splitBrief?:boolean;localSiteWorker?:boolean;localSiteReviewer?:boolean;sheetIndex?:boolean;historyOnly?:boolean;statusOnly?:boolean;startIndex:number;goal:string;last:string;solo:boolean;local:boolean;noNetwork:boolean;noShell?:boolean;noWrite:boolean;textOnly:boolean;fullLog:boolean;independent:boolean;strict:"json"|"number"|undefined;container?:"object"|"array";requiredKeys?:string[];closedKeys?:boolean;integer?:boolean;stopped:boolean;tools:boolean;risk:boolean;complex:boolean;kind:string;modalities:string[];bytes:number;expected?:string;createExact?:{name:string;content:string}}
 // A standalone request to carry on has no new subject. Keep the last
 // substantive user goal, even after several imperatives in succession.
 // Reject other nouns, paths, attachments and changes of instructions here.
@@ -949,7 +950,8 @@ export function analyse(turns:readonly UserTurn[],rules:Readonly<Rules>=released
       t.newOutput=report.name
       t.noShell=true
     }
-    const chatCode=languageRe.test(q)&&codeOnly({goal:q,last:q})&&noFileOrNetworkOperations.test(q)
+    const chatCode=languageRe.test(q)&&(codeOnly({goal:q,last:q})&&noFileOrNetworkOperations.test(q)||
+      !attached&&inlineCodeRe.test(q)&&/[.!?\n]\s*только текст[.!]?\s*$/iu.test(q))
     t.noWrite ||= waitToWrite.test(restrictions)||noWriteRe.test(restrictions.replace(signingOnly," ").replace(preserveAppearance," "));t.textOnly ||= data||textOnlyRe.test(q)||chatCode
     t.fullLog ||= /полны[йе]\s+(?:лог|вывод)|full (?:log|output)/iu.test(q)
     t.independent ||= independentRe.test(q)
@@ -1777,8 +1779,50 @@ export function workload(t:Task){
     (t.kind==="extract"||t.kind==="text"&&/^(?:исправь опечатк|проверь орфограф|сократи текст|fix typos|proofread)/iu.test(goal)))return "bounded-text"
   return t.kind
 }
+// Compute once per ranking, without a classifier call. The assignment changes
+// fit only, never eligibility, explicit choices or prior quality evidence.
+export function specialistRole(t:Task,work=workload(t)){
+  if(t.technicalReview)return "review"
+  if(t.creative)return "creative"
+  if(t.implementation||t.localSiteWorker||t.deckWriter||t.storyWriter||t.risk||t.delivery||
+     t.kind==="spreadsheet"||t.privatePhotos||t.historyOnly||t.statusOnly||t.fullLog||
+     t.last!==t.goal||t.modalities.length||t.projectUI||t.visualFeedback)return "sol"
+  if(work==="systems-debug"||work==="combined-brief"||work==="evidence-conflict")return "architect"
+  if(t.diagnostic||t.tools)return "sol"
+  const q=desktopInput(t.goal).text.trim()
+  const merit=meritDomain(t)
+  if(merit==="architecture"||merit==="design")return "architect"
+  if(merit==="analysis")return "analysis"
+  if(t.kind==="extract"&&t.bytes<=12000&&!t.complex&&!merit)return "extract"
+  if(merit==="algorithm"||t.kind==="math"||/(?:алгоритм|кратчайш\p{L}* пут|динамическ\p{L}* программирован|комбинатори|теори\p{L}* вероятност|\b(?:algorithm|shortest path|dynamic programming|combinatorics)\b)/iu.test(q))return "logic"
+  if(t.kind==="code"||inlineCodeRe.test(q)){
+    if(/(?:исправ|почини|ошибк|отлад|баг|регресси|\b(?:fix|regression|debug|bug)\b)/iu.test(q))return "debug"
+    return "program"
+  }
+  if(t.kind==="research"||t.bytes>12000||/(?:сопостав|сравни|сверь|разбери|проанализируй|compare|analy[sz]e).{0,70}(?:документ|регламент|отч[её]т|спецификац|инструкци|договор|documents?|reports?|policies|specifications?)/iu.test(q))return "documents"
+  if(t.complex||t.independent||t.strict||t.bytes>1100||wantsLongAnswer(t)||
+     /^(?:проанализируй|сопоставь|проверь|оцени|разбери|сравни|analy[sz]e|compare|evaluate)(?:\s|:)/iu.test(q))return "analysis"
+  return "short"
+}
+type Role=ReturnType<typeof specialistRole>
+function roleFit(c:Candidate,role:Role){
+  const id=c.alias,sol=/-sol$/.test(id),astra=/-astra$/.test(id)
+  const pro=/^mimo-v2\.6-pro$/.test(id),flash=/^mimo-v2\.6-flash$/.test(id)
+  const glm=/^glm-5\.[34]$/.test(id),kimi=/^kimi-.*-pro$/.test(id)
+  const deep=/^deepseek-/.test(id),ergo=/^ergo-/.test(id)
+  if(role==="creative")return
+  if(role==="architect"&&astra)return -6
+  if(role==="logic"&&deep||role==="documents"&&kimi||role==="extract"&&flash||
+     role==="short"&&ergo||(role==="program"||role==="analysis")&&pro||
+     role==="debug"&&glm)return id==="glm-5.3"?-4:-6
+  if(sol)return role==="sol"||role==="review"?-6:-2
+  if(role==="review")return glm&&id==="glm-5.4"||kimi?-3:glm?-2:astra?-4:pro?-1:3
+  if(role==="short"&&flash||role==="extract"&&deep||role==="debug"&&pro||role==="program"&&glm)return -3
+  if(role==="sol"||role==="architect")return astra?-1:ergo||flash?4:1
+  return
+}
 const modelSizes=["luna","terra","sol","astra"]
-function fit(c:Candidate,tier:number,task:Task,work:string){
+function fit(c:Candidate,tier:number,task:Task,work:string,role?:Role){
   const levels=["none","minimal","low","medium","high","xhigh","max"]
   const level=levels.indexOf(c.ref.variant?.toLowerCase()??"")
   const creative=task.creative
@@ -1788,7 +1832,9 @@ function fit(c:Candidate,tier:number,task:Task,work:string){
   const compactBuild=task.localSiteWorker&&task.noShell&&task.noNetwork&&!task.risk&&task.bytes<=8192&&
     singlePageBrief(task.goal)
   const goalLevel=deepWork?5:compactBuild?4:task.deckWriter||shortScript(task)||work==="code-explanation"||work==="visual-read"?3:work==="bounded-text"?2:tier+2
-  const desired=requested>=0&&matchesRequest(task,c,true)?requested:creative?{high:4,xhigh:5,max:6}[creative.effort]:task.localSiteReviewer?levels.indexOf("high"):goalLevel
+  const desired=requested>=0&&matchesRequest(task,c,true)?requested:creative?{high:4,xhigh:5,max:6}[creative.effort]:
+    role==="architect"&&/-astra$/.test(c.alias)?6:task.localSiteReviewer?levels.indexOf("high"):
+    (role==="logic"||role==="review")&&task.independent?Math.max(goalLevel,4):goalLevel
   const effort=level<0?(creative?2.5:0):Math.abs(level-desired)*2+(level>desired?0.25:0)
   const family=familyRe.exec(c.alias)
   const size=family?modelSizes.indexOf(family[3].toLowerCase()):-1
@@ -1798,7 +1844,7 @@ function fit(c:Candidate,tier:number,task:Task,work:string){
   const generation=family?Number(family[1])*100+Number(family[2]??0):0
   // Named profiles are cold-start task preferences, never capability grants.
   // Pinned routes, user preferences and measured outcomes still outrank fit.
-  const profile=specialty(c,task,tier,work)
+  const profile=(role&&roleFit(c,role))??specialty(c,task,tier,work)
   const release=/^deepseek-.*-flash-(\d{4})$/u.exec(c.ref.id.split("/").at(-1)!)
   const fit=profile===undefined?effort+distance:profile+effort
   return {fit:fit-(release?Number(release[1])/1e6:0),generation}
@@ -1836,12 +1882,20 @@ export function matchesRequest(t:Task,c:Candidate,ignoreEffort=false){
   return !t.choice||matchesChoice(t.choice,refKey(c.ref),alias,c.ref.variant,ignoreEffort,t.choice.required)
 }
 export type Observation={ref:string;kind:string;tier?:number;ok:boolean;version:string;task:string}
+// A model named in a pasted log, an earlier turn or a general family preference
+// is not permission to spend against a separate API account.
+function manualRequest(t:Task,c:Candidate){
+  if(!t.choice?.route||!matchesRequest(t,c)||t.technicalReview)return false
+  const command=/^(?:(?:используй|выбери|задействуй|возьми|use|select)\s+(?:только\s+|only\s+)?)?(?:модель|model)(?:\s*:\s*|\s+)(?:только\s+|only\s+)?([a-z0-9._-]+\/[a-z0-9._/-]+(?:#[a-z0-9._-]+)?)(?=$|[\s:;,.!?])/iu.exec(t.last.trim())
+  return command?.[1].replace(/\.$/,"")===t.choice.route
+}
 export function select(candidates:readonly Candidate[],task:Task,p:Policy,observations:readonly Observation[]=[],current?:Ref,excluded:readonly string[]=[]){
   const tier=complexity(task),skip:Record<string,string>={}
   const cap=outputCap(task,p)
   // Give long-form prose the same writer profile as a substantial brief,
   // without adding a paid review to an otherwise simple request.
   const work=workload(task)
+  const role=p.specialistRouting?specialistRole(task,work):undefined
   const writerTier=tier<2&&task.kind==="text"&&wantsLongAnswer(task)?2:tier
   const unique=new Map<string,Observation>()
   for(const o of observations)if(o.version===VERSION&&o.kind===task.kind&&(o.tier==null||o.tier===tier))unique.set(o.task+"|"+o.ref,o)
@@ -1850,6 +1904,11 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     let reason=""
     const reserve=task.tools?8192:2048
     if(disabledModel(p,c.ref.providerID,c.ref.id,c.modelID))reason="policy-disabled"
+    else if(p.manualModels?.includes(c.ref.providerID+"/"+c.ref.id)&&!manualRequest(task,c))reason="manual-only"
+    // Do not demote a complex job to a lightweight author just to make a
+    // worker/reviewer pair when a quota or privacy boundary removed a peer.
+    else if(role&&role!=="short"&&role!=="extract"&&/^(?:mimo-.*-flash|ergo-.*|glm-.*-flash)$/.test(c.alias)&&
+      !(task.choice&&matchesRequest(task,c)))reason=task.technicalReview?"review-strength":"workload"
     else if(excluded.includes(key))reason="excluded"
     else if(task.avoid&&(matchesChoice(task.avoid,key,c.alias,c.ref.variant)||
       c.modelID&&matchesChoice(task.avoid,refKey({...c.ref,id:c.modelID}),c.alias,c.ref.variant)))reason="excluded"
@@ -1865,12 +1924,12 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     const mean=(wins+2)/(n+4), lower=mean-Math.sqrt(mean*(1-mean)/(n+5))*(task.risk?1.64:1)
     const explicit=matchesRequest(task,c)?0:matchesRequest(task,c,true)?1:2
     const preference=[...(p.preferByKind[task.creative?"creative":task.kind]??[]),...p.prefer].findIndex(x=>x===key||x===c.ref.providerID+"/"+c.ref.id||x===c.ref.providerID)
-    return [{candidate:c,key,n,explicit,quality:lower,evidence:n>=3?Math.round(lower*10):3,preference:preference<0?999:preference,sticky:current&&key===refKey(current)?1:0,...fit(c,writerTier,task,work)}]
+    return [{candidate:c,key,n,explicit,quality:lower,evidence:n>=3?Math.round(lower*10):3,preference:preference<0?999:preference,sticky:current&&key===refKey(current)?1:0,...fit(c,writerTier,task,work,role)}]
   })
   const comparePrice=!task.creative&&tier<2&&ranked.every(x=>x.candidate.price!==undefined)
   ranked.sort((a,b)=>a.explicit-b.explicit||b.evidence-a.evidence||a.preference-b.preference||a.fit-b.fit||
     (comparePrice?a.candidate.price!-b.candidate.price!:0)||b.sticky-a.sticky||
-    (tier>=2||task.creative?b.generation-a.generation:a.generation-b.generation)||a.key.localeCompare(b.key))
+    (tier>=2||task.creative||role==="review"||role==="architect"||role==="sol"?b.generation-a.generation:a.generation-b.generation)||a.key.localeCompare(b.key))
   return {ranked,skip,confidence:ranked[0]?.n>=10?"measured":"cold-start"}
 }
 // JSON.parse keeps the last value of a repeated key. Conflicting fields must
@@ -1904,6 +1963,25 @@ function translatedStatus(task:Task,answer:string){
 }
 export function answerStatus(task:Task,answer:string){
   return translatedStatus(task,answer)?undefined:incomplete(answer)
+}
+// Only direct, self-contained result contracts. In particular, "one code
+// block" and "raw source" are different formats. Never clip a second result,
+// an explanation or a caveat, and never reconstruct or stringify user values.
+export function specialistFormat(t:Task){
+  if(t.tools||t.risk||t.creative||t.delivery||t.createExact||t.expected!==undefined||t.fullLog||
+     t.historyOnly||t.statusOnly||t.modalities.length||t.last!==t.goal)return
+  if(t.strict==="json")return "json"
+  if(t.kind==="code"&&!t.strict&&!codeOnly(t)&&
+      /(?:^|[.!?\n]\s*)(?:(?:ответ|верни|дай|выведи)\s*:?\s*)?только код(?:\s+функции)?(?=[\s,.!]|$)|(?:^|[.!?\n]\s*)(?:return |output )?(?:only (?:the )?(?:raw )?code|code only)\b/iu.test(t.last)&&
+      !/(?:блок|markdown|поясни|объясни|опиши|explain|fenc|describe)/iu.test(t.last))return "code"
+}
+export function unwrapResult(format:ReturnType<typeof specialistFormat>,answer:string){
+  if(!format||!singleCodeBlock(answer))return answer
+  const wrapped=/^\s*(?:\x60{3}|~{3})([\w+-]*)[ \t]*\r?\n([\s\S]+?)\r?\n(?:\x60{3}|~{3})\s*$/u.exec(answer)
+  if(!wrapped||!wrapped[2].trim())return answer
+  if(format==="json"&&!/^(?:json)?$/iu.test(wrapped[1]))return answer
+  if(format==="code"&&/^(?:text|markdown|md|json)$/iu.test(wrapped[1]))return answer
+  return wrapped[2]
 }
 export function validate(task:Task,answer:string):{ok:boolean;verified:boolean;reason:string}{
   if(!answer.trim()||toolRefusal(answer)&&!translatedStatus(task,answer)||/^(?:я )?не (?:смог|выполнил|удалось)|^(?:i (?:could not|failed)|error:)/iu.test(answer.trim())&&!translatedStatus(task,answer))return {ok:false,verified:false,reason:"empty or explicit failure"}
@@ -2370,7 +2448,7 @@ export function reviewTask(t:Task,extraBytes=0,art=false):Task{
   // Each controller-rendered preview is a separate vision input (<=540 px).
   // Apply the same 4096 reserve as for a small inline image, not its base64 size.
   const images=t.delivery?.images??0
-  return {...t,pairedBrief:false,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes+4096*images,
+  return {...t,technicalReview:!art,pairedBrief:false,tools:false,choice:undefined,independent:true,bytes:t.bytes+extraBytes+4096*images,
     modalities:images?["image"]:t.modalities,
     localSiteReviewer:!art&&t.bytes<=40000&&jointSiteReview(t),
     creative:art?t.creative:undefined,storyWriter:false,deckWriter:false,implementation:false,
@@ -2378,9 +2456,16 @@ export function reviewTask(t:Task,extraBytes=0,art=false):Task{
     complex:t.complex||!!t.creative}
 }
 export function canReview(worker:Candidate,other:Candidate,t:Task,p:Policy){
+  // Narrow, one-way opt-in. A review does not authorize reassignment, sharing
+  // previous turns, sending tool results or using a paid API as a fallback.
+  const specialist=p.specialistRouting&&p.specialistReview&&!t.sameProviderReview&&
+    ["xiaomi-token-plan-sgp","vercel"].includes(worker.ref.providerID)&&
+    other.ref.providerID==="openai"&&other.subscription&&/-sol$/.test(other.alias)&&
+    !t.creative&&!t.local&&!t.fullLog&&!t.historyOnly&&!t.statusOnly&&!t.delivery&&
+    !t.privatePhotos&&!t.createExact&&!noNetRe.test(t.goal)&&t.goal===t.last
   return !(worker.ref.providerID===other.ref.providerID&&worker.ref.id===other.ref.id)&&
     upstream(worker.alias)!==upstream(other.alias)&&(worker.ref.providerID===other.ref.providerID||
-    p.crossProviderReview&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
+    (p.crossProviderReview||!!specialist)&&!t.risk&&!t.tools&&!t.modalities.length)&&(!t.choice?.required||matchesRequest(t,other))
 }
 // A creative author is a hard role, not a score bonus. Only a direct model
 // instruction in the user task overrides Auto. Critics are selected separately.
@@ -2532,7 +2617,7 @@ export function preview(catalog:Candidate[],source:Task,p:Policy,obs:Observation
     reviewRequired:source.independent,kind:source.kind,tier:complexity(source),creative:needsMax(source)?{...source.creative,effort:"max"}:source.creative??null,
     ...(reviewer&&jointSiteReview(source)&&!blocked?{reviewChecks:["design","implementation"]}:{}),
     requested:source.choice??null,substitution:!!source.choice&&!!first&&!matchesRequest(source,first.candidate),
-    merit:meritDomain(source),workload:workload(source),budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
+    merit:meritDomain(source),workload:workload(source),...(p.specialistRouting&&!local&&!blocked?{specialist:specialistRole(task)}:{}),budget,...(taskLimit(source,p)>budget?{maxTaskRequests:taskLimit(source,p)}:{}),stages:list,blocked,excludedReasons:[...new Set(Object.values(plan.skip))]}
 }
 
 // Admit evidence only for simple add/update patches with a matching native receipt.

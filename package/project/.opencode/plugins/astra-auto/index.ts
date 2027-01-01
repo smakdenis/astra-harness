@@ -1,7 +1,7 @@
 import {proPayload,proPlan,restoredProBrief,verifyPro,type ProResult} from "./pro-review"
 import {planLayout} from "./layout"
 import {isDeepStrictEqual} from "node:util"
-import {stockProof,shortScript} from "./core"
+import {stockProof,shortScript,specialistFormat,unwrapResult} from "./core"
 import {boundedPlan,commonJSProblem,deckIdea,fitDecision} from "./bounded-review"
 import {screenProof,screenGuide,creativeChecks,stockJob,LEDGER,executeLedger,verifyProgram,type RunProof} from "./program"
 import {documentChecks,learnSkill,library,patchPlan,recipe,skillAdvice,skillScope,type Op} from "./skills"
@@ -68,7 +68,7 @@ function projectDiscovery(directory:string,task:Task,texts:string[]){
 }
 const templateNote="Внешний шаблон SKILL.md недоступен и не использован."
 // RC.25 and RC.26 image receipts use the same path, stamp and delivery checks.
-const compatibleOrder=(v:unknown)=>v===VERSION||v==="2.4.0-rc.1"||v==="2.3.0-rc.2"||v==="2.3.0-rc.1"||v==="2.2.0-rc.3"||v==="2.2.0-rc.2"||v==="2.2.0-rc.1"||v==="2.1.0-rc.29"||v==="2.1.0-rc.28"||v==="2.1.0-rc.27"||v==="2.1.0-rc.26"||v==="2.1.0-rc.25"
+const compatibleOrder=(v:unknown)=>v===VERSION||v==="2.4.0-rc.2"||v==="2.4.0-rc.1"||v==="2.3.0-rc.2"||v==="2.3.0-rc.1"||v==="2.2.0-rc.3"||v==="2.2.0-rc.2"||v==="2.2.0-rc.1"||v==="2.1.0-rc.29"||v==="2.1.0-rc.28"||v==="2.1.0-rc.27"||v==="2.1.0-rc.26"||v==="2.1.0-rc.25"
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
 const deny={action:"*",resource:"*",effect:"deny" as const}
 const singleEdit=/(?:^|[\s,])(?:один|1|one|a single)\s+(?:edit|patch)(?:\s+(?:или|or)\s+(?:edit|patch))?(?=\s*(?:[.,!;?\n]|$))/iu
@@ -3182,24 +3182,24 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A resumed review must see the same finished geometry and original brief.
     let reviewSource=input.text
     if(input.text.startsWith(LEDGER)){
-      const reference=earlier.length===1&&prior.version===VERSION&&!files.length?stockProof(original,p):undefined
+      const reference=earlier.length===1&&(prior.version===VERSION||prior.version==="2.4.0-rc.2")&&!files.length?stockProof(original,p):undefined
       const plan=reference&&stockJob(original.last,reference,true).compile
       const full=plan&&plan.prompt===input.text&&executeLedger(plan,answer)
       if(!full||!isDeepStrictEqual(parseDistinct(full),reference))return errorText("Не удалось восстановить проверенный расчёт из исходного журнала.")
       answer=full
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1")&&input.text.startsWith("[ASTRA_SLIDE_V1]\n")){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1")&&input.text.startsWith("[ASTRA_SLIDE_V1]\n")){
       const rebuilt=assembleSlide(original,input.text,answer)
       if(!rebuilt||deckProblem(original,rebuilt))return errorText("Не удалось подтвердить полный комплект слайдов.")
       answer=rebuilt
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29")&&codeOnly(original)&&restoredProBrief(input.text,original.last)==="examples"){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29")&&codeOnly(original)&&restoredProBrief(input.text,original.last)==="examples"){
       answer=proPayload(answer).answer
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29"||prior.version==="2.1.0-rc.28")&&input.text.includes("[[LAYOUT ")&&meritDomain(original)==="design"){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29"||prior.version==="2.1.0-rc.28")&&input.text.includes("[[LAYOUT ")&&meritDomain(original)==="design"){
       const layout=planLayout(original.last)
       if(layout&&(restoredProBrief(input.text,original.last,layout)==="layout"||
         input.text.startsWith(layout.hint+"\n\n")&&input.text.slice(layout.hint.length).trimStart().startsWith(original.last))){
@@ -4332,9 +4332,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       task={...task,creative:undefined,kind:"code",noWrite:true,tools:false,modalities:["image"]}
     }
     const standalone=!delivery&&!workbook&&!files.length&&material.length===1&&material[0].role==="user"
+    if(!standalone||providers.size||handoff||summary||recheck||savedOrder||turns.at(-1)?.hasSummary)
+      task={...task,sameProviderReview:true}
     const team=planTeam(available,task,p,[],standalone)
     if(team.enabled){
-      task=team.task
+      task={...team.task,sameProviderReview:true}
       p={...p,crossProviderFallback:false}
     }else if(team.serial)task=team.serial
     const workbookReview=workbook?reviewTask(task):undefined
@@ -4921,7 +4923,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
         material[0].text.trim()===task.last&&files.length===2&&files[0].uri!==files[1].uri&&
         files.every(f=>/^data:image\/(?:png|jpeg);base64,/.test(f.uri))?screenPlan(task):undefined
       const reader=screens?await screenReader():undefined
-      const base=reader&&screens?screenGuide(screens)+material[0].text:[guidance,advice,views,rawBase].filter(Boolean).join("\n")
+      const format=p.specialistRouting&&singleBrief&&!brief&&!team.enabled&&!pro&&!layout&&!bounded&&
+        ["xiaomi-token-plan-sgp","vercel"].includes(primary.ref.providerID)?specialistFormat(task):undefined
+      const outputRule=format==="json"?"Верни только валидный JSON, без Markdown и пояснений.":format==="code"?
+        "Верни только исходный код без Markdown, ограждений и пояснений.":""
+      const base=reader&&screens?screenGuide(screens)+material[0].text:[guidance,advice,views,rawBase,outputRule].filter(Boolean).join("\n")
       if(bounded){
         const bytes=Math.max(workerTask.bytes,Buffer.byteLength(base))
         if(!select([primary],{...workerTask,bytes},p).ranked.length){r.issue="недостаточно места для полного задания";return report(r)}
@@ -5057,6 +5063,13 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
               trace.push({ref:"local",result:"deck-fit"})
             }
           }catch{/* malformed input stays on the regular review path */}
+        }
+        if(format&&!formulate&&!compile&&!slide&&!result.tools&&!r.mutations){
+          const body=unwrapResult(format,result.answer)
+          if(body!==result.answer){
+            result.answer=body
+            trace.push({ref:"local",result:"unwrapped"})
+          }
         }
         const submitted=result.answer
         const draftKey=submitted.trim().replace(/\r\n/g,"\n")

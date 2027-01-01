@@ -81,7 +81,7 @@ export async function inspect(source:Source,p:Policy,full=false){
       }
       if(!variants.length)reason=eligible.length?"cooldown":"unsupported"
     }
-    return {provider:id,model:m.id,enabled:m.enabled===true&&!m.disabled,
+    return {provider:id,model:m.id,enabled:m.enabled===true&&!m.disabled,...(p.manualModels?.includes(key)?{manualOnly:true}:{}),
       connection:loop?"local":s?.connection??"unchecked",quota:s?.quota??"not-checked",
       status:reason||"eligible",variants,tools:m.capabilities?.tools===true,input:Array.isArray(m.capabilities?.input)?m.capabilities.input:[],context:m.limit?.context??0}
   })
