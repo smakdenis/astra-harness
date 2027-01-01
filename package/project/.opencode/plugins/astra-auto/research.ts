@@ -1,6 +1,8 @@
 // Fixed, provider-free trials. No code generation, policy writes or user transcripts.
 import {analyse,complexity,workload,meritDomain,critics,stages,resources,needsCalculation,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
 import {released,directionFor,type Rules} from "./creative.ts"
+import {latentRoute} from "./artifacts.ts"
+import {qualityPlan} from "./quality.ts"
 import {createHash} from "node:crypto"
 
 type Profile=Rules&{preferCreative?:string}
@@ -177,7 +179,7 @@ export function adaptiveRoute(task:Task,p:Policy,pool:Candidate[],rows:Sample[])
 }
 export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elapsed:number){
   const counts=new Set<string>()
-  let requests=0,total=0,cached=0,complete=true,retries=0,reviews=0
+  let requests=0,total=0,cached=0,complete=true,retries=0,reviews=0,reviewNet=0
   const routes=new Set<string>()
   for(const a of attempts){
     if(!a.requests)continue
@@ -192,17 +194,21 @@ export function measurement(kind:string,accepted:boolean,attempts:Attempt[],elap
       const [model,effort]=a.actual.split("#")
       routes.add(hash(model).slice(0,12)+(/^(?:none|low|medium|high|xhigh|max)$/.test(effort)?"#"+effort:""))
     }
+    if(a.stage==="latent"&&a.actual===latentRoute&&a.requested===latentRoute)continue
     const t=a.tokens
     if(!t||!a.actual||a.actual!==a.requested){complete=false;continue}
     const counters=[t.input,t.output,t.reasoning,t.cache?.read,t.cache?.write]
     if(!counters.every(n=>Number.isSafeInteger(n)&&n>=0)||!counters.some(n=>n>0)){complete=false;continue}
     cached+=t.cache.read+t.cache.write
+    if(a.role==="review")reviewNet+=t.input+t.output+t.reasoning
     total+=t.input+t.output+t.reasoning+t.cache.read+t.cache.write
   }
+  complete=complete&&Number.isSafeInteger(total)
   return {kind,accepted,ms:Math.max(0,elapsed),requests,retries,reviews,routes:[...routes],
+    reviewNet:complete?reviewNet:null,
     tokens:complete?total:null,uncached:complete?total-cached:null}
 }
-export type Sample=ReturnType<typeof measurement>&{feedback?:Feedback;adapted?:boolean;reviewed?:ReviewSample;depth?:import("./review-depth.ts").DepthRecord}
+export type Sample=ReturnType<typeof measurement>&{skill?:import("./skills.ts").SkillEvent;quality?:QualityRecord;feedback?:Feedback;adapted?:boolean;reviewed?:ReviewSample;depth?:import("./review-depth.ts").DepthRecord;stockLocal?:true;boundedLocal?:"events"|"deck"}
 export function statistics(rows:Sample[]){
   const byKind:Record<string,number>={},byRoute:Record<string,number>={}
   let accepted=0,requests=0,retries=0,reviews=0,knownTokens=0,knownUncached=0,incomplete=0,ms=0
@@ -222,25 +228,26 @@ export function statistics(rows:Sample[]){
 // Independent first-pass evidence is deliberately distinct from format corrections.
 // Do not use the assistant's self-assessment or an accepted final revision as a
 // first-pass success. No text, hash of the prompt or live provider identifier.
-type ReviewSample={scope:string;author:string;judge:string;session:string;outcome:"pass"|"rework"|"withdraw"}
+type ReviewSample={scope:string;author:string;judge:string;session:string;turn?:string;outcome:"pass"|"rework"|"withdraw"}
 export function reviewScope(t:Task,p:Policy){
   if(p.research===false||p.adaptiveRouting===false||!wantsReview(t)||t.goal!==t.last||t.historyOnly||
      t.statusOnly||t.stopped||t.risk||t.solo||t.tools||t.createExact||t.creative?.mixed||t.implementation||
      t.choice||t.avoid||t.modalities.length||t.fullLog||t.expected!==undefined||t.pairedBrief||t.splitBrief||
      t.kind==="spreadsheet"||resources(t,p).requests<2||t.bytes>16000)return
-  return hash([VERSION,t.kind,workload(t),complexity(t),meritDomain(t),t.creative?.domain,t.creative?.effort,
+  return hash([VERSION,qualityPlan(t).domains,t.kind,workload(t),complexity(t),meritDomain(t),t.creative?.domain,t.creative?.effort,
     t.strict,t.container,t.integer,t.closedKeys,t.requiredKeys?.length,needsCalculation(t),t.independent,t.local,t.noWrite,
     t.noNetwork,t.bytes<=600?0:t.bytes<=2000?1:t.bytes<=5000?2:3,p]).slice(0,24)
 }
 export function reviewSample(t:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,
-  explicitVeto:boolean,session:string,adapted=false):ReviewSample|undefined{
+  explicitVeto:boolean,session:string,adapted=false,turn?:string):ReviewSample|undefined{
   const scope=reviewScope(t,p)
   if(!scope||!session)return
   const [a,b]=attempts
   const worker=pool.find(c=>refKey(c.ref)===a?.requested)
   if(!worker||a.role!=="worker"||a.stage!=="execution"||!a.requests)return
   const author=fingerprint(worker,p)
-  const info={scope,author,session:hash([VERSION,session]).slice(0,24)}
+  const info={scope,author,session:hash([VERSION,session]).slice(0,24),
+    ...(turn?{turn:hash([VERSION,session,turn]).slice(0,24)}:{})}
   const withdrawn:ReviewSample|undefined=adapted?{...info,judge:"",outcome:"withdraw"}:undefined
   if(!b||a.actual!==a.requested||b.actual!==b.requested||b.role!=="review"||b.stage!=="review"||
      a.requests!==1||b.requests!==1||a.retries||b.retries||trace[0]?.ref!==a.actual||
@@ -310,9 +317,15 @@ export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
   if(!quality&&passed!==5)return
   for(const option of plan.ranked){
     const b=option.candidate
-    if(b.ref.providerID!==a.ref.providerID||b.alias===a.alias||b.alias===judge.alias||b.local!==a.local||
-      b.subscription!==a.subscription||b.ref.variant!==a.ref.variant||option.preference!==first.preference||
-      option.fit>first.fit+0.5||b.output<a.output||b.maxInput<a.maxInput||b.context<a.context||
+    // Two comparable cohorts may justify changing effort within the same
+    // model. Do not explore on a user's job or relax a creative Max boundary.
+    const level=!t.creative&&!t.diagnostic&&!t.independent&&!t.local&&!quality&&
+      a.ref.id===b.ref.id&&a.alias===b.alias&&a.modelID===b.modelID&&
+      a.ref.variant==="high"&&b.ref.variant==="medium"
+    if(b.ref.providerID!==a.ref.providerID||b.alias===judge.alias||b.local!==a.local||
+      b.subscription!==a.subscription||option.preference!==first.preference||
+      (!level&&(b.alias===a.alias||b.ref.variant!==a.ref.variant||option.fit>first.fit+0.5))||
+      b.output<a.output||b.maxInput<a.maxInput||b.context<a.context||
       (a.price!==b.price&&(a.price===undefined||b.price===undefined||b.price>a.price)))continue
     const evidence=recent(rows,scope,fingerprint(b,p),reviewer)
     if(evidence.length!==5||!evidence.every(r=>r.reviewed?.outcome==="pass")||
@@ -320,9 +333,40 @@ export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
     if(!(quality?withinCost(history,evidence):moreEfficient(history,evidence)))continue
     const critic=judgeFor(b)
     if(!critic||refKey(critic.ref)!==refKey(judge.ref))continue
-    return {from:first.key,to:option.key,reason:quality?"review-rework":"review-token-tie",
+    return {from:first.key,to:option.key,reason:level?"reviewed-effort":quality?"review-rework":"review-token-tie",
       originalFirstPass:passed,alternativeFirstPass:5,observationsPerRoute:5,independentReview:true}
   }
+}
+// Repeat vetoes on distinct jobs justify one step up in reasoning on the
+// *same* model. This also works on cold projects with no alternate-model
+// observations. A failed trial, complaint or policy change withdraws it.
+export function vetoRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
+  const scope=reviewScope(t,p)
+  if(!scope||t.creative||t.diagnostic||rows.length<3)return
+  const {first,plan}=stages(pool,t,p)
+  if(!first)return
+  const a=first.candidate
+  const next=a.ref.variant==="medium"?"high":a.ref.variant==="high"?"xhigh":undefined
+  if(!next)return
+  const option=plan.ranked.find(({candidate:b,preference})=>b.ref.id===a.ref.id&&b.alias===a.alias&&
+    b.ref.providerID===a.ref.providerID&&b.ref.variant===next&&b.modelID===a.modelID&&preference===first.preference&&
+    b.price===a.price&&b.local===a.local&&b.subscription===a.subscription&&b.maxInput>=a.maxInput&&b.output>=a.output)
+  if(!option)return
+  const judgeFor=(w:Candidate)=>critics(pool,t,p,[],w,0,resources(t,p).requests-1).reviewer
+  const judge=judgeFor(a),b=option.candidate,other=judgeFor(b)
+  if(!judge||!other||judge.ref.providerID!==a.ref.providerID||refKey(other.ref)!==refKey(judge.ref))return
+  const j=fingerprint(judge,p),source=fingerprint(a,p),target=fingerprint(b,p)
+  const history=recent(rows,scope,source,j).slice(0,3)
+  if(history.length<3||history[0].reviewed?.outcome!=="rework"||
+    history.filter(s=>s.reviewed?.outcome==="rework").length<2)return
+  // Up to three upgraded turns, then a fresh baseline. Any adverse result
+  // prevents another promotion on the same evidence.
+  const window=rows.slice(-200)
+  const trial=window.slice(window.lastIndexOf(history[0])+1)
+    .filter(r=>r?.reviewed?.scope===scope&&r.reviewed.author===target)
+  if(trial.length>=3||trial.some(r=>!known(r)||!r.accepted||r.reviewed?.judge!==j||
+     r.reviewed.outcome!=="pass"||r.requests!==2||r.reviews!==1||r.retries!==0))return
+  return {from:first.key,to:option.key,reason:"repeated-veto",observations:3,independentReview:true}
 }
 
 // Include rejected work and review overhead in the numerator. Hide ratios
@@ -342,11 +386,17 @@ export function efficiency(rows:Sample[]){
       const values=items.map(r=>r[key])
       return values.every(natural)&&natural(sum(values))?sum(values):null
     }
-    return {turns:items.length,accepted,notAccepted:items.length-accepted,requests:total("requests"),
+    const net=sum(items.map(r=>r.uncached??0))
+    const reviewNet=!incomplete&&items.every(r=>natural(r.reviewNet)&&r.reviewNet<=r.uncached!)?
+      sum(items.map(r=>r.reviewNet!)):null
+    const reviewPercent=natural(net)&&net>0&&natural(reviewNet)?Math.round(1000*reviewNet/net)/10:null
+    return {reviewPercent,reviewNet:natural(reviewNet)?reviewNet:null,turns:items.length,accepted,notAccepted:items.length-accepted,requests:total("requests"),
       reviews:total("reviews"),retries:total("retries"),incomplete,
       reviewedFirstPass:items.filter(r=>r.reviewed?.outcome==="pass").length,
       proLocal:items.filter(r=>r.depth?.event==="pro").length,
       optionalLocal:items.filter(r=>r.depth?.event==="local").length,
+      boundedLocal:items.filter(r=>(r.boundedLocal==="events"||r.boundedLocal==="deck")&&r.accepted&&r.reviews===0).length,
+      stockLocal:items.filter(r=>r.stockLocal===true&&r.accepted&&r.kind==="spreadsheet"&&r.reviews===0).length,
       depthResets:items.filter(r=>r.depth?.event==="reset"||r.depth?.revoked).length,
       reviewRework:items.filter(r=>r.reviewed?.outcome==="rework").length,
       adapted:items.filter(r=>r.adapted).length,allPerAccepted:perAccepted("tokens"),
@@ -381,6 +431,7 @@ export function tokenBill(attempts:readonly Attempt[],prior?:TokenBill):TokenBil
   // An attempt already covers every charged step, including continuations.
   for(const a of attempts){
     if(!a.requests)continue
+    if(a.stage==="latent"&&a.actual===latentRoute&&a.requested===latentRoute)continue
     if(!a.tokens)complete=false
     const t=a.tokens??a.partialTokens
     if(!a.actual||a.actual!==a.requested||!t||
@@ -432,4 +483,40 @@ export function tokenLine(bill:TokenBill,details=false){
   })
   return [!complete&&"расход неполный · доли известных токенов",rows.length>1&&digits(total)+" ток. без кэша",...parts,cache&&"кэш +"+digits(cache),
     details&&cache&&"вместе с кэшем "+digits(total+cache)].filter(Boolean).join(" · ")
+}
+
+// This signal can only suspend shortcuts. It cannot grant permissions,
+// choose a different provider or turn a format pass into a quality vote.
+type QualityRecord={key:string;session:string;turn:string;event:"clean"|"veto"|"correction"|"local"}
+export function qualityKey(t:Task,p:Policy,worker:Candidate){
+  if(p.research===false||p.adaptiveRouting===false||!wantsReview(t)||t.stopped||t.risk||t.privatePhotos||
+    t.historyOnly||t.statusOnly||t.solo||t.choice||t.avoid||t.createExact||t.expected!==undefined)return
+  return hash([VERSION,qualityPlan(t).domains,t.kind,complexity(t),meritDomain(t),t.creative?.domain,
+    t.tools,t.independent,t.strict,t.modalities,t.delivery?.files.map(x=>x.format),fingerprint(worker,p)]).slice(0,24)
+}
+export function qualityRecord(key:string,session:string,turn:string,attempts:Attempt[],steps:Step[],accepted:boolean,veto:boolean,local=false):QualityRecord|undefined{
+  if(!session||!turn||!attempts.length||attempts.some(a=>a.actual!==a.requested||a.retries||!a.requests))return
+  const identity={key,session:hash([VERSION,session]).slice(0,24),turn:hash([VERSION,session,turn]).slice(0,24)}
+  // Retain a correction target, never count a local check as a clean vote.
+  if(local&&accepted&&!attempts.some(a=>a.role==="review"))return {...identity,event:"local"}
+  const review=attempts.find(a=>a.role==="review"&&a.stage==="review")
+  const author=attempts.find(a=>a.role==="worker"&&a.stage==="execution")
+  if(!review||!author||review.actual!.split("#")[0]===author.actual!.split("#")[0])return
+  const first=steps.find(x=>x.result.startsWith("review"))
+  if(!first||first.ref!==review.actual)return
+  const event=veto&&first.result==="review-veto"?"veto":accepted&&first.result==="review"&&steps.at(-1)===first?"clean":undefined
+  if(event)return {...identity,event}
+}
+export function qualityStrict(key:string,rows:Sample[]){
+  const seen=new Set<string>()
+  let vetoes=0
+  for(const row of rows.slice(-200).reverse()){
+    const q=row?.quality
+    if(!q||q.key!==key||!["veto","correction","clean"].includes(q.event)||!(/^[a-f0-9]{24}$/u.test(q.session))||seen.has(q.session))continue
+    seen.add(q.session)
+    if(q.event==="correction"&&seen.size<=2)return true
+    if(q.event==="veto"||q.event==="correction")vetoes++
+    if(seen.size===3)break
+  }
+  return vetoes>=2
 }

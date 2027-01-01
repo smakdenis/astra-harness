@@ -1,4 +1,4 @@
-import {deliveryCalls,imageRoute} from "./artifacts.ts"
+import {deliveryCalls,imageRoute,latentRoute} from "./artifacts.ts"
 import {combineAvoid} from "./creative.ts"
 import {literalTransform,workload,analyse,complexity,critics,incomplete,needsDelivery,preview,printedTool,refKey,requestedReads,resources,roundStatus,selectAuthor,stages,validate,
   type Candidate,type Observation,type Policy,type Task} from "./core.ts"
@@ -205,19 +205,20 @@ export function teamReviewer(pool:Candidate[],task:Task,p:Policy,obs:Observation
 }
 export function deliveryPreview(pool:Candidate[],source:Task,p:Policy){
   const d=source.delivery!
+  const generator=d.latent?latentRoute:imageRoute
   const catalog=d.images?pool.filter(c=>c.ref.providerID==="openai"&&!c.local):pool
   const base=preview(catalog,source,{...p,crossProviderReview:false,crossProviderFallback:false})
   const calls=deliveryCalls(d)
   const blocked=!!d.error||base.blocked||calls>resources(source,p).worker||
     !!d.images&&(source.local||source.noNetwork||!!source.noShell||!!source.choice?.required||!!source.avoid||
-      !!p.disabledModels?.includes(imageRoute)||!p.discover&&!p.providers.includes("openai")&&!p.allowModels?.includes(imageRoute))
+      !!p.disabledModels?.includes(generator)||!!d.latent&&!!p.allowModels?.length&&!p.allowModels.includes(generator)||!p.discover&&!p.providers.includes("openai")&&!p.allowModels?.includes(generator))
   const writer=base.stages.find(s=>s.stage==="execution")
   const stages=blocked||!writer?[]:[
     ...(d.images?[{stage:"concept",route:writer.route}]:[]),
     ...(d.files.length>d.images?[writer]:[]),
-    ...(d.images?[{stage:"image",route:imageRoute,requests:d.images}]:[]),
+    ...(d.images?[{stage:"image",route:generator,requests:d.images}]:[]),
     ...base.stages.filter(s=>s.stage==="review"),{stage:"readback",route:"local"}]
-  return {...base,blocked:blocked||!writer,outputs:d.files.map(f=>f.name),imageRoute:d.images?imageRoute:undefined,
+  return {...base,blocked:blocked||!writer,outputs:d.files.map(f=>f.name),imageRoute:d.images?generator:undefined,
     stages,plannedCalls:stages.length?calls+1:0}
 }
 export function teamPreview(pool:Candidate[],source:Task,p:Policy,obs:Observation[]=[]){

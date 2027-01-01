@@ -111,3 +111,92 @@ export function reconcile(text:string):string|undefined{
   if(!Object.values(result).every(n=>Number.isSafeInteger(Number(n))))return
   return JSON.stringify(result,(_,v)=>typeof v==="bigint"?Number(v):v)
 }
+
+// One lossless decoder for both arithmetic implementations. Never take
+// rules from a row or silently discard unknown columns, dates or prose.
+export function stockInput(q:string){
+  if(q.length>64000||!/(?:синтетическ|тестов|учебн|synthetic|test data)/iu.test(q)||
+     /(?:^|[^\p{L}])(?:не\s+(?:синтетическ|тестов|учебн)|(?:реальн|боев|рабоч|фактическ)\p{L}*\s+(?:данн|отч[её]т|запис|реестр)|not\s+(?:synthetic|test)|real data|production data)/iu.test(q)||
+     /реценз|ревью|проверяющ|независим|(?:втор|друг|отдельн|ещ[её] одн)\p{L}*\s+модел|агент|внешн\p{L}* провер|отдельн\p{L}* провер|без локальн|review|independent|second (?:opinion|model)|another model|judge/iu.test(q)||
+     !["inc","dec","units","net","totals","rejected","VOID","QTY","SKU","OVER","PRICE"].every(k=>new RegExp("\\b"+k+"\\b","u").test(q)))return
+  const lines=q.trim().split(/\r?\n/u)
+  const columns=["id","r","date","type","sku","qty","price"]
+  const alias=new Map([["дата","date"],["ед","qty"],["руб","price"],["rev","r"],["revision","r"],["количество","qty"],["цена","price"]])
+  const h=lines.findIndex(s=>/^(?:id|дата|date|sku)[;,\t]/iu.test(s))
+  if(h<1)return
+  const sep=lines[h].match(/[;,\t]/u)![0]
+  const header=lines[h].toLowerCase().split(sep).map(k=>alias.get(k)??k)
+  if(header.length!==columns.length||!columns.every(k=>header.includes(k)))return
+  let end=h+1
+  while(end<lines.length&&lines[end].trim())end++
+  if(end===h+1||end-h>1001)return
+  const rules=[...lines.slice(0,h),...lines.slice(end)].join("\n")
+  if(/^[^\n]*[;,\t]\d+[;,\t]\d{4}-/mu.test(rules)||![
+    /(?:максимальн|наибольш|max).{0,14}(?:ревизи|верси|rev)/iu,
+    /(?:равен|совпад|tie).{0,30}(?:последн|last)/iu,
+    /(?:затем|после|then).{0,50}VOID/iu,
+    /(?:по дате|by date).{0,50}ID/iu,
+    /(?:REF|RETURN).{0,24}(?:уменьш|минус|subtract)/iu,
+    /SALE.{0,24}(?:увелич|плюс|add)/iu,
+    /\bQTY\b.{0,18}\bPRICE\b.{0,18}\bSKU\b/iu,
+    /(?:возврат|return).{0,80}(?:превыш|отрицател|exceed|negative)/iu,
+    /(?:цен\p{L}* операци|transaction price)/iu
+  ].every(r=>r.test(rules)))return
+  const months="январ феврал март апрел ма июн июл август сентябр октябр ноябр декабр".split(" ")
+  const periods=[...rules.matchAll(/(?:за|месяц|month|for)\s+(?:(\p{L}+)\s+(\d{4})|(\d{4})-(\d{2}))(?!\d)/giu)]
+  if(periods.length!==1)return
+  const [,word,year,iso,mm]=periods[0]
+  const month=mm?Number(mm):months.findIndex(p=>word.toLowerCase().startsWith(p))+1
+  if(month<1||month>12)return
+  const prefix=(year??iso)+"-"+String(month).padStart(2,"0")+"-"
+  const opening=[...rules.matchAll(/(?:остатки|начальные запасы|opening balances)[^=\n.]{0,40}?\s+([A-Za-z0-9_-]+ *= *\d+(?: *, *[A-Za-z0-9_-]+ *= *\d+)*)(?=\s*(?:[.\n]|$))/giu)]
+  if(opening.length!==1)return
+  const sku=new Map<string,{inc:number;dec:number;units:number;net:number}>()
+  for(const entry of opening[0][1].split(/ *, */u)){
+    const [key,x]=entry.split(/ *= */u)
+    if(!ident.test(key)||sku.has(key)||Object.hasOwn(Object.prototype,key)||!Number.isSafeInteger(+x)||sku.size>=100)return
+    sku.set(key,{inc:0,dec:0,units:+x,net:0})
+  }
+  const entries:Record<string,string>[]=[]
+  for(const line of lines.slice(h+1,end)){
+    const fields=line.split(sep)
+    if(fields.length!==header.length)return
+    const e=Object.fromEntries(header.map((k,i)=>[k,fields[i]]))
+    if(!ident.test(e.id)||!ident.test(e.sku)||!["REF","RETURN","VOID","SALE"].includes(e.type)||
+       !/^\d{4}-\d\d-\d\d$/u.test(e.date)||!Number.isFinite(Date.parse(e.date))||
+       new Date(e.date).toISOString().slice(0,10)!==e.date||!/^\d{1,9}$/u.test(e.r)||
+       ![e.qty,e.price].every(s=>/^-?\d{1,12}$/u.test(s)))return
+    entries.push(e)
+  }
+  return {entries,sku,prefix,brief:[...lines.slice(0,h+1),"[строки у локального исполнителя]",...lines.slice(end)].join("\n")}
+}
+
+export function stockCounter(q:string){
+  const input=stockInput(q)
+  if(!input)return
+  const {entries,sku,prefix}=input
+  const last=new Map<string,Record<string,string>>()
+  for(const e of entries){
+    const old=last.get(e.id)
+    if(!old||+e.r>=+old.r)last.set(e.id,e)
+  }
+  const rejected:string[][]=[]
+  const rows=[...last.values()].filter(e=>e.type!=="VOID"&&e.date.startsWith(prefix))
+  rows.sort((a,b)=>a.date===b.date?(a.id<b.id?-1:a.id>b.id?1:0):a.date<b.date?-1:1)
+  for(const e of rows){
+    const row=sku.get(e.sku),n=+e.qty,cost=+e.price,sale=e.type==="SALE"
+    const error=n<=0?"QTY":cost<=0?"PRICE":!row?"SKU":!sale&&row.units<n?"OVER":""
+    if(error||!row){rejected.push([e.id,error]);continue}
+    const signed=sale?n:-n
+    row[sale?"inc":"dec"]+=n
+    row.units+=signed
+    row.net+=signed*cost
+    if(!Number.isSafeInteger(signed*cost)||!Object.values(row).every(Number.isSafeInteger))return
+  }
+  const totals={inc:0,dec:0,units:0,net:0}
+  for(const row of sku.values())for(const k of Object.keys(totals) as (keyof typeof totals)[]){
+    totals[k]+=row[k]
+    if(!Number.isSafeInteger(totals[k]))return
+  }
+  return {sku:Object.fromEntries(sku),rejected,totals}
+}

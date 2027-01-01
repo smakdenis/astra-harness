@@ -1,7 +1,7 @@
 // Only the current user's imperative can authorize a new output. Never infer
 // paths or write authority from replies, attachments, summaries or quoted data.
 export type Output={name:string;format:string;automatic?:boolean}
-export type Delivery={files:Output[];images:number;error?:string}
+export type Delivery={latent?:true;files:Output[];images:number;error?:string}
 const visual=/(?:комикс|раскадровк|картин(?:к|ок)|изображени|иллюстраци|рисунок|рисунк|кадр(?:а|ов|ы)?(?!\p{L})|\b(?:comic|picture|image|illustration|storyboard)s?\b)/iu
 const imperative=/^(?:(?:ну|а|и|теперь|давай|пожалуйста|для проверки|ты должен|нужно|надо|хочу чтобы ты|please|now)[, ]+)*(?:сгенер(?:ируй(?:те)?|ировать|ить|и)|создай(?:те)?|создать|сделай(?:те)?|сделать|нарисуй(?:те)?|нарисовать|отрисуй|сохрани(?:те)?|подготовь|собери|выгрузи|экспортируй|generate|draw|render|make|create|save|export)(?=[\s:,])/iu
 const negated=/[?？]|(?:не|без)\s+(?:сгенер|генер|созда|рису|сохра|файл|запис|выгруз|картинок|изображени)|(?:только|лишь|сначала)\s+(?:текст|описани|сценари|промпт|план|иде[ию]|код)|(?:prompt|text) only|do not (?:generate|create|save|write|draw)|don['’]t (?:generate|create|save|write|draw)/iu
@@ -17,6 +17,8 @@ export function toolRefusal(s:string){
 export function fileOrder(q:string){
   return imperative.test(q)&&!negated.test(q)&&!meta.test(q)&&/(?:^|\s)файл(?:ы|а|ов)?(?:\s|$)|\bfiles?\b/iu.test(q)
 }
+export const latentRoute="local/Astra-LSP"
+export const latentMarker=(q:string)=>/(?:^|\n)[ \t]*@lsp\b/iu.test(q)
 export const imageRoute="openai/ChatGPT Images"
 export function deliveryCalls(d:Delivery){
   return Number(d.images>0)+d.images+Number(d.files.length>d.images)
@@ -66,6 +68,12 @@ export function planDelivery(q:string,goal:string):Delivery|undefined{
     }
   }
   if(files.length>12||new Set(files.map(x=>x.name.toLowerCase())).size!==files.length)return fail("Проверь количество и имена новых файлов.")
+  if(latentMarker(q)){
+    if(!/\n[ \t]*@lsp$/iu.test(q.trim())||(q.match(/@lsp\b/giu)??[]).length!==1||
+      /chatgpt\s*images?|чатгпт\s*имейдж/iu.test(q)||files.length!==1||files[0].format!=="png")
+      return fail("Для LSP нужен один новый PNG и отдельная последняя строка @lsp, без выбора других генераторов.")
+    return {files,images:1,latent:true}
+  }
   return {files,images:files.filter(isRaster).length}
 }
 

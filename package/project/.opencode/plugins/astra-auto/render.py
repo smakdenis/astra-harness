@@ -121,6 +121,42 @@ def presentation(data, out):
     from pptx.util import Inches, Pt
     from pptx.dml.color import RGBColor
     title, parts = sections(data)
+    # Measure with a real font when available. Reserve text-frame padding
+    # and leading. Missing optional fonts keep the portable length guard.
+    def fitted(text, width, height, size, bold):
+        try:
+            from PIL import ImageFont
+        except ImportError:
+            return size
+        family = "Arial Bold" if bold else "Arial"
+        fonts = ["/System/Library/Fonts/Supplemental/" + family + ".ttf",
+                 "arialbd.ttf" if bold else "arial.ttf",
+                 "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"]
+        for name in fonts:
+            try:
+                for pt in range(size, min(size, 15) - 1, -1):
+                    font = ImageFont.truetype(name, pt * 2)
+                    limit = (width - .25) * 144
+                    lines = 0
+                    longest = 0
+                    for segment in text.splitlines():
+                        lines += 1
+                        line = ""
+                        for word in segment.split():
+                            trial = (line + " " + word).strip()
+                            if line and font.getlength(trial) > limit:
+                                lines += 1
+                                line = word
+                            else:
+                                line = trial
+                            longest = max(longest, font.getlength(line))
+                    if longest <= limit and lines * pt * 1.26 <= (height - .1) * 72:
+                        return pt
+                check(False)
+            except (OSError, AttributeError):
+                continue
+        return size
+
     deck = Presentation()
     deck.slide_width, deck.slide_height = Inches(13.333), Inches(7.5)
     for i, (heading, body) in enumerate(parts):
@@ -129,6 +165,7 @@ def presentation(data, out):
         fill.solid()
         fill.fore_color.rgb = RGBColor.from_string(INK if not i else PAPER)
         def label(x, y, w, h, text, size, color, bold=False):
+            size = fitted(text, w, h, size, bold)
             box = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
             box.text_frame.word_wrap = True
             box.text_frame.auto_size = None
@@ -143,8 +180,12 @@ def presentation(data, out):
         label(.72, 1.48, 11.6, 1.65, heading, 36, primary, True)
         label(.74, 3.36, 11.45, 3.55, body, 21, primary)
     deck.save(out)
-    check([[sh.text for sh in slide.shapes][-2:] for slide in Presentation(io.BytesIO(out.getvalue())).slides]
-          == [list(p) for p in parts])
+    saved = Presentation(io.BytesIO(out.getvalue()))
+    check([[sh.text for sh in slide.shapes] for slide in saved.slides]
+          == [[title, f"{i+1:02} / {len(parts):02}", *p] for i, p in enumerate(parts)])
+    check(all(0 <= sh.left < sh.left + sh.width <= saved.slide_width and
+              0 <= sh.top < sh.top + sh.height <= saved.slide_height
+              for slide in saved.slides for sh in slide.shapes))
     return "слайдов " + str(len(parts))
 
 

@@ -38,6 +38,12 @@ opencode.jsonc
 .opencode/plugins/astra-auto/research.ts
 .opencode/plugins/astra-auto/code-only.ts
 .opencode/plugins/astra-auto/reconcile.ts
+.opencode/plugins/astra-auto/map-cases.ts
+.opencode/plugins/astra-auto/bounded-review.ts
+.opencode/plugins/astra-auto/quality.ts
+.opencode/plugins/astra-auto/skills.ts
+.opencode/plugins/astra-auto/program.ts
+.opencode/plugins/astra-auto/project-notes.ts
 .opencode/plugins/astra-auto/review-depth.ts
 .opencode/plugins/astra-auto/layout.ts
 .opencode/plugins/astra-auto/pro-review.ts
@@ -46,6 +52,7 @@ opencode.jsonc
 .opencode/plugins/astra-auto/artifacts.ts
 .opencode/plugins/astra-auto/delivery.ts
 .opencode/plugins/astra-auto/render.py
+.opencode/plugins/astra-auto/latent.py
 .opencode/plugins/astra-auto/xlsx.ts
 .opencode/plugins/astra-auto/xlsx.py
 .opencode/plugins/astra-auto/deterministic.ts

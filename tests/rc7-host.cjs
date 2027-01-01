@@ -440,6 +440,10 @@ async function main(){
     }
     else if(mode==='native-recall')answer='Работу по переносу завершили. Проверка 34 прошла.'
     else if(mode==='native-summary')answer='## Objective\nОбновление проекта AMBER-704.\n## Work State\nПеренос завершён.\n## Next Move\nПроверить сборку.'
+    else if(mode==='long-summary')answer='## Objective\nПроект «Фонарь».\n## Work State\n11%, 16:40 и ЛК-391.\n## Next Move\nВера отправляет отчёт после сверки.'
+    else if(mode==='long-recall')answer='Согласовано 11%, 16:40, ЛК-391. Вера отправляет отчёт после сверки.'
+    else if(mode==='long-image')answer=review?'{"verdict":"pass","defects":[]}':'Сведения с первого скриншота.'
+    else if(mode==='long-other')answer='Выставка «Снег» состоится 08.02.2027.'
     else if(mode==='recall-denial')answer='Нет, предыдущую историю чата и выполненные действия я здесь не вижу — только текущее сообщение.'
     else if(mode==='recall-answer')answer='Обновили проект AMBER-704. Осталось проверить сборку.'
     else if(mode==='history')answer='[частично выполнено] Файл найден, проверка ещё идёт.'
@@ -1074,6 +1078,103 @@ async function main(){
       console.log('NATIVE_RECALL_OK native compaction, agent switch, no tools, bounded denial repair and fresh task isolation')
     }
     if(process.argv.includes('--native-recall'))return await checkNativeRecall()
+    if(process.argv.includes('--local-image-compaction')){
+      for(const row of Object.values(provider.models))row.capabilities={...row.capabilities,input:['text','image']}
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('long-image',{research:false})
+      const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsOlBMWI5UMFB0qR/M12nIhAIBAKBQCAQCL4EC04r+FutZ+qpAAAAAElFTkSuQmCC'
+      const session=await prompt('Посмотри скриншот кнопки для проекта «Кадр». Ответь только по изображению.',
+        [{uri:'data:image/png;base64,'+png,name:'compact.png'}])
+      assert.match(session.out,/Astra Auto · выполнено/)
+      const route='/api/session/'+session.id,baseline=calls.length
+      const compact=async()=>{
+        await api(route+'/compact',{})
+        await api('/api/experimental/session/'+session.id+'/wait',{})
+        const window=(await api(route+'/context')).data
+        const saved=window.findLast(m=>m.type==='compaction')
+        assert.equal(saved?.status,'completed',saved?.error?.message)
+        assert(saved.metadata.astraTaskV1.includes(png))
+      }
+      await compact()
+      assert.equal(calls.length,baseline,'local compaction must not use a model')
+      await restart()
+      const recalled=await prompt('На первом скриншоте какая надпись у кнопки?',[],session.id)
+      assert.match(recalled.out,/Сведения с первого скриншота/)
+      assert(calls.slice(baseline).length&&calls.slice(baseline).every(c=>c.messages.includes(png)&&!c.tools))
+      await compact()
+      const current=calls.length
+      await prompt('Новая задача. Как перевести слово door?',[],session.id)
+      assert(calls.slice(current).length&&calls.slice(current).every(c=>!c.messages.includes(png)))
+      // OpenCode can store a large upload as a short file reference. Exceed
+      // the compaction limit with data that cannot turn into such a reference.
+      const large='Проект «Макет». Сохрани описание для ответа. '+'карточка '.repeat(8000)
+      assert(Buffer.byteLength(large)>96000)
+      const separate=await prompt(large,[{uri:'data:image/png;base64,'+png,name:'compact.png'}])
+      const largeRoute='/api/session/'+separate.id
+      await api(largeRoute+'/compact',{})
+      await api('/api/experimental/session/'+separate.id+'/wait',{})
+      const failed=(await api(largeRoute+'/context')).data.findLast(m=>m.type==='compaction')
+      assert.equal(failed?.status,'failed')
+      assert.match(failed.error.message,/условия задачи слишком велики/)
+      console.log('LOCAL_IMAGE_COMPACTION_OK small PNG survived two local compactions and restart; fresh topic isolated, oversize refused intact')
+      return
+    }
+    if(process.argv.includes('--native-long-context')){
+      for(const row of Object.values(provider.models))row.capabilities={...row.capabilities,input:['text','image']}
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario('native-recall',{research:false})
+      const fixture={providerID:'fixture',id:'worker'}
+      const auto={providerID:'astra-auto',id:'auto'}
+      const id=(await api('/api/session',{agent:'build',model:fixture,location:{directory:project},title:'Long native project'})).data.id
+      const route='/api/session/'+id
+      const to=async(agent,model)=>{
+        await api(route+'/agent',{agent})
+        await api(route+'/model',{model})
+      }
+      const png=require('./phone-image.cjs')().toString('base64')
+      await prompt('Проект «Фонарь». Начальный процент 18%. После получения отчёта сверить исходники.',
+        [{uri:'data:image/png;base64,'+png,name:'start.png'}],id)
+      await to('astra-auto',auto)
+      mode='long-image'
+      const imageStart=calls.length
+      await prompt('На первом скриншоте какая надпись у кнопки?',[],id)
+      assert(calls.length>imageStart)
+      assert(calls.slice(imageStart).every(c=>c.messages.includes('data:image/')&&!c.tools))
+      await to('build',fixture)
+      mode='native-recall'
+      for(let i=1;i<=30;i++){
+        await prompt(i===11?'Поправка для «Фонаря». Новый процент 11%, срок 16:40 и согласование ЛК-391.':
+          'Запись '+i+' по проекту «Фонарь». Параметры отчёта прежние.',[],id)
+        if(i===14||i===30){
+          mode='long-summary'
+          await api(route+'/compact',{})
+          await api('/api/experimental/session/'+id+'/wait',{})
+          const window=(await api(route+'/context')).data
+          assert(window.some(m=>m.type==='compaction'&&m.status==='completed'&&m.summary.includes('ЛК-391')))
+          mode='native-recall'
+        }
+      }
+      await to('astra-auto',auto)
+      mode='long-recall'
+      const result=await prompt('На чём мы остановились? Напомни согласованные процент, срок, номер согласования и кто должен сделать следующий шаг. До 55 слов.',[],id)
+      assert.match(result.out,/11%, 16:40, ЛК-391/)
+      assert.match(calls.at(-1).messages,/Сводка OpenCode.*11%, 16:40 и ЛК-391/)
+      assert(!calls.at(-1).tools&&!calls.at(-1).messages.includes('data:image/'))
+      const afterRecall=calls.length
+      const absent=await prompt('На первом скриншоте какая была надпись?',[],id)
+      assert.match(absent.out,/\[ATTACHMENT\]/)
+      assert.equal(calls.length,afterRecall)
+      mode='long-other'
+      await prompt('Новая задача. Для выставки «Снег» дата 08.02.2027. Кратко укажи дату.',[],id)
+      assert(!calls.at(-1).messages.includes('ЛК-391'))
+      mode='long-recall'
+      const restored=await prompt('Вернёмся к проекту «Фонарь». Какой процент и срок были согласованы?',[],id)
+      assert.match(restored.out,/11%, 16:40, ЛК-391/)
+      assert.match(calls.at(-1).messages,/ЛК-391/)
+      assert(!calls.at(-1).messages.includes('08.02.2027')&&!calls.at(-1).tools)
+      console.log('NATIVE_LONG_CONTEXT_OK 64 real host messages, 2 compactions, visible image, missing image, isolated topic and named recall',calls.length)
+      return
+    }
     if(process.platform!=='win32'&&!process.argv.includes('--photo-site')){
       const task='Проведи полный анализ и исправь баг в файле счётчика. Доведи значение до 26, проверь результат.'
       const options={maxTaskRequests:72,research:false}

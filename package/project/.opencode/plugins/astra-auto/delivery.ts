@@ -1,3 +1,4 @@
+import {createHash,randomInt} from "node:crypto"
 import {execFile} from "node:child_process"
 import {access,lstat,mkdtemp,open,readdir,realpath,rm} from "node:fs/promises"
 import {constants} from "node:fs"
@@ -8,6 +9,30 @@ import {isRaster,type Output} from "./artifacts.ts"
 import {parseDistinct} from "./core.ts"
 
 export {imageRoute} from "./artifacts.ts"
+
+// Optional local text check for two already validated, in-memory images.
+// Do not search PATH, load project configuration, accept filename inputs,
+// persist recognised text or invoke a shell. Missing language packs fail closed.
+export async function screenReader(){
+  if(process.platform!=="darwin")return
+  for(const prefix of ["/opt/homebrew","/usr/local"]){
+    const bin=await realpath(prefix+"/bin/tesseract").catch(()=>"")
+    if(!bin.startsWith(prefix+"/Cellar/tesseract/")||!/^[-\d._a-zA-Z]+\/bin\/tesseract$/.test(bin.slice((prefix+"/Cellar/tesseract/").length)))continue
+    const stat=await lstat(bin).catch(()=>undefined)
+    if(!stat?.isFile()||stat.mode&2||!(stat.mode&0o111))continue
+    return async (data:Buffer,signal:AbortSignal)=>{
+      if(signal.aborted||data.length>2*1024*1024)return ""
+      const scan=(mode:string,lang:string)=>new Promise<string>(resolve=>{
+        const child=execFile(bin,["stdin","stdout","-l",lang,"--psm",mode],{
+          cwd:"/",env:{OMP_THREAD_LIMIT:"1",LC_ALL:"C"},signal,timeout:3500,maxBuffer:49152,encoding:"utf8"
+        },(err,out)=>resolve(err?"":out))
+        child.stdin?.on("error",()=>{}).end(data)
+      })
+      const sparse=await scan("11","rus")
+      return sparse&&!signal.aborted?sparse+"\n"+await scan("3","rus+eng"):""
+    }
+  }
+}
 
 // One creative session per batch. Only the shared style and the matching
 // page go to each generator. The author cannot set a path or add images.
@@ -37,9 +62,9 @@ const env=()=>Object.fromEntries(["PATH","HOME","TMPDIR","LANG","USERPROFILE","L
 
 // No shell, project configuration, project cwd, API keys or inherited Python
 // startup. Task data goes to stdin only. Errors never echo prompts or output.
-function processInput(bin:string,args:string[],input:string,cwd:string,signal:AbortSignal,timeout:number,maxBuffer=65536){
+function processInput(bin:string,args:string[],input:string,cwd:string,signal:AbortSignal,timeout:number,maxBuffer=65536,extraEnv:Record<string,string>={}){
   return new Promise<string>((resolve,reject)=>{
-    const child=execFile(bin,args,{cwd,signal,timeout,maxBuffer,encoding:"utf8",env:env(),windowsHide:true},
+    const child=execFile(bin,args,{cwd,signal,timeout,maxBuffer,encoding:"utf8",env:{...env(),...extraEnv},windowsHide:true},
       (err,out,stderr)=>err?reject(Error("process failed")):resolve(args[0]==="login"?out+stderr:out))
     child.stdin?.on("error",()=>{}).end(input)
   })
@@ -158,4 +183,62 @@ export async function publish(directory:string,name:string,raw:Buffer,started:()
   if(await realpath(directory)!==directory)throw Error()
   const file=await open(path,"wx",0o600)
   try{started();await file.writeFile(raw);await file.sync()}finally{await file.close()}
+}
+
+// Opt-in fixed interpreter. No inference-time installation, no user supplied
+// Python, remote checkpoints, shell expansion or model-controlled paths.
+export const latentOperation="Astra LSP · local Diffusers, 1 PNG, 512×512, 20 steps"
+const bridge=fileURLToPath(new URL("./latent.py",import.meta.url))
+export function latentSettings(){
+  const bin=process.env.ASTRA_LSP_PYTHON,model=process.env.ASTRA_LSP_MODEL
+  return bin&&model&&isAbsolute(bin)&&isAbsolute(model)?{bin,model}:undefined
+}
+export function latentPrompt(order:string,scene?:string){
+  return 'Спроектируй одно изображение 512×512. Только JSON {"prompt":"описание итоговой сцены на английском до 45 слов","ops":[["mirror",6,4,8,24,24,36,8,35]]}. '+
+    'Запрограммируй 1–3 переноса деталей для повторения фактуры, ритма или симметрии композиции. Пример не копируй механически. '+
+    'Каждая операция [тип,шаг,x,y,ширина,высота,новыйX,новыйY,процент]. copy — перенос, mirror — отражение по горизонтали, reflect — по вертикали. '+
+    'Целые числа. Сетка 64×64 от левого верхнего угла. Обе области внутри сетки и не пересекаются. Стороны 2–32, шаг 2–14, доля 10–75. Учитывай роль объектов в сцене. Далее только данные.\n'+
+    JSON.stringify({order,scene})
+}
+export function latentProgram(raw:string){
+  const v=parseDistinct(raw) as any
+  if(!v||Object.keys(v).length!==2||typeof v.prompt!=="string"||!v.prompt.trim()||
+     Buffer.byteLength(v.prompt)>4096||!Array.isArray(v.ops)||v.ops.length<1||v.ops.length>3)throw Error()
+  for(const a of v.ops){
+    if(!Array.isArray(a)||a.length!==9||!["copy","mirror","reflect"].includes(a[0])||!a.slice(1).every(Number.isSafeInteger))throw Error()
+    const [,step,x,y,w,h,dx,dy,p]=a
+    if(step<2||step>14||w<2||h<2||w>32||h>32||Math.min(x,y,dx,dy)<0||
+       Math.max(x,dx)+w>64||Math.max(y,dy)+h>64||Math.abs(dx-x)<w&&Math.abs(dy-y)<h||p<10||p>75)throw Error()
+  }
+  return {prompt:v.prompt as string,ops:v.ops as [string,...number[]][]}
+}
+export type LatentReceipt={seed:number;steps:number;device:string;ms:number;applied:number[]}
+let generating=false
+export async function latentBackend(signal:AbortSignal){
+  const config=latentSettings()
+  if(!config)throw Error()
+  const run=async(data:object,timeout:number)=>{
+    const current=latentSettings()
+    if(config.bin!==current?.bin||config.model!==current.model)throw Error()
+    const output=await processInput(config.bin,["-I","-B",bridge],JSON.stringify(data),tmpdir(),signal,timeout,
+      2_500_000,{ASTRA_LSP_MODEL:config.model})
+    return JSON.parse(output)
+  }
+  const status=await run({probe:true},30000)
+  if(status?.ready!==true||status.steps!==20)throw Error()
+  return async(program:ReturnType<typeof latentProgram>,timeout:number)=>{
+    if(generating)throw Error("busy")
+    generating=true
+    const seed=randomInt(2**31)
+    try{
+      const answer=await run({...program,seed},Math.min(timeout,240000))
+      const bytes=Buffer.from(answer.image,"base64")
+      if(!["cpu","cuda","mps"].includes(answer.device)||answer.steps!==20||!Number.isSafeInteger(answer.ms)||answer.ms<0||
+        !bytes.subarray(0,8).equals(Buffer.from("89504e470d0a1a0a","hex"))||bytes.readUInt32BE(16)!==512||bytes.readUInt32BE(20)!==512||
+        createHash("sha256").update(bytes).digest("hex")!==answer.sha256||
+        JSON.stringify(answer.applied)!==JSON.stringify(program.ops.map(o=>o[1]).sort((a,b)=>a-b)))throw Error()
+      const receipt:LatentReceipt={seed,steps:20,device:answer.device,ms:answer.ms,applied:answer.applied}
+      return {data:{image:bytes.toString("base64")},receipt}
+    }finally{generating=false}
+  }
 }

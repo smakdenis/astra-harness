@@ -61,6 +61,8 @@ function check(project,config){
     if(policy)try{
       const parsed=policy(JSON.parse(read(policyFile)),fs.realpathSync.native(project))
       result.localSiteMaxOutput=parsed.localSiteMaxOutput??parsed.maxOutput
+      result.creativeMaxOutput=parsed.creativeMaxOutput??parsed.maxOutput
+      result.storyDirection=parsed.creativeMaxOutput!==undefined&&parsed.maxRequests>=3
       // Absence of a policy permits discovery. A policy file containing just
       // a budget does not. Never enable new connections as part of a check.
       const routeSource=parsed.discover||parsed.connected||parsed.providers.length||parsed.localProviders.length||

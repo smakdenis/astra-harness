@@ -66,3 +66,13 @@ test('large fenced answers reach the reviewer byte-for-byte, with the full rubri
     assert.deepEqual(JSON.parse(value.split('\n').at(-1)),{task:text,answer,...extra})
   }
 })
+test('native range footer remains intact and only exact offset reads are compacted',()=>{
+  const {header,text,source}=fixture(7,80)
+  for(const next of [87,88]){
+    const tail='\n[Output truncated. Continue reading with offset: '+next+']'
+    const original=history(result(text+tail))
+    const out=compactReadMessages(original,task)
+    assert.equal(out[0].content[0].result.value,(next===87?header+source:text)+tail)
+    assert.deepEqual(compactReadMessages(out,task),out)
+  }
+})

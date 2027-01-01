@@ -44,3 +44,15 @@ test('keep a code contract for explicit follow-ups, except translations and requ
   for(const q of ['Переведи на русский:\nReturn only one code block.','Translate this:\nТолько один блок кода.'])
     assert(!codeOnly(task(q)))
 })
+test('a JS answer ready to save is not an edit of the project',()=>{
+  const {analyse,validate}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const prompt='Реализуй на JavaScript функцию reconcile. Верни целиком один JS-блок, который можно сохранить как файл CommonJS. Не нужны npm, файловые или сетевые операции. Целые безопасны. Для cancel удали key, его можно использовать снова.'
+  const t=analyse([{text:prompt}])
+  assert(codeOnly(t)&&t.noWrite&&t.noNetwork&&t.textOnly&&!t.tools&&!t.risk)
+  const edit=analyse([{text:'Исправь функцию reconcile в файле reserve.js. Верни целиком один JS-блок.'}])
+  assert(edit.tools&&!edit.noWrite)
+  const slides=analyse([{text:'Сделай содержание презентации для комитета. Выведи один JSON с ключами title и sections. Никаких внешних фактов или инструментов.'}])
+  assert.equal(slides.strict,'json')
+  assert(slides.noWrite&&!slides.tools)
+  assert(!validate(slides,'текст').ok)
+})

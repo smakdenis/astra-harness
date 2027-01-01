@@ -146,3 +146,18 @@ test('budget applies to occurrences and accommodates many short intermediate dec
     assert(kept.reduce((sum,m)=>sum+m.text.length,0)<=16000)
   }
 })
+test('recall with a request for specific details remains read-only after compaction',()=>{
+  const {chatRecall,contextMissing,historicalImageQuestion,recalledTopic}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const question='На чём мы остановились? Напомни согласованные процент, срок, номер согласования и кто должен сделать следующий шаг. До 55 слов.'
+  const t=analyse([{text:question,hasSummary:true}])
+  assert(t.historyOnly&&t.noWrite&&!t.tools)
+  assert(!chatRecall('На чём мы остановились? Напомни сроки и запусти сборку.'))
+  assert(!chatRecall('Новая задача. Напомни историю чата.'))
+  assert(contextMissing('В доступной мне переписке нет данных о согласованных сроках. Пришлите предыдущую переписку.'))
+  const imageQuestion='На первом скриншоте какая надпись у кнопки?'
+  assert(historicalImageQuestion(imageQuestion))
+  assert(analyse([{text:imageQuestion,hasSummary:true}]).historyOnly)
+  assert(!historicalImageQuestion('На первом скриншоте какая надпись у кнопки? Исправь файл.'))
+  assert.equal(recalledTopic('Вернёмся к проекту «Фонарь», о котором говорили выше. Какие последние процент и срок были согласованы?'),'Фонарь')
+  assert(!recalledTopic('Вернёмся к проекту «Фонарь». Когда выполнишь? Запусти сборку.'))
+})

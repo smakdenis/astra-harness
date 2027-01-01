@@ -293,3 +293,18 @@ test('a chat-only design proposal after a file job keeps context beyond the shor
   assert.equal(fresh.startIndex,1)
   assert(!fresh.tools&&!fresh.visualFeedback)
 })
+test('a later native glob resolves only an ordinary denial of a root directory listing',()=>{
+  const {workerActivity,toolFailure}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const root='/fixture/project'
+  const denied=(path='.',message='Permission denied: read',name='read')=>({type:'tool',name,
+    state:{status:'error',input:{path},error:{type:'permission.rejected',message}}})
+  const ok=(path=root,pattern='**/*')=>({type:'tool',name:'glob',
+    state:{status:'completed',input:{path,pattern},content:[{type:'text',text:'index.html'}]}})
+  const failed=(...parts)=>toolFailure(workerActivity([{type:'assistant',content:parts}],undefined,root).final)
+  assert.equal(failed(denied(),ok()),undefined)
+  assert.equal(failed(denied(root),ok('.','*')),undefined)
+  for(const parts of [[ok(),denied()],[denied('input.xlsx'),ok()],[denied('..'),ok()],
+     [denied('.','Permission denied: external_directory'),ok()],[denied('.','Permission denied: read','write'),ok()],
+     [denied(),ok('../other')],[denied(),ok('.','*.txt')],[denied(),{...ok(),providerExecuted:true}]])
+    assert(failed(...parts))
+})

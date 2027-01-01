@@ -12,6 +12,8 @@ const hook=registerHooks({resolve(id,context,next){
     const url=new URL('./delivery.ts',context.parentURL).href
     return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(`
       export * from "${url}"
+      export const latentBackend=async()=>(program)=>globalThis.fixtureLatent(program)
+      export const screenReader=async()=>globalThis.fixtureScreenReader
       export const chatGPT=async()=>"fixture"
       export const draw=async(_,brief)=>globalThis.fixtureImage(JSON.parse(brief))
     `)}
@@ -336,6 +338,43 @@ test('a missing reviewer can be replaced once on the same connection, with no wo
     assert.equal(options.log.filter(x=>x[1]==='execution').length,1)
     assert.equal(new Set(options.log.map(x=>x[0])).size,options.hits)
     assert.match(out,works?/· выполнено/:/НЕ ПРИНЯТО/)
+  }
+})
+
+test('only an empty failed HTTP 200 review stream may restart once, without restarting the author',async t=>{
+  for(const [mode,budget,expected] of [['empty',3,3],['empty',2,2],['twice',4,3],['partial',4,2],
+    ['malformed',4,2],['tool',4,2],['cancel',4,2],['writer',2,1]]){
+    const {boot,options,store}=fixture(t),run=await boot()
+    fs.mkdirSync(path.join(options.root,'opencode'))
+    fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),JSON.stringify({maxRequests:budget,discover:true}))
+    options.catalog=['alpha','beta'].map(id=>({id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+      capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+    const prompts=[]
+    options.answer=(c,q)=>{
+      if(c.metadata.astraStage!=='review')return 'Дом'
+      prompts.push(q)
+      return '{"verdict":"pass","defects":[]}'
+    }
+    options.onWait=c=>{
+      if(options.hits!==(mode==='writer'?1:2)&&!(mode==='twice'&&options.hits===3))return
+      const error={type:'provider.invalid-output',status:200,message:mode==='malformed'?'invalid schema':'The provider response ended unexpectedly.'}
+      const content=mode==='partial'?[{type:'text',text:'{"verdict":"fail"'}]:mode==='tool'?[{type:'tool',name:'read',state:{status:'completed',content:[]}}]:[]
+      c.log[1]={type:'assistant',id:'lost',model:c.model,finish:'error',content,error}
+      c.log[2]={type:'idle',outcome:mode==='cancel'?'interrupted':'failed',error}
+    }
+    const out=await run('check','Переведи: house. Нужна независимая проверка.')
+    assert.equal(options.log.filter(x=>x[1]==='execution').length,1,mode+' '+out)
+    assert.equal(options.hits,expected,mode+' '+out)
+    if(expected===3){
+      assert.equal(prompts[1],prompts[0])
+      assert.deepEqual(options.log[1],options.log[2])
+    }
+    if(mode==='empty'&&budget===3){
+      assert.match(out,/· выполнено/)
+      const row=[...store.values()].find(x=>x?.state==='accepted')
+      assert.equal(row.tokenBill.complete,false)
+      assert.equal(row.requests,3)
+    }else assert.match(out,/НЕ ПРИНЯТО/)
   }
 })
 
@@ -1307,4 +1346,459 @@ test('protected source reports require one new file, never spend a review on mis
     assert.equal(denied,mode==='none'?0:mode==='concurrent'?3:2)
     assert.equal(options.log.filter(x=>x[1]==='review').length,ok?1:0)
   }
+})
+
+test('interactive screenshot retains context and permits inspection before any explicit change',()=>{
+  const {analyse,allowedTool,executionPrompt}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const screen={text:'@pasted-image.png Не нравится, как выглядит, когда нажимаешь на объект. Где информация?',files:[{uri:'data:image/png;base64,abc'}]}
+  const fix={text:'Да, исправь это в приложении и проверь. Без shell.',previousReply:'Пришли файл компонента и обработчик.'}
+  for(const rows of [[screen],[screen,{text:'Продолжай',previousReply:fix.previousReply}],[{...screen,text:screen.text+' Ничего не меняй.'},fix]]){
+    const t=analyse(rows)
+    assert(t.projectUI&&allowedTool(t,'grep')&&allowedTool(t,'read')&&!allowedTool(t,'patch')&&!allowedTool(t,'shell'))
+  }
+  const task=analyse([screen,fix])
+  assert.equal(task.startIndex,0)
+  assert(task.independent&&task.projectUI&&allowedTool(task,'patch')&&!allowedTool(task,'shell'))
+  assert.match(executionPrompt(task,[]),/найди исходники/)
+  for(const text of ['Опиши фотографию','Переведи: нажимаю кнопку, где ответ?','Только по скриншоту. Где кнопка?','Где кнопка? Без инструментов']){
+    assert(!analyse([{...screen,text}]).tools,text)
+  }
+  assert(!analyse([screen,fix,{text:'Новая задача: переведи hello'}]).tools)
+  assert(!analyse([{text:'Продолжай',previousReply:fix.previousReply}]).tools)
+})
+
+test('premature file request gets one in-session search, with original image and verified source ranges',async t=>{
+  for(const mode of ['found','missing','drift','denied']){
+    const {boot,options}=fixture(t),run=await boot()
+    options.catalog=['gpt-6.2-sol','gpt-6.1-sol'].map(id=>({
+      id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+      variants:['high','xhigh'].map(id=>({id})),capabilities:{tools:true,input:['text','image'],output:['text']},
+      limit:{context:128000,output:8192}}))
+    const file=path.join(options.root,'Menu.tsx')
+    fs.writeFileSync(file,'unused\nopenMenu()\n')
+    let first,review
+    options.answer=(child,prompt)=>{
+      if(child.metadata.astraStage==='review'){
+        review=prompt
+        if(mode==='drift')fs.appendFileSync(file,'new')
+        return '{"verdict":"pass","defects":[]}'
+      }
+      if(!first){first=child;return 'Пришли файл компонента и обработчик.'}
+      assert.equal(first,child)
+      assert.match(prompt,/grep/)
+      return mode==='missing'?'Пришли файл компонента.':'Кнопка вызывает openMenu().'
+    }
+    options.onWait=child=>{
+      if(child!==first||mode!=='denied'&&(options.hits===1||mode==='missing'))return
+      child.log[1].content.unshift({type:'tool',name:'read',state:mode==='denied'?
+        {status:'error',input:{path:file},error:{type:'permission.rejected',message:'Permission denied: read'}}:
+        {status:'completed',input:{path:file,offset:2,limit:1},metadata:{truncated:false},content:[{type:'text',text:'Read file Menu.tsx, lines 2-2\n2: openMenu()\n[Output truncated. Continue reading with offset: 3]'}]}})
+    }
+    const result=await run('ui','Где кнопка, почему не видно меню?',[{uri:'data:image/png;base64,'+require('./phone-image.cjs')().toString('base64')}])
+    assert.equal(options.hits,mode==='denied'?1:mode==='missing'?2:3,result)
+    if(review){assert.match(review,/openMenu/);assert.doesNotMatch(review,/unused/)}
+    assert.equal(result.includes('· выполнено'),mode==='found',result)
+  }
+})
+
+test('legacy screenshot clarification can resume only a matching worker without operations',async t=>{
+  for(const mode of ['clean','changed','wrong-parent','operation']){
+    const {boot,options,checkpoint,worker,denied}=libraryAttempt(t)
+    const order='При нажатии пропала кнопка, где меню?'
+    const text='Пришли файл компонента.'
+    const files=[{uri:'data:image/png;base64,'+require('./phone-image.cjs')().toString('base64')}]
+    Object.assign(checkpoint,{cause:'требуется уточнение',needsActions:false,mutations:mode==='changed'?1:0})
+    options.history[0]={type:'user',id:'order',text:order,files}
+    options.history[1].content=[{type:'text',text}]
+    worker.log[0]={type:'user',text:order,files}
+    worker.log[1].content=[{type:'text',text}]
+    if(mode==='operation')worker.log[1].content.unshift(denied)
+    if(mode==='wrong-parent')worker.info.metadata.astraAutoParent='other'
+    const run=await boot()
+    let prompt
+    options.answer=(child,q)=>{prompt=q;return 'В проекте нет такого экрана. Уточните путь.'}
+    await run('book','Продолжай')
+    if(mode==='clean'){
+      assert(prompt?.includes(order),prompt)
+      assert.match(prompt,/noWrite/)
+    }else assert.equal(options.hits,0,mode)
+  }
+})
+
+function mathPool(options){
+  options.catalog=['gpt-6.1-terra','gpt-6.2-sol','gpt-6.3-astra'].map(id=>({
+    id,providerID:'fixture',enabled:true,settings:{baseURL:'http://127.0.0.1:1/v1'},
+    variants:['medium','high','xhigh'].map(id=>({id})),capabilities:{input:['text'],output:['text']},
+    limit:{context:128000,output:8192}}))
+}
+test('a format fallback cannot consume the repair after veto or skip the final review',async t=>{
+  for(const mode of ['fix','duplicate','bad-verdict','second-veto']){
+    const {boot,options}=fixture(t),run=await boot()
+    mathPool(options)
+    let w=0,j=0,repair
+    options.answer=(child,q)=>{
+      if(child.metadata.astraStage==='review'){
+        if(mode==='bad-verdict')return 'fail'
+        if(++j===1||mode==='second-veto')return '{"verdict":"fail","defects":["Проверь расстояние между объектами"]}'
+        return '{"verdict":"pass","defects":[]}'
+      }
+      if(++w===1)return 'Не удалось определить минимум.'
+      if(w===2)return '{"answer":3}'
+      repair=q
+      return mode==='duplicate'?'{"answer":3}':'{"answer":5}'
+    }
+    const result=await run('math','Вычисли длину пути из 7 точек без инструментов. Нужна независимая проверка. Только JSON.')
+    assert.equal(options.hits,mode==='bad-verdict'?3:mode==='duplicate'?4:5,result)
+    if(mode!=='bad-verdict')assert.match(repair,/Проверь расстояние/)
+    if(mode==='fix'){
+      assert.equal(result,'{"answer":5}')
+      assert.notEqual(options.log[3][0],options.log[4][0])
+    }else assert.match(result,/НЕ ПРИНЯТО/)
+  }
+})
+test('reviewer can correct the formulation before a new local minimum is accepted',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  mathPool(options)
+  options.catalog[0].id='gpt-6.1-sol'
+  const reviews=[],prompts=[]
+  options.answer=(child,q)=>{
+    if(child.metadata.astraStage==='review'){
+      reviews.push(q)
+      return reviews.length===1?'{"verdict":"fail","defects":["Не учтено, что C раньше A"]}':'{"verdict":"pass","defects":[]}'
+    }
+    prompts.push(q)
+    return JSON.stringify({items:'ABC',rules:prompts.length===1?[]:[['before','C','A']],weights:[['A','B',1]]})
+  }
+  const answer=await run('arrange','Рассчитай порядок 3 букв ABC. C раньше A. Минимизируй расстояние от A до B, лексикографически первый минимум. Только JSON order cost. Нужна независимая проверка.')
+  assert.equal(reviews.length,2,answer)
+  assert.deepEqual(options.log.filter(([,stage])=>stage==='execution').map(([id])=>id),['gpt-6.2-sol','gpt-6.3-astra'])
+  assert.notEqual(options.log[2][0],options.log[3][0])
+  assert.match(reviews[0],/feasible/)
+  assert.match(prompts[1],/Не учтено/)
+  assert.deepEqual(JSON.parse(answer),{order:'CAB',cost:1})
+})
+test('named project facts survive controller restart, stay out of unrelated chats and never become commands',async t=>{
+  const {boot,store,options}=fixture(t),run=await boot()
+  const answers=await Promise.all(['стиль = шафран','цвет = индиго'].map((pair,i)=>run('set'+i,'Astra: запомни '+pair)))
+  assert(answers.every(a=>a.includes('Сохранено')),JSON.stringify(answers))
+  const again=await boot()
+  assert.match(await again('list','Astra: память'),/шафран[\s\S]*индиго/)
+  assert.equal(options.hits,0)
+  const prompts=[]
+  options.answer=(_,text)=>{prompts.push(text);return 'Перевод'}
+  await again('use','Переведи: house\n@память(стиль)')
+  assert.match(prompts[0],/шафран/)
+  assert.doesNotMatch(prompts[0],/индиго/)
+  await again('other','Переведи: house')
+  assert.doesNotMatch(prompts.at(-1),/шафран|индиго/)
+  assert.match(await again('del','Astra: забудь стиль'),/удалена/)
+  assert.match(await again('missing','Переведи: archive\n@память(стиль)'),/NOTE_MISSING/)
+  assert.equal(options.hits,2)
+  assert(!JSON.stringify([...store].filter(([key])=>key.includes('/research/'))).includes('шафран'))
+})
+test('a slide veto sends only the amendment to the writer and the complete revised deck to review',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  mathPool(options)
+  options.catalog.at(-1).variants.push({id:'max'})
+  const reviews=[],prompts=[]
+  const sections=[1,2,3].map(n=>({heading:'Зал '+n,body:'Этюд '+n}))
+  const element={heading:'Штрих',body:'Последний контур'}
+  options.answer=(child,q)=>{
+    if(child.metadata.astraStage==='review'){
+      reviews.push(q)
+      return reviews.length===1?'{"verdict":"fail","defects":["Слайд 2. Верни образ контура"]}':'{"verdict":"pass","defects":[]}'
+    }
+    prompts.push(q)
+    return JSON.stringify(prompts.length===1?{title:'Свет',sections}:element)
+  }
+  const task='Придумай сложную презентацию для музея фотографий. Разработай полный замысел и драматургию выставки, подробно раскрой тему. Ровно три слайда. Только JSON с ключами title и sections, heading до 24 символов и body до 32 символов. Без инструментов и файлов.'
+  const answer=await run('deck',task)
+  assert.equal(reviews.length,2,answer)
+  assert.match(prompts[1],/^\[ASTRA_SLIDE_V1\]/)
+  assert.match(reviews[1],/Этюд 1.*Последний контур.*Этюд 3/s)
+  assert.deepEqual(JSON.parse(answer),{title:'Свет',sections:[sections[0],element,sections[2]]})
+})
+test('story director contributes the motif and distinct writer and editor both see the full brief',async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  fs.mkdirSync(path.join(options.root,'opencode'))
+  fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),JSON.stringify({maxRequests:3,discover:true,creativeMaxOutput:12288}))
+  mathPool(options)
+  options.catalog[0].id='gpt-6.1-sol'
+  options.catalog.at(-1).variants.push({id:'max'})
+  for(const entry of options.catalog)entry.limit.output=16384
+  const story='Придумай историю-комикс для дизайн-выставки. Нужен полный сюжет из 3 кадров с немым финалом. В кадре 2 Зоя дословно говорит «Смотри!» Покажи, как свет меняет роль тени. Без инструментов и файлов.'
+  const motif='Сложенный веер служит корешком книги и распускается тенями.'
+  const script='1. Веер зажат в книге.\n2. Зоя открывает книгу под лампой. «Смотри!»\n3. Тени птиц расходятся по всей комнате.'
+  const calls=[]
+  options.answer=({metadata:{astraStage:stage}},q)=>{
+    calls.push(q)
+    if(stage==='concept')return motif
+    if(stage==='implementation')return script
+    return JSON.stringify({verdict:'pass',defects:[],basis:[
+      {quote:'Веер зажат в книге',reason:'Книга держит веер до открытия во втором кадре, после чего он расправляется.'},
+      {quote:'Тени птиц',reason:'В финале свет лампы превращает веер в силуэты птиц без реплик.'}]})
+  }
+  const out=await run('motif',story)
+  assert.deepEqual(options.log.map(r=>r[1]),['concept','implementation','review'],out)
+  assert.equal(new Set(options.log.map(r=>r[0])).size,3)
+  assert(calls.every(q=>q.includes(story)))
+  assert(calls[1].includes(motif)&&calls[2].includes(motif)&&calls[2].includes(JSON.stringify(script).slice(1,-1)))
+  assert.deepEqual([...store.values()].find(x=>x?.state==='accepted').selection.program,[{kind:'frames',status:'pass'}])
+  assert(out.includes('Тени птиц')&&!out.includes('НЕ ПРИНЯТО'),out)
+})
+test('a fully matching synthetic stock counter appears in efficiency, one wrong field keeps model review',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  mathPool(options)
+  const task='Сверь синтетические данные для Excel за март 2025. Для ID бери максимальную ревизию, при равенстве последнюю. Затем отбрось VOID и другие месяцы. SALE увеличивает, REF уменьшает оборот. Используй цену операции. Возврат не делает остаток отрицательным. По дате и затем ID. Причины QTY, PRICE, SKU, OVER. Остатки до начала месяца T=2.\n\nID;rev;date;type;sku;qty;price\nX;1;2025-03-15;SALE;T;1;8\n\nТолько JSON с ключами sku, totals и rejected. Поля inc, dec, units, net. Без инструментов.'
+  const line={inc:1,dec:0,units:3,net:8}
+  const good=JSON.stringify({sku:{T:line},totals:line,rejected:[]})
+  let reviews=0
+  options.answer=child=>{
+    if(child.metadata.astraStage!=='review')return options.hits===1?good:good.replace('"units":3','"units":4')
+    reviews++
+    return '{"verdict":"fail","defects":["Неверный остаток"]}'
+  }
+  assert.equal(await run('valid',task),good)
+  assert.equal(options.hits,1)
+  assert.match(await run('bad',task),/НЕ ПРИНЯТО/)
+  assert.equal(reviews,1)
+  const stats=JSON.parse(await run('checks','Astra: эффективность json'))
+  assert.equal(stats.summary.total.stockLocal,1)
+  assert.equal(stats.summary.total.reviews,1)
+})
+test('bounded checks keep the full brief, reject a real mutation and reserve a third reader on uncertainty',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  fs.mkdirSync(path.join(options.root,'opencode'))
+  fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),JSON.stringify({maxRequests:3,discover:true,creativeMaxOutput:12288}))
+  mathPool(options)
+  options.catalog[0].id='gpt-6.1-sol'
+  options.catalog.at(-1).variants.push({id:'max'})
+  for(const entry of options.catalog)entry.limit.output=16384
+  const {events,program,slides,idea,deck}=require('./bounded-fixtures.cjs')
+  const calls=[]
+  let bad=false
+  options.answer=({metadata:{astraStage:stage}},q)=>{
+    calls.push(q)
+    if(stage==='concept')return idea
+    if(stage==='implementation')return JSON.stringify(deck).replace('12 000 ₽',bad?'15 000 ₽':'12 000 ₽')
+    if(stage==='review')return '{"verdict":"fail","defects":["Нарушена арифметика"]}'
+    return bad?program.replace('>=p.rev','>p.rev'):program
+  }
+  assert.equal(await run('events',events),program)
+  assert.equal(options.hits,1)
+  assert(calls[0].includes(events))
+  const out=await run('deck',slides)
+  assert.equal(out,JSON.stringify(deck),JSON.stringify(options.log)+out)
+  assert.equal(options.hits,3)
+  assert(calls[2].includes(slides)&&calls[2].includes(idea))
+  const stats=JSON.parse(await run('checks','Astra: эффективность json'))
+  assert.equal(stats.summary.total.boundedLocal,2)
+  bad=true
+  assert.match(await run('bad-deck',slides),/НЕ ПРИНЯТО/)
+  assert.deepEqual(options.log.slice(-3).map(row=>row[1]),['concept','implementation','review'])
+  assert.equal(new Set(options.log.slice(-3).map(row=>row[0])).size,3)
+  assert.match(await run('bad-program',events),/НЕ ПРИНЯТО/)
+})
+test('a complaint after local program verification restores independent review in a new chat',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  mathPool(options)
+  options.catalog[0].id='gpt-6.1-sol'
+  const {events,program}=require('./bounded-fixtures.cjs')
+  const checks=['skip пропускается сразу','Для open сначала проверяется наличие комнаты',
+    'update учитывает кредит старой брони','close возвращает места и удаляет ключ',
+    'Сортируются только значения newest'].map((evidence,i)=>({id:i+1,ok:true,evidence}))
+  options.answer=c=>c.metadata.astraStage==='review'?JSON.stringify({verdict:'pass',defects:[],checks}):program
+  assert.equal(await run('original',events),program)
+  assert.equal(options.hits,1)
+  options.history=[{type:'user',text:events,id:'message',files:[]},{type:'assistant',id:'done',content:[{type:'text',text:program}]}]
+  options.messageID='fix'
+  await run('original','Нет, неправильно. Переделай.')
+  options.history=[]
+  const plan=JSON.parse(await run('probe','Astra: маршрут '+events))
+  assert.equal(plan.strictQuality,true)
+  assert.equal(plan.conditionalCheck,undefined)
+  const before=options.hits
+  assert.equal(await run('fresh',events),program)
+  assert.equal(options.hits-before,2)
+  assert.equal(options.log.at(-1)[1],'review')
+})
+test('LSP unavailable never invokes an author or another generator',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  const original=process.env.ASTRA_LSP_MODEL
+  delete process.env.ASTRA_LSP_MODEL
+  t.after(()=>{if(original!==undefined)process.env.ASTRA_LSP_MODEL=original})
+  const q='Нарисуй симметричный холл и сохрани как hall.png.\n@lsp'
+  assert.match(await run('diag','Astra: LSP'),/не настроен/)
+  assert.match(await run('latent',q),/LSP_UNAVAILABLE/)
+  assert.match(await run('preview','Astra: маршрут '+q),/LSP_UNAVAILABLE/)
+  assert.equal(options.hits,0)
+})
+test('controller stores a repair operation, reuses it across chats, then revokes after user feedback',{skip:!process.env.ASTRA_FILES_PYTHON},async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  mathPool(options)
+  const order=name=>'Создай файл '+name+'.csv с одной строкой. Колонки Код и Количество, 7 штук. Нужна независимая проверка.'
+  const calls=[]
+  let name='one'
+  options.answer=(c,q)=>{
+    const step=c.metadata.astraStage
+    calls.push({step,q})
+    if(step==='review')return q.includes('["K17",70]')?'{"verdict":"fail","defects":["В ячейке B2 неверное количество PRIVATE-900."]}':'{"verdict":"pass","defects":[]}'
+    if(q.includes('Исправь только замечания'))return '{"value":7}'
+    return JSON.stringify({items:[{names:[name+'.csv'],rows:[['Код','Количество'],['K17',name==='one'?70:7]]}]})
+  }
+  const a=await run('first',order(name))
+  assert.match(a,/выполнено/,a)
+  assert.equal(calls.length,4)
+  assert.match(calls[2].q,/позиции B2/)
+  assert.match(calls[3].q,/\["K17",7\]/)
+  const again=await boot()
+  const entries=JSON.parse(await again('library','Astra: навыки json')).entries
+  assert.deepEqual(entries[0]?.ops,['totals'],JSON.stringify([...store.entries()].filter(x=>x[0].endsWith('samples'))))
+  assert.doesNotMatch(JSON.stringify(entries),/PRIVATE|one.csv|K17/)
+  name='two'
+  assert.match(await again('next',order(name)),/выполнено/)
+  assert.match(calls[4].q,/Пересчитай итог/)
+  assert.doesNotMatch(calls[4].q,/PRIVATE|one.csv/)
+  assert.equal(calls.length,6)
+  options.history=[{type:'user',text:order(name),id:'message',files:[]},{type:'assistant',id:'ok',content:[{type:'text',text:'two.csv'}]}]
+  options.messageID='fix'
+  await again('next','Нет, неправильно.')
+  options.history=[]
+  assert.deepEqual(JSON.parse(await again('revoked','Astra: навыки json')).entries,[])
+})
+test('bounded latent request uses Max, one local render and separate vision review only',{skip:!process.env.ASTRA_FILES_PYTHON},async t=>{
+  const {boot,options,store}=fixture(t),run=await boot()
+  options.catalog=['gpt-6.3-astra','gpt-6.2-sol'].map(id=>({id,providerID:'openai',enabled:true,variants:id.endsWith('astra')?[{id:'max'}]:[],
+    capabilities:{tools:true,input:['text','image'],output:['text']},limit:{context:128000,output:8192}}))
+  options.providers=[{id:'openai'}]
+  options.link={type:'credential',method:'oauth'}
+  options.url='https://api.openai.com/v1/responses'
+  for(const key of ['ASTRA_LSP_MODEL','ASTRA_LSP_PYTHON']){
+    const old=process.env[key]
+    process.env[key]=options.root
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old})
+  }
+  let renders=0
+  globalThis.fixtureLatent=program=>{
+    assert.equal(program.ops[0][0],'mirror')
+    renders++
+    return {data:{image:require('./phone-image.cjs')().toString('base64')},receipt:{device:'cpu',steps:20,ms:90,seed:42,applied:[6]}}
+  }
+  t.after(()=>delete globalThis.fixtureLatent)
+  const q='Нарисуй симметричный холл и сохрани как hall.png.\n@lsp'
+  let valid=false
+  options.answer=(c,prompt)=>{
+    if(c.metadata.astraStage==='concept'){
+      assert.match(prompt,/mirror/)
+      assert.equal(c.model.variant,'max')
+      return JSON.stringify({prompt:'hall',ops:[[valid?'mirror':'exec',6,1,1,10,10,30,30,35]]})
+    }
+    assert.equal(c.metadata.astraStage,'review')
+    assert.match(prompt,/hall\.png/)
+    return '{"verdict":"pass","defects":[]}'
+  }
+  assert.match(await run('bad-lsp',q),/Некорректная программа LSP/)
+  assert.equal(renders,0)
+  valid=true
+  const result=await run('good-lsp',q)
+  assert.match(result,/LSP cpu.*20 шагов.*1 операция/)
+  assert.match(result,/выполнено/)
+  assert.doesNotMatch(result,/неполный|ChatGPT Images/)
+  assert.equal(renders,1)
+  assert.equal(options.hits,3)
+  const done=[...store.values()].find(x=>x.state==='accepted'&&x.selection?.latent)
+  assert.deepEqual(done.selection.latent.applied,[6])
+  assert.equal(done.requests,3)
+  assert.equal(done.tokenBill.complete,true)
+})
+
+test('rule compiler emits only verified totals and an invalid plan restores the whole task with review',async t=>{
+  const {boot,store,options}=fixture(t),run=await boot()
+  mathPool(options)
+  const {task,plan}=require('./program-fixtures.cjs')
+  const good=JSON.stringify(require('../package/project/.opencode/plugins/astra-auto/reconcile.ts').stockCounter(task))
+  let fallback=false
+  const calls=[]
+  options.answer=(c,prompt)=>{
+    calls.push(prompt)
+    if(c.metadata.astraStage==='review')return '{"verdict":"pass","defects":[]}'
+    if(prompt.startsWith('[ASTRA_LEDGER_V1]'))return fallback?'null':JSON.stringify(plan)
+    return good
+  }
+  assert.equal(await run('bound',task),good)
+  assert.equal(calls.length,1)
+  assert.match(calls[0],/^\[ASTRA_LEDGER_V1\]/)
+  assert.ok(!calls[0].includes('unit1;'))
+  const row=[...store.values()].find(x=>x?.state==='accepted')
+  assert.deepEqual(row.selection.program,[{kind:'stock',status:'pass',count:45}])
+  fallback=true
+  assert.equal(await run('fallback',task),good)
+  assert.equal(calls.length,4)
+  assert.ok(calls[2].includes('unit1;'))
+  assert.ok(calls[3].includes('unit1;'))
+})
+
+test('two visual anchors require separate source evidence, otherwise both originals reach the reviewer',async t=>{
+  const {boot,store,options}=fixture(t),run=await boot()
+  mathPool(options)
+  options.catalog.at(-1).variants.push({id:'max'})
+  for(const entry of options.catalog)entry.capabilities.input.push('image')
+  const first=require('./phone-image.cjs')()
+  const second=Buffer.from(first)
+  second[52]^=1 // different fixture bytes, no actual image decoding
+  const files=[first,second].map((image,i)=>({name:i+'.png',mime:'image/png',data:image.toString('base64')}))
+  const task='Сравни дизайн двух экранов. Во вложениях сначала A, затем B. Выбери вариант для витрины, укажи преимущество другого, правку и условие приёмки. Весь ответ до 100 слов. Только текст, без инструментов и файлов.'
+  const observations=['Открыть архив Главная страница города и событие дня','Избранное сегодня Экран меню Лента событий недели']
+  const response='A: «Открыть архив»\nB: «Избранное сегодня»\nВыбираю B. Большая карточка сразу показывает товар и обложку. Крупный заголовок читается целиком. Преимущество A — видно больше работ.\nПравка: поднять кнопку выбора над обложкой.\nПриёмка: кнопка выбора видна целиком без прокрутки.'
+  const seen=[]
+  options.onFiles=input=>seen.push(input.length)
+  options.answer=c=>c.metadata.astraStage==='review'?'{"verdict":"pass","defects":[]}':response
+  t.after(()=>delete globalThis.fixtureScreenReader)
+  globalThis.fixtureScreenReader=async bytes=>observations[bytes.equals(first)?0:1]
+  assert.match(await run('valid',task,files),/Выбираю B/)
+  assert.equal(options.hits,1)
+  const entry=[...store.values()].find(x=>x?.state==='accepted')
+  assert.equal(entry.selection.review,false)
+  assert.equal(entry.trace.at(-1).result,'screens-match')
+  assert.doesNotMatch(JSON.stringify(entry),/страница города|Лента событий/)
+  for(const variant of ['reversed','explicit','missing','failed','duplicate']){
+    globalThis.fixtureScreenReader=variant==='missing'?undefined:async bytes=>{
+      if(variant==='failed')throw Error('test')
+      return observations[Number(bytes.equals(first)===(variant==='reversed'))]
+    }
+    const before=options.hits
+    const out=await run(variant,task+(variant==='explicit'?' Нужна независимая проверка.':''),variant==='duplicate'?[files[0],files[0]]:files)
+    assert.equal(options.hits-before,2,variant+' '+out)
+    assert.equal(options.log.at(-1)[1],'review')
+    assert.deepEqual(seen.slice(-2),[2,2])
+  }
+})
+
+test('a short storyboard keeps Max and escalates the same screenwriter after a concrete veto',async t=>{
+  const {boot,options}=fixture(t),run=await boot()
+  fs.mkdirSync(path.join(options.root,'opencode'))
+  fs.writeFileSync(path.join(options.root,'opencode','astra-auto-policy.json'),JSON.stringify({maxRequests:8,discover:true,creativeMaxOutput:12288}))
+  mathPool(options)
+  options.catalog[0].id='gpt-6.1-sol'
+  options.catalog.at(-1).variants.push({id:'max'})
+  for(const entry of options.catalog)entry.limit.output=16384
+  const story='Придумай историю-комикс для дизайн-выставки. Нужен полный сюжет из 3 кадров с немым финалом. Покажи, как свет меняет роль тени. До 300 слов. Без инструментов и файлов.'
+  const script='1. Веер зажат в книге.\n2. Зоя открывает книгу под лампой.\n3. Тени птиц расходятся по всей комнате.'
+  const writers=[]
+  options.answer=c=>{
+    const stage=c.metadata.astraStage
+    if(stage==='concept')return 'Сложенный веер служит корешком книги и распускается тенями.'
+    if(stage==='implementation'){
+      writers.push(c.model.variant)
+      return writers.length===1?script+' «Смотри!»':script
+    }
+    if(writers.length===1)return '{"verdict":"fail","defects":["В третьем кадре убери реплику. Финал должен быть немым."]}'
+    return JSON.stringify({verdict:'pass',defects:[],basis:[
+      {quote:'Веер зажат в книге',reason:'Книга держит веер до открытия во втором кадре, после чего он расправляется.'},
+      {quote:'Тени птиц',reason:'В финале свет лампы превращает веер в силуэты птиц без реплик.'}]})
+  }
+  const answer=await run('second',story)
+  assert.deepEqual(writers,['medium','high'],answer)
+  assert.deepEqual(options.log.map(r=>r[1]),['concept','implementation','review','implementation','review'])
+  assert.ok(answer.includes(script)&&!answer.includes('НЕ ПРИНЯТО'),answer)
 })

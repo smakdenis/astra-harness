@@ -4,6 +4,7 @@
 type Request={last:string;goal:string;strict?:unknown;expected?:unknown}
 const ru=/^(?:пожалуйста,? |теперь |в ответе |в ответ |мне )*(?:(?:верни|выведи|покажи|пришли|дай|отправь|напиши|предоставь|нужен) )?(?:(?:только|ровно|исключительно) (?:один |1 )?(?:markdown[- ]?)?блок (?:кода|с кодом)|только код (?:в одном блоке|одним блоком)|один блок кода (?:без пояснений|без лишнего текста))(?![\p{L}\d])/iu
 const en=/^(?:please,? )?(?:(?:return|output|provide|give(?: me)?|send|respond with|reply with|show) )?(?:(?:(?:only|exactly) (?:a single |one |a |1 )?|a single )(?:fenced )?(?:markdown )?code block|(?:one |1 )?(?:fenced )?(?:markdown )?code block only)\b/iu
+const languageFence=/^(?:верни|выведи|покажи|пришли) (?:целиком |только |ровно )?один (?:js|javascript|ts|typescript|python|html|css|sql)[ -]блок(?![\p{L}\d])/iu
 const prose=/(?:^|[\s,])(?:поясни|объясни|опиши|добавь (?:текст|объяснение|пояснение|описание)|explain|add (?:an? )?(?:explanation|paragraph)|describe)(?!\p{L})/iu
 function asksForProse(text:string){
   return prose.test(text.replace(/(?:\b(?:do not|don['’]t|never)|(?<!\p{L})не) (?:explain|describe|add|поясняй|объясняй|описывай|добавляй)(?!\p{L})/giu," "))
@@ -17,7 +18,7 @@ function directive(raw:string){
   let required=false
   for(const clause of clauses){
     const text=clause.trim().replace(/\s+/gu," ")
-    const request=ru.exec(text)??en.exec(text)
+    const request=ru.exec(text)??en.exec(text)??languageFence.exec(text)
     if(request)required=true
     if(required&&asksForProse(text.slice(request?.[0].length??0)))required=false
   }

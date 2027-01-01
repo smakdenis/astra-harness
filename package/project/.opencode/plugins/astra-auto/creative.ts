@@ -134,7 +134,8 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   const nameOnly=naming.test(x)&&!/(?:концепци|дизайн|интерьер|фасад|visual|concept).{0,80}(?:названи|слоган|name|slogan)/iu.test(x)
   const arrival=rules.entry==="broad"?/вход|\bentrance\b/iu.test(x):rules.entry==="scoped"&&entry.test(x)&&!utility.test(x)
   const freeIdea=/^(?:придумай (?:что[- ](?:нибудь|то)|чего[- ]нибудь)|пофантазируй|удиви меня|surprise me|use your imagination)(?!\p{L})/iu.test(x)
-  const domain=nameOnly?"ideas":story.test(x)?"story":(space.test(x)||arrival)?"space":visual.test(x)||designingSite||/^сделай (?:красиво|красивее)(?!\p{L})/iu.test(x)?"visual":ideas.test(x)||freeIdea?"ideas":undefined
+  const authored=/^(?:сочини|напиши|придумай|создай|разработай|сделай)\s+[^.!?\n]{0,55}(?:притч[уа]|сказку|поэму|стихотворение|манифест|авторск[а-яё]+ статью|цепляющее вступление|рекламный текст|дизайн дашборда|оригинальную подпись)|^(?:compose|write|create|design)\s+[^.!?\n]{0,50}\b(?:poem|fable|manifesto|ad copy|short story|dashboard design)\b/iu.test(x)
+  const domain=nameOnly?"ideas":story.test(x)?"story":(space.test(x)||arrival)?"space":visual.test(x)||designingSite||/^сделай (?:красиво|красивее)(?!\p{L})/iu.test(x)?"visual":ideas.test(x)||freeIdea||authored?"ideas":undefined
   if((engineering.test(x)||/[Аа]рхитектур.{0,24}ПО(?!\p{L})/u.test(x))&&!artSubject.test(x)&&!/(?:графическ|визуальн|интерфейс|\b(?:ui|ux)\b)/iu.test(x))return {...base,implementation:build||undefined}
   if(!domain&&!(prior&&(expressive||original)))return base
   const d=domain??prior!.domain
@@ -146,7 +147,7 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   const critique=/^(?:сравни|оцени|сопоставь|разбери|проанализируй|compare|evaluate|critique)\s/iu.test(x)&&
     /дизайн|айдентик|композиц|палитр|типограф|мудборд|визуальн|интерьер|фасад|планировк|лобби|вестибюл|зонирован|\b(?:designs?|visual|layouts?|interiors?|facades?|lobby|floor plans?)\b/iu.test(x)&&
     !/стоимост|смет|бюджет|цен[ауые]|договор|сроки|расход|площад|\b(?:price|cost|budget|contract)\b/iu.test(x)
-  const creative=freeIdea||designingSite||/^(?:сгенер(?:ируй|ить|и)|сделай|создай|нарисуй|придумай).{0,80}(?:комикс|раскадровк|картин(?:к|ок)|изображени)/iu.test(x)||critique||nominal||creativeVerb.test(x)||expressive||original&&!!prior||
+  const creative=authored||freeIdea||designingSite||/^(?:сгенер(?:ируй|ить|и)|сделай|создай|нарисуй|придумай).{0,80}(?:комикс|раскадровк|картин(?:к|ок)|изображени)/iu.test(x)||critique||nominal||creativeVerb.test(x)||expressive||original&&!!prior||
     /^(?:уникальная архитектурная|сложная визуальная|нестандартные решения)/iu.test(x)||/глубок.{0,14}переосмысл|нестандартн.{0,20}решени/iu.test(x)||
     /^(?:концепция|brainstorm|art direction)(?!\p{L})/iu.test(x)
   if(!creative||build&&!designingSite&&!newDesign.test(x)&&!original&&!expressive)return {...base,implementation:build||undefined}

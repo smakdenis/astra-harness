@@ -114,10 +114,16 @@ export function correctionKey(session:string,turn:string,text:string){
 // Date the revocation at the correction, not at the original answer. A
 // later run of approvals must not hide a complaint from an older chat.
 export function revokeRecords(rows:Sample[],turn:string){
-  const original=rows.findLast(r=>r?.depth?.turn===turn)
-  if(!original?.depth)return
-  const latest=rows.findLast(r=>r?.depth?.key===original.depth!.key)
-  return rows.map(r=>r!==original&&r!==latest?r:{...r,
+  const original=rows.findLast(r=>r?.depth?.turn===turn||r?.reviewed?.turn===turn||r?.quality?.turn===turn||r?.skill?.turn===turn)
+  if(!original)return
+  const latest=original.depth&&rows.findLast(r=>r?.depth?.key===original.depth!.key)
+  const quality=original.quality&&rows.findLast(r=>r?.quality?.key===original.quality!.key)
+  const skill=original.skill&&rows.findLast(r=>r?.skill?.scope===original.skill!.scope)
+  const route=original.reviewed
+  const peer=route?.scope&&rows.findLast(r=>r?.reviewed?.scope===route.scope&&r.reviewed.author===route.author)
+  return rows.map(r=>r!==original&&r!==latest&&r!==peer&&r!==quality&&r!==skill?r:{...r,
+    ...(r===skill?{skill:{...r.skill!,event:"stop" as const}}:{}),
+    ...(r===quality?{quality:{...r.quality!,event:"correction" as const}}:{}),
     depth:r===latest?{...r.depth!,revoked:true as const}:r.depth,
-    ...(r===original&&r.reviewed?{reviewed:{...r.reviewed,outcome:"withdraw" as const}}:{})})
+    ...((r===original||r===peer)&&r.reviewed?{reviewed:{...r.reviewed,outcome:"withdraw" as const}}:{})})
 }

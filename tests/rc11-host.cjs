@@ -43,6 +43,7 @@ async function main(){
     XDG_DATA_HOME:path.join(home,'data'),OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',
     OPENCODE_DISABLE_FREE_MODELS:'1',OPENCODE_MODELS_URL:'http://127.0.0.1:1'}
   for(const name of ['SystemRoot','WINDIR','TEMP','TMP','ASTRA_FILES_PYTHON'])if(process.env[name])env[name]=process.env[name]
+  if(process.argv.includes('--learn-skill'))delete env.ASTRA_BENCH_TRACE
   const policy=(maxRequests=4,off=alternate)=>fs.writeFile(path.join(config,'astra-auto-policy.json'),
     JSON.stringify({localProviders:['fixture'],maxRequests,maxOutput:1024,disabledModels:['fixture/'+off]}))
   let host,base,mode,overlap
@@ -57,6 +58,66 @@ async function main(){
       names:(body.tools??[]).map(t=>t.function.name),results:JSON.stringify(body.messages.filter(m=>m.role==='tool')),
       tools:body.tools?.length??0,response:res}
     calls.push(call)
+    if(mode==='empty-review'){
+      if(stage!=='review')return reply(call,'Дом')
+      if(calls.length===2){
+        res.writeHead(200,{'content-type':'text/event-stream'})
+        return res.end('data: '+JSON.stringify({id:'cut',object:'chat.completion.chunk',created:123,model:call.model,
+          choices:[{index:0,delta:{role:'assistant'},finish_reason:null}]})+'\n\n')
+      }
+      return reply(call,'{"verdict":"pass","defects":[]}')
+    }
+    if(mode.startsWith('lesson-')){
+      const id=mode.slice(7),name=id+'.csv'
+      if(prompt.includes('Сверь готовое содержимое')){
+        await assert.rejects(fs.stat(path.join(project,name)),{code:'ENOENT'})
+        const veto=id==='first'&&calls.length===2
+        return reply(call,veto?'{"verdict":"fail","defects":["В ячейке B2 неверное количество PRIVATE-900."]}':'{"verdict":"pass","defects":[]}')
+      }
+      if(prompt.includes('по позиции B2'))return reply(call,'{"value":7}')
+      const number=calls.length===1&&id!=='next'?70:7
+      return reply(call,JSON.stringify({items:[{names:[name],rows:[['Код','Количество'],['K17',number]]}]}))
+    }
+    if(mode==='memo-repair'){
+      const review=prompt.includes('Сверь готовое содержимое')
+      if(review){
+        await assert.rejects(fs.stat(path.join(project,'memo.md')),{code:'ENOENT'})
+        return reply(call,/Штук 7(?!\d)/u.test(prompt)?'{"verdict":"pass","defects":[]}':
+          '{"verdict":"fail","defects":["В отчёте количество должно быть 7, а не 70."]}')
+      }
+      const text=prompt.includes('Исправь только замечания')?'Штук 7':'Штук 70'
+      return reply(call,JSON.stringify({items:[{names:['memo.md'],text}]}))
+    }
+    if(mode.startsWith('sheet-repair-')){
+      const variant=mode.slice('sheet-repair-'.length),name='repair-'+variant+'.xlsx'
+      const review=call.sheetReview=prompt.includes('Сверь готовое содержимое')
+      const n=calls.filter(c=>c.sheetReview===review).length
+      if(review){
+        if(variant==='malformed')return reply(call,'{"verdict":"fail","defects":[]}')
+        if(variant==='occupied')await fs.writeFile(path.join(project,name),'external workbook placeholder')
+        return reply(call,variant==='ok'&&n===2?'{"verdict":"pass","defects":[]}':
+          '{"verdict":"fail","defects":["В строке K-17 должно быть 7, проверь количество."]}')
+      }
+      const quantity=n===1||variant==='same'?70:variant==='veto'?73:7
+      return reply(call,JSON.stringify({items:[{names:[name],rows:[['Код','Штук'],['K-17',quantity]]}]}))
+    }
+    if(mode==='session-isolation'){
+      const tags=[...new Set(prompt.match(/CASE-[ABCD]/gu)??[])]
+      assert.equal(tags.length,1,'mixed or missing project context')
+      call.tag=tags[0]
+      call.review=prompt.includes('Сверь готовое содержимое')
+      const name=/CASE-[AB]/u.test(call.tag)?'shared.txt':'race.txt'
+      const verdict='{"verdict":"pass","defects":[]}'
+      if(call.tag==='CASE-A')return // The test interrupts this stalled stream.
+      if(call.tag==='CASE-B'){
+        if(call.review)return reply(call,verdict)
+        return // The test releases this after the other session has closed.
+      }
+      const race=calls.filter(c=>/^CASE-[CD]$/.test(c.tag??"")&&c.review===call.review)
+      if(race.length===2)for(const peer of race)reply(peer,call.review?verdict:
+        JSON.stringify({items:[{names:[name],text:peer.tag}]}))
+      return
+    }
     if(mode==='delivery25'||mode==='veto25'){
       if(prompt.includes('Сверь готовое содержимое'))return reply(call,mode==='delivery25'?
         '{"verdict":"pass","defects":[]}':'{"verdict":"fail","defects":["Неверный текст"]}')
@@ -172,6 +233,133 @@ async function main(){
     base='http://127.0.0.1:'+hostPort
     host=spawn(bin,['serve','--hostname','127.0.0.1','--port',String(hostPort)],{cwd:project,env,stdio:'ignore'})
     await until(()=>api('/api/info').then(()=>true,()=>false),'OpenCode failed to start')
+    if(process.argv.includes('--empty-review')){
+      const answer=await prompt('empty-review','Переведи: house. Нужна независимая проверка.')
+      assert.equal(calls.length,3,answer)
+      assert.deepEqual(calls.map(x=>x.stage),['other','review','review'])
+      assert.equal(calls[1].route,calls[2].route)
+      assert.equal(calls[1].prompt,calls[2].prompt)
+      assert.match(answer,/выполнено/)
+      const trace=JSON.parse(await fs.readFile(traceFile,'utf8'))
+      assert.equal(trace.requests,3)
+      assert.equal(trace.complete,false)
+      console.log('EMPTY_REVIEW_OK one author, two identical review inputs, incomplete cost')
+      return
+    }
+    if(process.argv.includes('--learn-skill')){
+      const order=id=>'Создай файл '+id+'.csv с одной строкой. Колонки Код и Количество, 7 штук. Нужна независимая проверка.'
+      assert.match(await prompt('lesson-first',order('first')),/выполнено/)
+      assert.equal(calls.length,4)
+      assert.match(calls[2].prompt,/по позиции B2/)
+      for(const id of ['first','next','control']){
+        if(id==='next'){
+          const result=await prompt('report','Astra: навыки json')
+          assert.equal(calls.length,0)
+          assert.deepEqual(JSON.parse(result).entries[0].ops,['totals'])
+        }
+        if(id!=='first'){
+          const checks=id==='control'?' Ровно 1 строка данных. Сумма столбца «Количество» равна 7.':''
+          const answer=await prompt('lesson-'+id,order(id)+checks)
+          assert.match(answer,/выполнено/,answer)
+          assert.equal(calls.length,id==='next'?2:3)
+          assert.match(calls[0].prompt,/Пересчитай итог/)
+          assert.doesNotMatch(calls[0].prompt,/PRIVATE|first\.csv/)
+          if(checks)assert.match(calls[1].prompt,/Неверная сумма столбца/)
+        }
+        const file=await fs.readFile(path.join(project,id+'.csv'),'utf8')
+        assert.match(file,/K17[,;]7\s*$/)
+      }
+      assert.deepEqual(JSON.parse(await prompt('report','Astra: навыки json')).entries,[])
+      assert.equal(calls.length,0)
+      console.log('SKILL_OK first 4 requests, next 2, local sum veto 3, no original data in advice, readback OK')
+      return
+    }
+    if(process.argv.includes('--xlsx-review-repair')){
+      assert(process.env.ASTRA_FILES_PYTHON,'Use the test Python for XLSX delivery')
+      for(const [kind,count] of [['ok',4],['same',3],['veto',4],['malformed',2],['budget',2],['occupied',2]]){
+        await policy(kind==='budget'?3:4)
+        const name='repair-'+kind+'.xlsx'
+        const answer=await prompt('sheet-repair-'+kind,'Создай Excel-файл '+name+
+          ' с колонками Код и Штук. Одна строка K-17, 7 штук. Число без формул. Нужна независимая проверка.')
+        assert.equal(calls.length,count,JSON.stringify({kind,answer}))
+        assert(calls.every(c=>c.tools===0))
+        if(count>2){
+          assert.match(calls[2].prompt,/Исправь только замечания/)
+          assert.match(calls[2].prompt,/должно быть 7/)
+        }
+        const output=path.join(project,name)
+        if(kind==='ok'){
+          assert.match(answer,/Astra Auto · выполнено/)
+          assert.notEqual(calls[0].model,calls[1].model)
+          assert.notEqual(calls[2].model,calls[3].model)
+          const {execFileSync}=require('node:child_process')
+          execFileSync(process.env.ASTRA_FILES_PYTHON,['-c',
+            'import openpyxl,sys; assert list(openpyxl.load_workbook(sys.argv[1]).active.values)==[("Код","Штук"),("K-17",7)]',output])
+        }else{
+          assert.match(answer,/НЕ ПРИНЯТО/)
+          if(kind==='occupied')assert.equal(await fs.readFile(output,'utf8'),'external workbook placeholder')
+          else await assert.rejects(fs.stat(output),{code:'ENOENT'})
+        }
+      }
+      const memo=await prompt('memo-repair','Создай файл memo.md с кратким отчётом по поставке 7 штук. Нужна независимая проверка.')
+      assert.match(memo,/Astra Auto · выполнено/)
+      assert.equal(calls.length,4)
+      assert.match(calls[2].prompt,/должно быть 7/)
+      assert.notEqual(calls[2].model,calls[3].model)
+      assert.equal((await fs.readFile(path.join(project,'memo.md'),'utf8')).trim(),'Штук 7')
+      console.log('MEMO_REVIEW_REPAIR_OK rejected draft never written, corrected bytes verified')
+      console.log('XLSX_REVIEW_REPAIR_OK correction checked before one publication; identical, second veto, invalid verdict, budget and collision stopped')
+      return
+    }
+    if(process.argv.includes('--concurrent-sessions')){
+      assert(process.env.ASTRA_FILES_PYTHON,'Use the test Python for native document delivery')
+      mode='session-isolation'
+      const other=path.join(home,'other-project')
+      await fs.cp(path.join(source,plugin),path.join(other,plugin),{recursive:true})
+      await fs.writeFile(path.join(other,'opencode.jsonc'),JSON.stringify(shipped))
+      const create=async(directory)=>(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},
+        location:{directory}})).data.id
+      const send=(id,text,delivery)=>api('/api/session/'+id+'/prompt',{text,...(delivery?{delivery}:{})})
+      const history=async id=>(await api('/api/session/'+id+'/context')).data
+      const answers=rows=>rows.filter(r=>r.type==='assistant').map(r=>r.content.filter(p=>p.type==='text').map(p=>p.text).join(''))
+      const complete=async id=>{
+        await api('/api/experimental/session/'+id+'/wait',{})
+        return history(id)
+      }
+      const a=await create(project), b=await create(other)
+      await Promise.all([send(a,'Сгенерируй файл shared.txt. Текст — CASE-A'),send(b,'Сгенерируй файл shared.txt. Текст — CASE-B')])
+      await until(()=>calls.some(c=>c.tag==='CASE-A')&&calls.some(c=>c.tag==='CASE-B'),'both independent chats must be in flight')
+      const left=calls.find(c=>c.tag==='CASE-A'),right=calls.find(c=>c.tag==='CASE-B')
+      assert(!left.response.headersSent&&!right.response.headersSent)
+      await send(b,'Astra: проверить','queue')
+      assert.equal((await api('/api/session/'+a+'/interrupt',{})).interrupted,true)
+      await until(()=>left.response.destroyed,'the interrupted session left its request open')
+      assert(!right.response.destroyed,'interrupt escaped the parent session')
+      reply(right,JSON.stringify({items:[{names:['shared.txt'],text:'CASE-B'}]}))
+      await until(async()=>answers(await history(b)).length===2,'queued verification did not finish')
+      const done=await complete(b),texts=answers(done)
+      assert.match(texts[0],/выполнено/)
+      assert.match(texts[1],/сверены/)
+      assert.equal(done.filter(r=>r.type==='user').length,2)
+      assert.equal(await fs.readFile(path.join(other,'shared.txt'),'utf8'),'CASE-B')
+      await assert.rejects(fs.stat(path.join(project,'shared.txt')),{code:'ENOENT'})
+      await complete(a)
+      assert.deepEqual(calls.map(c=>c.tag).sort(),['CASE-A','CASE-B','CASE-B'])
+      assert(calls.every(c=>c.tools===0))
+      console.log('CONCURRENT_CHATS_OK same filename, scoped cancel, queued local verification, no cross-project context or writes')
+
+      calls.length=0
+      const c=await create(other),d=await create(other)
+      await Promise.all([send(c,'Сгенерируй файл race.txt. Текст — CASE-C'),send(d,'Сгенерируй файл race.txt. Текст — CASE-D')])
+      const results=(await Promise.all([complete(c),complete(d)])).map(r=>answers(r).at(-1))
+      assert.equal(results.filter(s=>/Astra Auto · выполнено/.test(s)).length,1,JSON.stringify(results))
+      assert.equal(results.filter(s=>/НЕ ПРИНЯТО/.test(s)).length,1,JSON.stringify(results))
+      assert.equal(await fs.readFile(path.join(other,'race.txt'),'utf8'),/выполнено/.test(results[0])?'CASE-C':'CASE-D')
+      assert.equal(calls.length,4)
+      assert(calls.every(c=>!c.tools))
+      console.log('CONCURRENT_OUTPUT_OK simultaneous verified drafts for one path, exactly one exclusive publication')
+      return
+    }
     assert.equal((await prompt('local','Вычисли: 7 × 12')).trim(),'84')
     assert.equal(calls.length,0)
     assert.match(await prompt('audit','Astra: самотест'),/30 сценариев · 0 генераций/)

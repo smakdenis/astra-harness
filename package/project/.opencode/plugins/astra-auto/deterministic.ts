@@ -319,3 +319,68 @@ export function deterministic(q:string):string|undefined{
   }
   return fixedPoint(text,rounding,integer,numeric)??percentages(text,rounding,integer)
 }
+
+// A bounded linear arrangement problem. The worker describes the instance,
+// never executable code. Optimality applies only to that instance, so an
+// independent reviewer must still check its meaning against every user turn.
+export function linearMinimum(input:unknown){
+  if(!row(input)||Object.keys(input).length!==3)return
+  const {items,rules,weights}=input
+  if(typeof items!=="string"||!/^[A-Z]{2,9}$/.test(items)||
+     new Set(items).size!==items.length||!Array.isArray(rules)||rules.length>32||
+     !Array.isArray(weights)||!weights.length||weights.length>36)return
+  const ids=[...items].sort(),n=ids.length
+  const position=new Int8Array(n),order=new Int8Array(n)
+  const checks:(()=>boolean)[]=[]
+  for(const rule of rules){
+    if(!Array.isArray(rule))return
+    const [op,left,right,limit]=rule
+    if(typeof left!=="string"||!ids.includes(left))return
+    const a=ids.indexOf(left)
+    if(op==="in"){
+      if(rule.length!==3||!Array.isArray(right)||right.length<1||right.length>n||
+         !right.every(x=>natural(x)&&x>=1&&x<=n))return
+      checks.push(()=>right.includes(position[a]))
+      continue
+    }
+    if(typeof right!=="string"||!ids.includes(right)||right===left)return
+    const b=ids.indexOf(right)
+    if(op==="before"&&rule.length===3)checks.push(()=>position[a]<position[b])
+    else if(rule.length===4&&natural(limit)&&limit<=2*n){
+      if(op==="minGap")checks.push(()=>Math.abs(position[a]-position[b])>=limit)
+      else if(op==="maxGap")checks.push(()=>Math.abs(position[a]-position[b])<=limit)
+      else if(op==="sumNot")checks.push(()=>position[a]+position[b]!==limit)
+      else return
+    }else return
+  }
+  const terms:[number,number,number][]=[]
+  for(const term of weights){
+    if(!Array.isArray(term)||term.length!==3)return
+    const [a,b,w]=term
+    if(!ids.includes(a)||!ids.includes(b)||a===b||!natural(w)||w<1||w>1000000)return
+    terms.push([ids.indexOf(a),ids.indexOf(b),w])
+  }
+  let feasible=0,minimum=Infinity,first=""
+  function visit(depth:number){
+    if(depth===n){
+      for(const check of checks)if(!check())return
+      feasible++
+      let total=0
+      for(const [a,b,w] of terms)total+=w*Math.abs(position[a]-position[b])
+      // Visiting alphabetically makes the first minimizer the tie winner.
+      if(total<minimum){
+        minimum=total
+        first=Array.from(order,k=>ids[k]).join("")
+      }
+      return
+    }
+    for(let i=0;i<n;i++)if(!position[i]){
+      position[i]=depth+1
+      order[depth]=i
+      visit(depth+1)
+      position[i]=0
+    }
+  }
+  visit(0)
+  if(feasible)return {answer:JSON.stringify({order:first,cost:minimum}),feasible,instance:{items,rules,weights}}
+}

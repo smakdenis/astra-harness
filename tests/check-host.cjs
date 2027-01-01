@@ -30,6 +30,8 @@ try{
  run(process.execPath,[path.join(root,'tests/auto-host.cjs')],{timeout:600000,env:{...process.env,OPENCODE_BIN:bin}})
  // End-to-end suite includes deliberate timeouts, restarts and background jobs.
  run(process.execPath,[path.join(root,'tests/rc7-host.cjs')],{timeout:1200000,env:{...process.env,OPENCODE_BIN:bin}})
+ run(process.execPath,[path.join(root,'tests/rc7-host.cjs'),'--native-long-context'],{env:{...process.env,OPENCODE_BIN:bin}})
+ run(process.execPath,[path.join(root,'tests/rc7-host.cjs'),'--local-image-compaction'],{env:{...process.env,OPENCODE_BIN:bin}})
  // Each cut gets a fresh OpenCode profile and an isolated local provider.
  for(const cut of ['empty','partial','patch','full','shutdown','csv','source','prefix','replaced','link','deleted','deny','cancel','drift','veto',
    'double','double-full','double-shutdown','double-cancel','double-source','double-rollback',
@@ -42,6 +44,11 @@ try{
    run(process.execPath,[path.join(root,'tests/rc7-host.cjs'),'--restart-bundle='+cut],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/rc10-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/rc11-host.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
+ run(process.execPath,[path.join(root,'tests/rc11-host.cjs'),'--empty-review'],{env:{...process.env,OPENCODE_BIN:bin}})
+ if(process.env.ASTRA_FILES_PYTHON)
+   run(process.execPath,[path.join(root,'tests/rc11-host.cjs'),'--concurrent-sessions'],{env:{...process.env,OPENCODE_BIN:bin}})
+ if(process.env.ASTRA_FILES_PYTHON)
+   run(process.execPath,[path.join(root,'tests/rc11-host.cjs'),'--xlsx-review-repair'],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,[path.join(root,'tests/auto-ws.cjs')],{env:{...process.env,OPENCODE_BIN:bin}})
  run(process.execPath,['--test',path.join(root,'tests/paired-bench.test.cjs')],{timeout:600000,env:{...process.env,OPENCODE_BIN:bin,ASTRA_TEST_METER:process.env.ASTRA_TEST_METER||home}})
  // End-to-end scoring and route receipts for all three arms. No live models.
