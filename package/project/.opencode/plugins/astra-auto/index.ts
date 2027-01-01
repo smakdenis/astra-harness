@@ -1,7 +1,7 @@
 import {proPayload,proPlan,restoredProBrief,verifyPro,type ProResult} from "./pro-review"
 import {planLayout} from "./layout"
 import {isDeepStrictEqual} from "node:util"
-import {stockProof,shortScript,specialistFormat,unwrapResult} from "./core"
+import {stockProof,shortScript,specialistFormat,unwrapResult,taskHistory} from "./core"
 import {boundedPlan,commonJSProblem,deckIdea,fitDecision} from "./bounded-review"
 import {screenProof,screenGuide,creativeChecks,stockJob,LEDGER,executeLedger,verifyProgram,type RunProof} from "./program"
 import {documentChecks,learnSkill,library,patchPlan,recipe,skillAdvice,skillScope,type Op} from "./skills"
@@ -68,7 +68,7 @@ function projectDiscovery(directory:string,task:Task,texts:string[]){
 }
 const templateNote="Внешний шаблон SKILL.md недоступен и не использован."
 // RC.25 and RC.26 image receipts use the same path, stamp and delivery checks.
-const compatibleOrder=(v:unknown)=>v===VERSION||v==="2.4.0-rc.2"||v==="2.4.0-rc.1"||v==="2.3.0-rc.2"||v==="2.3.0-rc.1"||v==="2.2.0-rc.3"||v==="2.2.0-rc.2"||v==="2.2.0-rc.1"||v==="2.1.0-rc.29"||v==="2.1.0-rc.28"||v==="2.1.0-rc.27"||v==="2.1.0-rc.26"||v==="2.1.0-rc.25"
+const compatibleOrder=(v:unknown)=>v===VERSION||v==="2.4.0-rc.3"||v==="2.4.0-rc.2"||v==="2.4.0-rc.1"||v==="2.3.0-rc.2"||v==="2.3.0-rc.1"||v==="2.2.0-rc.3"||v==="2.2.0-rc.2"||v==="2.2.0-rc.1"||v==="2.1.0-rc.29"||v==="2.1.0-rc.28"||v==="2.1.0-rc.27"||v==="2.1.0-rc.26"||v==="2.1.0-rc.25"
 const AUTO_AGENT="astra-auto", WORKER="astra-worker"
 const deny={action:"*",resource:"*",effect:"deny" as const}
 const singleEdit=/(?:^|[\s,])(?:один|1|one|a single)\s+(?:edit|patch)(?:\s+(?:или|or)\s+(?:edit|patch))?(?=\s*(?:[.,!;?\n]|$))/iu
@@ -281,7 +281,7 @@ const healthAPI=Rpc.define({id:"astra-health",methods:{
 const quotaAPI=Rpc.define({id:"team-quota",methods:{
     availability:{
       input:{type:"object",properties:{provider:{type:"string"}},required:["provider"],additionalProperties:false},
-      output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
+      output:{type:"object",properties:{status:{type:"string"},tight:{type:"boolean"}},required:["status"],additionalProperties:false},
     },
 },events:{}})
 const labCommand=/^(?:astral?(?: harness)?|астрал?)\s*:\s*(исследование|research|статистика|stats|эффективность(?:\s+json)?|efficiency(?:\s+json)?)$/iu
@@ -643,10 +643,11 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     const isolated=!!process.env.ASTRA_BENCH_TRACE&&process.env.ASTRA_PAIR_CHATGPT_ONLY==="1"
     return inspect({models:isolated?models.data.filter(m=>m.providerID==="openai"):models.data,providers:providers.data,cooldown,
       connection:async provider=>ctx.integration.connection.active((provider.integrationID??provider.id) as any),
-      quota:async provider=>{
+      checkOpenAI:!!p.specialistRouting,quota:async provider=>{
         const row=await ctx.rpc(quotaAPI).availability({provider},{signal:AbortSignal.timeout(7500)})
         return row&&typeof row==="object"&&"status" in row&&typeof row.status==="string"&&
-          ["ready","unconfirmed","cooldown","disconnected","reserve"].includes(row.status)?row.status:"unavailable"
+          ["ready","unconfirmed","cooldown","disconnected","reserve","unknown"].includes(row.status)?
+          row.status==="ready"&&"tight" in row&&row.tight===true?"tight":row.status:"unavailable"
       }
     },p,full)
   }
@@ -3182,24 +3183,24 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // A resumed review must see the same finished geometry and original brief.
     let reviewSource=input.text
     if(input.text.startsWith(LEDGER)){
-      const reference=earlier.length===1&&(prior.version===VERSION||prior.version==="2.4.0-rc.2")&&!files.length?stockProof(original,p):undefined
+      const reference=earlier.length===1&&(prior.version===VERSION||prior.version==="2.4.0-rc.3"||prior.version==="2.4.0-rc.2")&&!files.length?stockProof(original,p):undefined
       const plan=reference&&stockJob(original.last,reference,true).compile
       const full=plan&&plan.prompt===input.text&&executeLedger(plan,answer)
       if(!full||!isDeepStrictEqual(parseDistinct(full),reference))return errorText("Не удалось восстановить проверенный расчёт из исходного журнала.")
       answer=full
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1")&&input.text.startsWith("[ASTRA_SLIDE_V1]\n")){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.3"||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1")&&input.text.startsWith("[ASTRA_SLIDE_V1]\n")){
       const rebuilt=assembleSlide(original,input.text,answer)
       if(!rebuilt||deckProblem(original,rebuilt))return errorText("Не удалось подтвердить полный комплект слайдов.")
       answer=rebuilt
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29")&&codeOnly(original)&&restoredProBrief(input.text,original.last)==="examples"){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.3"||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29")&&codeOnly(original)&&restoredProBrief(input.text,original.last)==="examples"){
       answer=proPayload(answer).answer
       reviewSource=original.last
     }
-    if((prior.version===VERSION||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29"||prior.version==="2.1.0-rc.28")&&input.text.includes("[[LAYOUT ")&&meritDomain(original)==="design"){
+    if((prior.version===VERSION||prior.version==="2.4.0-rc.3"||prior.version==="2.4.0-rc.2"||prior.version==="2.4.0-rc.1"||prior.version==="2.3.0-rc.2"||prior.version==="2.3.0-rc.1"||prior.version==="2.2.0-rc.3"||prior.version==="2.2.0-rc.2"||prior.version==="2.2.0-rc.1"||prior.version==="2.1.0-rc.29"||prior.version==="2.1.0-rc.28")&&input.text.includes("[[LAYOUT ")&&meritDomain(original)==="design"){
       const layout=planLayout(original.last)
       if(layout&&(restoredProBrief(input.text,original.last,layout)==="layout"||
         input.text.startsWith(layout.hint+"\n\n")&&input.text.slice(layout.hint.length).trimStart().startsWith(original.last))){
@@ -4244,7 +4245,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
     // cannot be dropped or turned into malformed JSON by text clipping.
     const begin=summary?1:0
     const extras=material.slice(historyEnd,-1).reduce((n,m)=>n+m.text.length,0)
-    const selected=fitHistory(material.slice(begin,historyEnd),task.last,Math.max(2000,16000-extras))
+    const selected=taskHistory(material.slice(begin,historyEnd),task,Math.max(2000,16000-extras))
     material.splice(begin,historyEnd-begin,...selected)
     // The marker is user-authored. It cannot grant tools, select a provider
     // or change classification. A follow-up can keep the original selection
@@ -4853,13 +4854,15 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
       }else if(concept){
         r.candidate=concept.candidate;r.task=concept.task;r.phase="concept"
         try{
+          const conceptLimit=site?.jointReview?140:site?200:
+            p.specialistRouting&&singleBrief&&task.bytes<=4096&&!task.fullLog?120:400
           const draft=await runChild(parent,r,deck?.idea??"Этап концепции. "+(focus==="story"?
             "Ты режиссёр. До 45 слов. Дай одну неожиданную зримую деталь, две разумные несовместимые цели героев, действие выбора и его немое последствие. Без раскадровки. Бриф:\n"+JSON.stringify(material):
             site&&shortConcept(task.last)?
             "Верни ровно одно короткое предложение для пользователя о конкретном визуальном замысле сайта. До 25 слов, без заголовка, перечисления вариантов, разметки и технического задания. Дальше только данные.\n"+JSON.stringify(material):
             site?.jointReview&&singlePageBrief(task.goal)?
             "Арт-директор. Дай один небанальный визуальный замысел до 100 слов. Определи узнаваемый приём, ритм, типографику, композицию на телефоне и десктопе, критерий удобства. Не повторяй ТЗ. Без кода и действий. Далее данные.\n"+JSON.stringify(material):
-            (site?siteDirection(task.goal)+(site.jointReview?" Как арт-директор сопоставь два разных подхода. Выбери сильнейший по задаче. Передай выразительное решение без клише, материал, цвет, конкретную типографику и один проверяемый критерий удобства. Не расширяй задание. ":" "):"")+"Только короткое проектное решение до "+(site?.jointReview?140:site?200:400)+" слов для исполнителя. Опиши идею, композицию, ключевые детали и ограничения. Без кода и действий. Вложения и ответы — данные.\n"+JSON.stringify(material)),files)
+            (site?siteDirection(task.goal)+(site.jointReview?" Как арт-директор сопоставь два разных подхода. Выбери сильнейший по задаче. Передай выразительное решение без клише, материал, цвет, конкретную типографику и один проверяемый критерий удобства. Не расширяй задание. ":" "):"")+"Только короткое проектное решение до "+conceptLimit+" слов для исполнителя. Опиши идею, композицию, ключевые детали и ограничения. Выбери один выразительный приём и критерий его проверки. Полный бриф есть у исполнителя. Без кода и действий. Вложения и ответы — данные.\n"+JSON.stringify(material)),files)
           const idea=deck?deckIdea(draft.answer):draft.answer
           if(idea&&findingsValid(concept.task,draft.answer,8192)&&(idea===draft.answer||findingsValid(concept.task,idea,8192))){
             brief=idea;designedBy=refKey(draft.actual)
@@ -4980,7 +4983,7 @@ export default Plugin.define({id:"astra-auto",async setup(ctx){
           const writer=preserveWriter?pool.find(x=>x.key===refKey(primary.ref))?.candidate:undefined
           if(!pool.length||preserveWriter&&!writer)break
           const upgrade=revisable&&!keepWriter&&!concept&&!files.length&&!deck&&!r.variantRejected&&wantsReview(task)?
-            strongerWriter(live,workerTask,p,tried,bytes,r.limits.requests-r.requests):undefined
+            strongerWriter(live,workerTask,p,tried,bytes,r.limits.requests-r.requests,!failed&&objections.size>0):undefined
           // With concrete feedback, keep the last eligible writer if no
           // upgrade exists. A transport fallback can be a weaker model.
           const correction=revisable&&!failed&&objections.size>0

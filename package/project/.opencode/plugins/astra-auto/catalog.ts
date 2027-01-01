@@ -8,7 +8,7 @@ export const passModels:ReadonlySet<string>=new Set([
 ])
 type Provider={id:string;activation?:string;integrationID?:string}
 type Link={type?:string;method?:string;status?:{status?:string}}|null|undefined
-type Source={models:readonly RawModel[];providers:readonly Provider[];
+type Source={models:readonly RawModel[];providers:readonly Provider[];checkOpenAI?:boolean;
   connection:(provider:Provider)=>Promise<Link>;quota:(id:string)=>Promise<string>;cooldown:ReadonlyMap<string,number>}
 const excludedOAuth=/-(?:fast|ultrafast|flex|healthcare|pro|persistent|cyber)(?:-|$)/i
 const meteredPlan=(id:string)=>id==="vercel"||id==="xiaomi-token-plan-sgp"
@@ -45,7 +45,7 @@ export async function inspect(source:Source,p:Policy,full=false){
     const active=!needs&&(link?.type==="credential"||link?.type==="env")
     const oauth=!!(p.discover&&id==="openai"&&(provider.integrationID??id)===id&&active&&link?.type==="credential"&&link.method==="oauth")
     let quota="not-checked"
-    if(plan&&approved&&active&&here.length&&(provider.integrationID??id)===id){
+    if((plan&&approved||oauth&&source.checkOpenAI)&&active&&here.length&&(provider.integrationID??id)===id){
       try{quota=await bounded(source.quota(id),8000)}catch{quota="unavailable"}
     }
     status.set(id,{connection:unavailable?"unknown":needs?"needs-auth":active?oauth?"oauth":"active":"none",quota,oauth,active})
@@ -67,7 +67,8 @@ export async function inspect(source:Source,p:Policy,full=false){
     else if(plan&&(provider.integrationID??id)!==id)reason="integration-mismatch"
     else if(plan&&!approved)reason="plan-not-allowed"
     else if(plan&&!s?.active)reason="not-connected"
-    else if(plan&&s?.quota!=="ready")reason="plan-"+(s?.quota??"unavailable")
+    else if(plan&&s?.quota!=="ready"&&s?.quota!=="tight")reason="plan-"+(s?.quota??"unavailable")
+    else if(s?.oauth&&["reserve","cooldown","disconnected"].includes(s.quota))reason="plan-"+s.quota
     else if(!loop&&!s?.active&&!(explicit&&isLoopback(m.settings?.baseURL)))reason="not-connected"
     else if(!loop&&!approved&&!subscription)reason="policy"
     else if(subscription&&(excludedOAuth.test(m.id)||!!m.modelID&&excludedOAuth.test(m.modelID)))reason="nonstandard-oauth"
@@ -76,7 +77,7 @@ export async function inspect(source:Source,p:Policy,full=false){
       const eligible=inventory([m],{...p,providers:[id]})
       for(const c of eligible){
         if(cooling(refKey(c.ref)))continue
-        pool.push({...c,subscription})
+        pool.push({...c,subscription,...(s?.quota==="tight"?{tight:true}:{})})
         variants.push(c.ref.variant??"default")
       }
       if(!variants.length)reason=eligible.length?"cooldown":"unsupported"

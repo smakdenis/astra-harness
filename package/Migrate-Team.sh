@@ -128,6 +128,7 @@ files=(
   .opencode/helpers/worker.cjs
   .opencode/helpers/code-context.cjs
   .opencode/helpers/layout.cjs
+  .opencode/helpers/compare-astra.py
   AI-Team-Guide.md
   Test-Advanced.txt
   Test-Vercel.txt

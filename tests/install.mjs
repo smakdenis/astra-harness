@@ -54,7 +54,7 @@ try{
   assert.deepEqual(check(project,global).issues,['project:outdated:core.ts'])
   fs.writeFileSync(controller,good)
   const globalConfig=parseConfig(fs.readFileSync(path.join(global,'opencode.json'),'utf8')).value
-  assert.equal(globalConfig.providers['astra-auto'].models.auto.name,'Astral Harness 2.4 RC.3')
+  assert.equal(globalConfig.providers['astra-auto'].models.auto.name,'Astral Harness 2.5 RC.1')
   assert.equal(globalConfig.default_agent,undefined)
   assert.equal(globalConfig.model,undefined)
   assert.equal(globalConfig.compaction.background,false)
@@ -86,7 +86,7 @@ try{
   }
   const previous=parseConfig(fs.readFileSync(configFile,'utf8')).value
   assert.equal(previous.providers['astra-auto'].name,'Astral Harness (local controller)')
-  assert.equal(previous.providers['astra-auto'].models.auto.name,'Astral Harness 2.4 RC.3')
+  assert.equal(previous.providers['astra-auto'].models.auto.name,'Astral Harness 2.5 RC.1')
   assert.equal(previous.default_agent,'team-lead')
   assert.equal(previous.model,config.model)
   const optIn=run(project,true,true)

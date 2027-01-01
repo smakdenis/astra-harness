@@ -1,5 +1,5 @@
 // Fixed, provider-free trials. No code generation, policy writes or user transcripts.
-import {analyse,complexity,workload,meritDomain,critics,stages,resources,needsCalculation,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
+import {analyse,canReview,specialistRole,complexity,workload,meritDomain,critics,stages,resources,needsCalculation,executionPrompt,inventory,policy,preview,refKey,select,wantsReview,VERSION,type Candidate,type Policy,type Task} from "./core.ts"
 import {released,directionFor,type Rules} from "./creative.ts"
 import {latentRoute} from "./artifacts.ts"
 import {qualityPlan} from "./quality.ts"
@@ -234,9 +234,13 @@ export function reviewScope(t:Task,p:Policy){
      t.statusOnly||t.stopped||t.risk||t.solo||t.tools||t.createExact||t.creative?.mixed||t.implementation||
      t.choice||t.avoid||t.modalities.length||t.fullLog||t.expected!==undefined||t.pairedBrief||t.splitBrief||
      t.kind==="spreadsheet"||resources(t,p).requests<2||t.bytes>16000)return
-  return hash([VERSION,qualityPlan(t).domains,t.kind,workload(t),complexity(t),meritDomain(t),t.creative?.domain,t.creative?.effort,
+  return hash([VERSION,qualityPlan(t).domains,t.kind,workload(t),p.specialistRouting?specialistRole(t):null,complexity(t),meritDomain(t),t.creative?.domain,t.creative?.effort,
     t.strict,t.container,t.integer,t.closedKeys,t.requiredKeys?.length,needsCalculation(t),t.independent,t.local,t.noWrite,
     t.noNetwork,t.bytes<=600?0:t.bytes<=2000?1:t.bytes<=5000?2:3,p]).slice(0,24)
+}
+function comparableJudge(t:Task,p:Policy,worker:Candidate,judge:Candidate){
+  return (worker.ref.providerID===judge.ref.providerID||p.specialistRouting&&p.specialistReview&&
+    canReview(worker,judge,t,{...p,crossProviderReview:false}))&&canReview(worker,judge,t,p)
 }
 export function reviewSample(t:Task,p:Policy,pool:Candidate[],attempts:Attempt[],trace:Step[],accepted:boolean,
   explicitVeto:boolean,session:string,adapted=false,turn?:string):ReviewSample|undefined{
@@ -253,7 +257,7 @@ export function reviewSample(t:Task,p:Policy,pool:Candidate[],attempts:Attempt[]
      a.requests!==1||b.requests!==1||a.retries||b.retries||trace[0]?.ref!==a.actual||
      trace[0].result!=="format-pass"||trace[1]?.ref!==b.actual)return withdrawn
   const judge=pool.find(c=>refKey(c.ref)===b.actual)
-  if(!judge||worker.ref.providerID!==judge.ref.providerID||worker.ref.id===judge.ref.id||worker.alias===judge.alias)return withdrawn
+  if(!judge||!comparableJudge(t,p,worker,judge))return withdrawn
   const clean=accepted&&attempts.length===2&&trace.length===2&&trace[1].result==="review"
   if(!clean&&!(explicitVeto&&trace[1].result==="review-veto"))return withdrawn
   return {...info,judge:fingerprint(judge,p),outcome:clean?"pass":"rework"}
@@ -308,7 +312,7 @@ export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
   const a=first.candidate
   const judgeFor=(worker:Candidate)=>critics(pool,t,p,[],worker,0,resources(t,p).requests-1).reviewer
   const judge=judgeFor(a)
-  if(!judge||judge.ref.providerID!==a.ref.providerID)return
+  if(!judge||!comparableJudge(t,p,a,judge))return
   const reviewer=fingerprint(judge,p)
   const history=recent(rows,scope,fingerprint(a,p),reviewer)
   if(history.length!==5)return
@@ -331,6 +335,12 @@ export function reviewedRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
     if(evidence.length!==5||!evidence.every(r=>r.reviewed?.outcome==="pass")||
       evidence.some(r=>history.some(x=>x.reviewed?.session===r.reviewed?.session)))continue
     if(!(quality?withinCost(history,evidence):moreEfficient(history,evidence)))continue
+    if(!quality&&p.specialistRouting){
+      // Avoid trading a modest token gain for a large latency regression.
+      const median=(set:Sample[])=>percentile(set.map(r=>r.ms),.5)!
+      if([...history,...evidence].some(r=>!natural(r.ms))||
+        median(evidence)>Math.max(median(history)*1.25,median(history)+1500))continue
+    }
     const critic=judgeFor(b)
     if(!critic||refKey(critic.ref)!==refKey(judge.ref))continue
     return {from:first.key,to:option.key,reason:level?"reviewed-effort":quality?"review-rework":"review-token-tie",
@@ -346,7 +356,11 @@ export function vetoRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
   const {first,plan}=stages(pool,t,p)
   if(!first)return
   const a=first.candidate
-  const next=a.ref.variant==="medium"?"high":a.ref.variant==="high"?"xhigh":undefined
+  const steps=["low","medium","high","xhigh","max"]
+  const start=steps.indexOf(a.ref.variant??"")
+  const next=p.specialistRouting&&start>=0?
+    steps.slice(start+1).find(level=>plan.ranked.some(x=>x.key===refKey({...a.ref,variant:level}))):
+    a.ref.variant==="medium"?"high":a.ref.variant==="high"?"xhigh":undefined
   if(!next)return
   const option=plan.ranked.find(({candidate:b,preference})=>b.ref.id===a.ref.id&&b.alias===a.alias&&
     b.ref.providerID===a.ref.providerID&&b.ref.variant===next&&b.modelID===a.modelID&&preference===first.preference&&
@@ -354,7 +368,7 @@ export function vetoRoute(t:Task,p:Policy,pool:Candidate[],rows:Sample[]){
   if(!option)return
   const judgeFor=(w:Candidate)=>critics(pool,t,p,[],w,0,resources(t,p).requests-1).reviewer
   const judge=judgeFor(a),b=option.candidate,other=judgeFor(b)
-  if(!judge||!other||judge.ref.providerID!==a.ref.providerID||refKey(other.ref)!==refKey(judge.ref))return
+  if(!judge||!other||!comparableJudge(t,p,a,judge)||refKey(other.ref)!==refKey(judge.ref))return
   const j=fingerprint(judge,p),source=fingerprint(a,p),target=fingerprint(b,p)
   const history=recent(rows,scope,source,j).slice(0,3)
   if(history.length<3||history[0].reviewed?.outcome!=="rework"||

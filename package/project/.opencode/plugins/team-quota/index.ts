@@ -13,7 +13,7 @@ const api=Rpc.define({
   methods:{
     availability:{
       input:{type:"object",properties:{provider:{type:"string"}},required:["provider"],additionalProperties:false},
-      output:{type:"object",properties:{status:{type:"string"}},required:["status"],additionalProperties:false},
+      output:{type:"object",properties:{status:{type:"string"},tight:{type:"boolean"}},required:["status"],additionalProperties:false},
     },
     status:{
       input:{type:"object",properties:{},additionalProperties:false},
@@ -283,8 +283,12 @@ export default Plugin.define({
     await ctx.rpc.register(api,{
       async availability(input){
         const provider=object(input)?.provider
-        if(provider!=="vercel"&&provider!=="xiaomi-token-plan-sgp")return {status:"unknown"}
-        return {status:availability(provider,await get(provider))}
+        if(provider!=="vercel"&&provider!=="xiaomi-token-plan-sgp"&&provider!=="openai")return {status:"unknown"}
+        const snapshot=await get(provider)
+        const status=availability(provider,snapshot)
+        if(status!=="ready")return {status}
+        if(provider==="openai"&&snapshot.status!=="reported")return {status:"unknown"}
+        return {status,...(snapshot.percent!=null&&snapshot.percent<=25?{tight:true}:{})}
       },
       async status() {
         const rows=await all()

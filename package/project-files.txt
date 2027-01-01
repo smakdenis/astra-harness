@@ -10,6 +10,7 @@
 .opencode/helpers/worker.cjs
 .opencode/helpers/code-context.cjs
 .opencode/helpers/layout.cjs
+.opencode/helpers/compare-astra.py
 AI-Team-Guide.md
 Test-Prompt.txt
 Test-Advanced.txt

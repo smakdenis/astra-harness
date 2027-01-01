@@ -6,7 +6,7 @@ import {boundedPlan} from "./bounded-review.ts"
 import {reconcile,stockCounter} from "./reconcile.ts"
 import {deterministic,dataRequest,displayJSON} from "./deterministic.ts"
 // Pure, deterministic routing and acceptance. No provider SDK, filesystem or secrets.
-export const VERSION = "2.4.0-rc.3"
+export const VERSION = "2.5.0-rc.1"
 export const ROUTER = "astra-auto"
 export type Ref = { providerID:string; id:string; variant?:string }
 export const refKey = (r:Ref) => r.providerID+"/"+r.id+(r.variant && r.variant!=="default" ? "#"+r.variant : "")
@@ -42,7 +42,7 @@ export function policy(value:unknown,directory?:string):Policy {
 }
 export const isLoopback=(s:unknown)=>{try{const u=new URL(String(s));return (u.protocol==="http:"||u.protocol==="https:") && ["127.0.0.1","[::1]","localhost"].includes(u.hostname)&&!u.username&&!u.password}catch{return false}}
 export type RawModel = {id:string;name?:string;disabled?:boolean;providerID:string;modelID?:string;canonical?:string;family?:string;type?:string;enabled?:boolean;status?:string;settings?:Record<string,unknown>;capabilities?:{tools?:boolean;input?:readonly string[];output?:readonly string[]};cost?:readonly {input?:number;output?:number}[];variants?:readonly {id:string;enabled?:boolean;settings?:Record<string,unknown>}[];limit?:{context:number;input?:number;output:number}}
-export type Candidate = {ref:Ref;alias:string;modelID?:string;declaredAlias?:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
+export type Candidate = {tight?:boolean;profile?:string;ref:Ref;alias:string;modelID?:string;declaredAlias?:string;subscription?:boolean;price?:number;local:boolean;tools:boolean;input:string[];context:number;maxInput:number;output:number}
 export {upstream} from "./creative.ts"
 // A provider may expose a route under a local nickname. A block applies to
 // both its visible address and the actual model ID on that same provider.
@@ -71,8 +71,11 @@ export function inventory(models:readonly RawModel[], p:Policy):Candidate[]{
     // Treat gateways, variant names and speed aliases of one upstream as one reviewer.
     const declaredAlias=(m.modelID||m.id).split("/").at(-1)!.toLowerCase().replace(/-(?:fast|ultrafast|flex)$/,"")
     const alias=upstream(declaredAlias)
+    // Metadata can describe a newly connected family. It grants no permissions,
+    // reviewed identity, Max status or entitlement to a subscription.
+    const profile=[m.canonical,m.family].find(x=>typeof x==="string"&&/^(?:[a-z0-9._-]+\/)?(?:mimo|kimi|glm|deepseek|ergo)-[a-z0-9.-]+$/i.test(x))
     for(const variant of levels.length?levels:[undefined]){
-      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,...(m.modelID&&m.modelID!==m.id?{modelID:m.modelID}:{}),...(declaredAlias!==alias?{declaredAlias}:{}),price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
+      out.push({ref:{providerID:m.providerID,id:m.id,...(variant?{variant}:{})},alias,...(profile?{profile:upstream(profile)}:{}),...(m.modelID&&m.modelID!==m.id?{modelID:m.modelID}:{}),...(declaredAlias!==alias?{declaredAlias}:{}),price,local,tools:m.capabilities.tools===true,input:[...(m.capabilities.input??[])],context:m.limit?.context??0,maxInput:m.limit?.input??m.limit?.context??0,output:m.limit?.output??0})
     }
   }
   return out
@@ -773,6 +776,25 @@ export function replyExcerpt(text:string,query:string,limit:number){
 }
 // Leave all user turns intact. Prefer the latest response, followed by
 // older matching replies. Do not truncate a reply when it fits in full.
+// Deduplicate repeated assistant replies before applying the history budget.
+// The last occurrence stays at its original position. Keep every user message,
+// including repeated instructions, and preserve explicit transcript requests.
+export function taskHistory(material:readonly Material[],t:Task,limit=16000){
+  if(t.historyOnly||t.statusOnly||t.fullLog||t.last===t.goal||answerFollowup(t.last))
+    return fitHistory(material,t.last,limit)
+  const seen=new Set<string>()
+  const history=material.slice().reverse().filter(m=>{
+    if(m.role==="user"||m.text.length<320)return true
+    if(seen.has(m.text))return false
+    seen.add(m.text)
+    return true
+  }).reverse()
+  // A short continuation supplies no retrieval terms of its own.
+  const original=history.find(m=>m.role==="user")?.text??t.goal
+  const query=resumeRequest(t.last)||t.last.length<80?
+    t.last+"\n"+original.slice(0,600)+"\n"+original.slice(-400):t.last
+  return fitHistory(history,query,limit)
+}
 export function fitHistory(material:readonly Material[],query:string,limit=16000):Material[]{
   const answers=material.filter(m=>m.role==="assistant")
   if(answers.reduce((n,m)=>n+m.text.length,0)<=limit)return [...material]
@@ -1792,6 +1814,7 @@ export function specialistRole(t:Task,work=workload(t)){
   const q=desktopInput(t.goal).text.trim()
   const merit=meritDomain(t)
   if(merit==="architecture"||merit==="design")return "architect"
+  if(t.kind==="code"&&t.complex&&t.independent)return "sol"
   if(merit==="analysis")return "analysis"
   if(t.kind==="extract"&&t.bytes<=12000&&!t.complex&&!merit)return "extract"
   if(merit==="algorithm"||t.kind==="math"||/(?:алгоритм|кратчайш\p{L}* пут|динамическ\p{L}* программирован|комбинатори|теори\p{L}* вероятност|\b(?:algorithm|shortest path|dynamic programming|combinatorics)\b)/iu.test(q))return "logic"
@@ -1805,10 +1828,16 @@ export function specialistRole(t:Task,work=workload(t)){
   return "short"
 }
 type Role=ReturnType<typeof specialistRole>
+function routeProfile(c:Candidate){
+  return /^(?:gpt|glm|mimo|kimi|deepseek|ergo)-/.test(c.alias)?c.alias:c.profile??c.alias
+}
+function lightweight(c:Candidate){
+  return /^(?:mimo-.*-flash|ergo-.*|glm-.*-flash)(?:-|$)/.test(routeProfile(c))
+}
 function roleFit(c:Candidate,role:Role){
-  const id=c.alias,sol=/-sol$/.test(id),astra=/-astra$/.test(id)
-  const pro=/^mimo-v2\.6-pro$/.test(id),flash=/^mimo-v2\.6-flash$/.test(id)
-  const glm=/^glm-5\.[34]$/.test(id),kimi=/^kimi-.*-pro$/.test(id)
+  const id=routeProfile(c),sol=/-sol$/.test(id),astra=/-astra$/.test(id)
+  const pro=/^mimo-v?\d+(?:\.\d+)*-pro$/.test(id),flash=/^mimo-v?\d+(?:\.\d+)*-flash$/.test(id)
+  const glm=/^glm-\d+(?:\.\d+)*$/.test(id),kimi=/^kimi-.*-pro$/.test(id)
   const deep=/^deepseek-/.test(id),ergo=/^ergo-/.test(id)
   if(role==="creative")return
   if(role==="architect"&&astra)return -6
@@ -1845,9 +1874,12 @@ function fit(c:Candidate,tier:number,task:Task,work:string,role?:Role){
   // Named profiles are cold-start task preferences, never capability grants.
   // Pinned routes, user preferences and measured outcomes still outrank fit.
   const profile=(role&&roleFit(c,role))??specialty(c,task,tier,work)
+  // Only steer discretionary work away from tight plans. Never change Max
+  // authorship, a review, or a pinned assignment to balance a quota.
+  const pressure=c.tight&&role&&(role==="short"||role==="extract")&&!task.choice&&!task.independent?4:0
   const release=/^deepseek-.*-flash-(\d{4})$/u.exec(c.ref.id.split("/").at(-1)!)
   const fit=profile===undefined?effort+distance:profile+effort
-  return {fit:fit-(release?Number(release[1])/1e6:0),generation}
+  return {fit:fit+pressure-(release?Number(release[1])/1e6:0),generation}
 }
 function specialty(c:Candidate,t:Task,tier:number,work:string):number|undefined {
   const id=c.alias.toLowerCase(),deep=/^deepseek(?:-|$)/.test(id),kimi=/^kimi(?:-|$)/.test(id)
@@ -1907,7 +1939,7 @@ export function select(candidates:readonly Candidate[],task:Task,p:Policy,observ
     else if(p.manualModels?.includes(c.ref.providerID+"/"+c.ref.id)&&!manualRequest(task,c))reason="manual-only"
     // Do not demote a complex job to a lightweight author just to make a
     // worker/reviewer pair when a quota or privacy boundary removed a peer.
-    else if(role&&role!=="short"&&role!=="extract"&&/^(?:mimo-.*-flash|ergo-.*|glm-.*-flash)$/.test(c.alias)&&
+    else if(role&&role!=="short"&&role!=="extract"&&lightweight(c)&&
       !(task.choice&&matchesRequest(task,c)))reason=task.technicalReview?"review-strength":"workload"
     else if(excluded.includes(key))reason="excluded"
     else if(task.avoid&&(matchesChoice(task.avoid,key,c.alias,c.ref.variant)||
@@ -2582,7 +2614,10 @@ export function critics(catalog:Candidate[],source:Task,p:Policy,obs:Observation
      !source.createExact&&!source.delivery&&!source.diagnostic&&!source.implementation&&!independentRe.test(source.last)&&
      !requirements([{role:"user",text:source.last}]).length){
     const focus=meritDomain(source)
-    if(focus==="algorithm"||focus==="design"||editorialPair(source)){
+    const boundedText=p.specialistRouting&&!source.independent&&!source.complex&&!source.creative&&
+      !source.sameProviderReview&&source.bytes<=2048&&extra<=3072&&
+      ["debug","program","analysis"].includes(specialistRole(source))
+    if(focus==="algorithm"||focus==="design"||editorialPair(source)||boundedText){
       const top=tech[0]
       const peer=tech.find(x=>x.candidate.ref.id===top.candidate.ref.id&&
         x.candidate.ref.providerID===top.candidate.ref.providerID&&x.candidate.alias===top.candidate.alias&&
@@ -2804,11 +2839,24 @@ export const orderInstruction="Внутренняя стадия. Только �
 
 // Upgrade a failed answer within the same connection. Never reinterpret
 // model preferences, unlock tools or reuse an earlier rejected writer.
-export function strongerWriter(pool:Candidate[],task:Task,p:Policy,tried:Candidate[],bytes:number,left:number){
+export function strongerWriter(pool:Candidate[],task:Task,p:Policy,tried:Candidate[],bytes:number,left:number,veto=false){
   const last=tried.at(-1)
   if(!last||task.choice||task.tools||task.solo||task.risk||task.creative||task.modalities.length||
      task.historyOnly||task.statusOnly||task.expected!==undefined||left<2)return
   const family=familyRe.exec(last.alias)
+  if(veto&&p.specialistRouting&&!family&&!task.sameProviderReview&&!task.fullLog&&!task.delivery){
+    // Same provider and upstream, next available reasoning level only.
+    // A substantive veto still requires a new independent review.
+    const levels=["none","minimal","low","medium","high","xhigh","max"]
+    const level=levels.indexOf(last.ref.variant??"")
+    if(level<0)return
+    const eligible=select(pool,{...task,bytes},p).ranked.map(x=>x.candidate).filter(c=>
+      c.ref.providerID===last.ref.providerID&&c.ref.id===last.ref.id&&c.alias===last.alias&&
+      c.modelID===last.modelID&&c.local===last.local&&c.subscription===last.subscription&&
+      levels.indexOf(c.ref.variant??"")>level&&!tried.some(v=>refKey(v.ref)===refKey(c.ref)))
+    const next=eligible.sort((a,b)=>levels.indexOf(a.ref.variant!)-levels.indexOf(b.ref.variant!))[0]
+    return next&&critics(pool,task,p,[],next,0,left-1,true).reviewer?next:undefined
+  }
   // An unknown profile's fit may reflect missing effort data rather than
   // capability. Keep its writer for repair instead of promoting its critic.
   if(!family)return
