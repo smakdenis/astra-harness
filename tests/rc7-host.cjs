@@ -59,6 +59,16 @@ function patchDeadlineReply(res,model,mode,index){
   res.end(events.map((e,sequence_number)=>'event: '+e.type+'\ndata: '+JSON.stringify({...e,sequence_number})+'\n\n').join(''))
 }
 async function main(){
+  const bundle=process.argv.find(s=>s.startsWith('--restart-bundle='))?.split('=')[1]
+  const siteData={'index.html':'<html><head><link rel="stylesheet" href="style.css"></head><body><h1>Маяк</h1><button id="count">0</button><script src="app.js"></script></body></html>','style.css':'button { color: #333; font-size: 2rem }','app.js':'document.querySelector("#count").onclick=e=>e.target.textContent="1";'}
+  const writeCut=process.argv.find(s=>s.startsWith('--restart-writing='))?.split('=')[1]
+  const secondWrite=writeCut?.startsWith('double')
+  const secondReview=['judge-running','judge-saved','judge-stale','judge-short','judge-veto','judge-limit'].includes(writeCut)
+  const reviewerFailed=['malformed','unavailable','outage-drift','judge-veto','judge-limit','veto'].includes(writeCut)
+  const twoReviews=['judge-running','judge-limit','unavailable','transient'].includes(writeCut)
+  const reportName='restart-report.'+(['csv','md','tsv','txt'].includes(writeCut)?writeCut:'json')
+  const reportBody=writeCut==='patch'?'{"sum":7,"unit":"шт"}\n':reportName.endsWith('.json')?'{"sum":7}\n':'sum\n7\n'
+  const cutOffset=writeCut==='full'?Buffer.byteLength(reportBody):writeCut==='patch'?Buffer.byteLength('{"sum":7,"unit":"')+1:writeCut==='empty'?0:5
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'astra-rc7-'))
   const project=path.join(await fs.realpath(root),'project'),home=path.join(root,'home')
   const config=path.join(home,'config','opencode')
@@ -81,7 +91,21 @@ async function main(){
     const review=input.model==='judge'
     let answer='Выполнено.',tool
     if(mode==='interrupt')return
-    if(mode==='peer-route'||mode==='peer-veto'){
+    if(bundle){
+      if(bundle==='site-timeout'&&step===2){step++;return}
+      if(bundle.startsWith("copy"))answer='{"verdict":"pass","defects":[]}'
+      else if(messages.includes('Этап концепции.'))answer='Страница с заголовком Маяк и крупной контрастной кнопкой.'
+      else if(bundle.startsWith('xlsx'))answer=step===0?'{"items":[{"names":["sales.xlsx"],"rows":[["ID","сумма"],["A",7],["B",8]]}]}':'{"verdict":"pass","defects":[]}'
+      else if(messages.includes('Дополни только'))answer=JSON.stringify({contents:[siteData['app.js']]})
+      else if(step===1&&bundle==='site-directory')tool={name:'read',arguments:JSON.stringify({path:'.'})}
+      else if(step===1&&bundle==='site-probe')tool={name:'read',arguments:JSON.stringify({path:'app.js'})}
+      else if(bundle==='site-prior'&&step<=2){
+        const files=Object.entries(siteData).slice(step===1?0:1,step===1?1:3)
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n'+files.map(([name,text])=>'*** Add File: '+name+'\n+'+text+'\n').join('')+'*** End Patch'})}
+      }
+      else if(step===(['site-directory','site-probe'].includes(bundle)?2:1))tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n'+Object.entries(siteData).slice(0,['site-next','site-probe'].includes(bundle)?2:3).map(([name,text])=>'*** Add File: '+name+'\n+'+text+'\n').join('')+'*** End Patch'})}
+      else answer=bundle==='site-veto'?'{"verdict":"fail","defects":["Ошибка"]}':JSON.stringify({verdict:'pass',defects:[],checks:[{id:1,ok:true,evidence:'Крупная кнопка контрастирует с белым фоном.'},{id:2,ok:true,evidence:'Обработчик onclick меняет содержимое кнопки на 1.'}]})
+    }else if(mode==='peer-route'||mode==='peer-veto'){
       answer=input.model==='gpt-6.2-sol'?(mode==='peer-veto'?'{"verdict":"fail","defects":["Нет связи с брифом."]}':'{"verdict":"pass","defects":[]}'):'Белая линия'
     }else if(mode.startsWith('album-recovery-')){
       if(messages.includes('Этап концепции.'))answer='Альбом с раскрывающейся подписью.'
@@ -185,13 +209,24 @@ async function main(){
       const writer=mode.startsWith('restart-report-writer')
       if(writer&&!review&&step>=2){step++;return}
       if(!writer&&review&&step===3){step++;return}
-      if(review)answer='{"verdict":"pass","defects":[]}'
+      if(review){
+        if(writeCut==='judge-running'&&calls.length===3||writeCut==='judge-limit'&&calls.length<=4)return
+        if(writeCut==='unavailable'||writeCut==='outage-drift'||writeCut==='transient'&&calls.length===3){
+          if(writeCut==='outage-drift')await fs.writeFile(path.join(project,reportName),'{"sum":8}\n')
+          res.writeHead(503,{'content-type':'application/json'})
+          return res.end('{"error":{"message":"unavailable"}}')
+        }
+        if(writeCut==='drift')await fs.writeFile(path.join(project,reportName),'{"sum":8}\n')
+        answer=writeCut==='malformed'?'{"verdict":"pass","verdict":"fail","defects":[]}':
+          reviewerFailed?'{"verdict":"fail","defects":["Итог не подтверждён"]}':'{"verdict":"pass","defects":[]}'
+      }
       else if(step===0)tool={name:'read',arguments:JSON.stringify({path:'restart-input.csv'})}
       else if(step===1){
-        const output=path.join(project,'restart-report.json')
+        const output=path.join(project,reportName)
         // Matching bytes on disk cannot substitute for a successful worker receipt.
         if(mode==='restart-report-writer-failed')await fs.writeFile(output,'{"sum":7}\n',{flag:'wx'})
-        tool={name:'write',arguments:JSON.stringify({path:output,content:'{"sum":7}\n'})}
+        tool=writeCut==='patch'?{name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: '+output+'\n+'+reportBody.trimEnd()+'\n*** End Patch\n'})}:
+          {name:'write',arguments:JSON.stringify({path:output,content:reportBody})}
       }
       else answer='Отчёт сохранён. Итог 7.'
     }else if(mode.startsWith('round-')){
@@ -499,15 +534,242 @@ async function main(){
     const shipped=JSON.parse(await fs.readFile(path.join(rootSource,'opencode.jsonc'),'utf8'))
     const def={limit:{context:96000,output:8192},capabilities:{tools:true,input:['text'],output:['text']}}
     const provider={package:'@opencode/ai/providers/openai-compatible',settings:{baseURL:'http://127.0.0.1:'+modelPort+'/v1',apiKey:'mock'},models:{worker:{name:'worker',...def},judge:{name:'judge',...def}}}
+    // OpenCode exposes patch instead of write on the Sol tool profile.
+    const reportWorker=writeCut==='patch'?'gpt-6.2-sol':'worker'
+    if(writeCut==='patch'){
+      provider.models={[reportWorker]:{name:reportWorker,...def},judge:provider.models.judge}
+      policy.prefer=['fixture/'+reportWorker,'fixture/judge']
+    }
     shipped.providers={...shipped.providers,fixture:provider}
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
-    if(['--restart-review','--restart-review-stale','--restart-writer','--restart-writer-failed','--restart-writer-stale-source'].some(flag=>process.argv.includes(flag))){
-      const staleSource=process.argv.includes('--restart-writer-stale-source')
-      const stale=staleSource||process.argv.includes('--restart-review-stale')
+    if(bundle?.startsWith('copy')){
+      const python=process.env.ASTRA_FILES_PYTHON
+      assert(python)
+      const binDir=path.join(config,'astra-xlsx-venv','bin')
+      await fs.mkdir(binDir,{recursive:true})
+      await fs.symlink(python,path.join(binDir,'python'))
+      const script=path.join(project,plugin,'xlsx.py')
+      const original=await fs.readFile(script,'utf8')
+      const anchor='            book.save(output)'
+      assert(original.includes(anchor))
+      const staged=bundle==='copy-full'?'buf.getvalue()':'buf.getvalue()[:37]'
+      await fs.writeFile(script,original.replace(anchor,[
+        '            import time',
+        '            pid = os.getppid()',
+        '            buf = io.BytesIO()',
+        '            book.save(buf)',
+        '            output.write('+staged+')',
+        '            output.flush()',
+        '            os.fsync(output.fileno())',
+        '            for i in range(600):',
+        '                if os.getppid() != pid: sys.exit(0)',
+        '                time.sleep(0.05)'
+      ].join('\n')))
+      const runPy=code=>require('node:child_process').execFileSync(python,['-I','-c','import openpyxl; '+code],{cwd:project})
+      runPy('b=openpyxl.Workbook(); s=b.active; s.title="Лоты"; [s.append(row) for row in [["ID","Сумма"],["A",7],["A",99],["B",8],["Итого","=SUM(B2:B4)"]]]; b.create_sheet("Архив").sheet_state="hidden"; b.save("input.xlsx")')
+      const source=path.join(project,'input.xlsx'),output=path.join(project,'result.xlsx')
+      const input=await fs.readFile(source)
+      await scenario('bundle-'+bundle,{maxOutput:4096,research:false})
+      const {id}=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data
+      const session='/api/session/'+id
+      const report=async()=>(await api(session+'/context')).data
+      const summary=async()=>(await report()).flatMap(m=>m.type==='assistant'?m.content.filter(p=>p.type==='text').map(p=>p.text):[]).join('\n')
+      await api(session+'/prompt',{text:'Очисти Excel input.xlsx на листе Лоты от дублей по ID, оставь первое вхождение и порядок, пересчитай диапазон SUM в строке Итого. Сохрани остальные листы и видимость. Только новая книга result.xlsx, исходник не менять. Без сети.'})
+      let tmp
+      for(let i=0;i<130;i++){
+        const folder=(await fs.readdir(project)).find(s=>s.startsWith('.astra-xlsx-'))
+        if(folder){
+          tmp=path.join(project,folder,'result.xlsx')
+          if((await fs.stat(tmp).catch(()=>null))?.size>=37)break
+        }
+        if(i>10&&await summary())break
+        await delay(80)
+      }
+      assert(tmp,await summary())
+      const partial=await fs.stat(tmp,{bigint:true})
+      assert.equal(calls.length,0)
+      const exited=once(host,'exit')
+      host.kill('SIGKILL')
+      await exited
+      await fs.writeFile(script,original)
+      if(bundle==='copy-source')await fs.appendFile(source,'changed')
+      if(bundle==='copy-occupied')await fs.writeFile(output,'external')
+      await restart()
+      await api('/api/agent')
+      for(let i=0;i<150&&!await summary();i++)await delay(80)
+      const text=await summary()
+      assert.equal((await report()).filter(m=>m.type==='user').length,1)
+      if(bundle==='copy-source'||bundle==='copy-occupied'){
+        assert.match(text,/НЕ ПРИНЯТО/)
+        assert.equal(calls.length,0)
+        if(bundle==='copy-occupied')assert.equal(await fs.readFile(output,'utf8'),'external')
+        else assert(!await fs.stat(output).catch(()=>null))
+      }else{
+        assert.match(text,/выполнено после перезапуска/,text)
+        assert.deepEqual(await fs.readFile(source),input)
+        assert.equal(calls.length,1)
+        assert.equal(calls[0].tools,0)
+        if(bundle==='copy-full')assert.equal((await fs.stat(output,{bigint:true})).ino,partial.ino)
+        assert(!(await fs.readdir(project)).some(s=>s.startsWith('.astra-xlsx-')))
+        runPy('b=openpyxl.load_workbook("result.xlsx"); assert b.sheetnames==["Лоты","Архив"] and b["Архив"].sheet_state=="hidden" and list(b.active.values)==[("ID","Сумма"),("A",7),("B",8),("Итого","=SUM(B2:B3)")]')
+      }
+      const n=calls.length
+      await restart()
+      await api('/api/agent')
+      await delay(500)
+      assert.equal(calls.length,n)
+      console.log('RESTART_BUNDLE_OK',bundle,n)
+      return
+    }
+    if(bundle){
+      const book=bundle.startsWith('xlsx'),split=['site-next','site-probe'].includes(bundle)
+      const file=path.join(project,plugin,'index.ts')
+      const before=await fs.readFile(file,'utf8')
+      const anchor='await file.writeFile(raw.subarray(offset))'
+      assert.equal(before.split(anchor).length,2)
+      const target=book?'sales.xlsx':'style.css'
+      const delayWrite='if(part.name==="'+target+'"){await file.writeFile(raw.subarray(offset,17));await file.sync();await new Promise(resolve=>setTimeout(resolve,30000));signal.throwIfAborted()}else '+anchor
+      await fs.writeFile(file,before.replace(anchor,delayWrite))
+      if(book){
+        assert(process.env.ASTRA_FILES_PYTHON)
+        env.ASTRA_FILES_PYTHON=process.env.ASTRA_FILES_PYTHON
+      }else{
+        const author={name:'gpt-6.3-astra',...def,variants:[{id:'max',settings:{reasoningEffort:'max'}}]}
+        provider.models={[author.name]:author,'gpt-6.2-sol':{name:'gpt-6.2-sol',...def},judge:provider.models.judge}
+        policy.prefer=['fixture/gpt-6.2-sol','fixture/judge']
+        await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      }
+      await scenario('bundle-'+bundle,{maxOutput:4096,research:false,...(bundle==='site-timeout'?{maxReviewSeconds:2}:{})})
+      const {id}=(await api('/api/session',{agent:'astra-auto',model:{providerID:'astra-auto',id:'auto'},location:{directory:project}})).data
+      const session='/api/session/'+id
+      const report=async()=>(await api(session+'/context')).data
+      const summary=async()=>(await report()).flatMap(m=>m.type==='assistant'?m.content.filter(p=>p.type==='text').map(p=>p.text):[]).join('\n')
+      const cut=path.join(project,target),html=path.join(project,'index.html'),js=path.join(project,'app.js')
+      await api(session+'/prompt',{text:book?'Создай файл sales.xlsx с колонками ID, сумма и двумя строками A 7 и B 8.':
+        'Создай на диске рабочий сайт для кафе. Три новых файла index.html, style.css и app.js. Заголовок «Маяк», кнопка меняет число с 0 на 1. Без shell, сети. Нужна проверка.'})
+      for(let i=0;i<130;i++){
+        if((await fs.stat(cut).catch(()=>null))?.size===17)break
+        if(i>10&&await summary())break
+        await delay(80)
+      }
+      const debug=async()=>JSON.stringify([await summary(),calls.map(c=>[c.model,c.tools])])
+      assert.equal((await fs.stat(cut).catch(()=>null))?.size,17,await debug())
+      const partial=await fs.readFile(cut),st=await fs.stat(cut,{bigint:true})
+      const first=book?undefined:await fs.stat(html,{bigint:true})
+      if(!book)assert(!await fs.stat(js).catch(()=>null))
+      const checkpoint=calls.length
+      if(bundle.endsWith('cancel')){
+        await api(session+'/interrupt',{})
+        await api('/api/experimental/session/'+id+'/wait',{})
+      }
+      const exited=once(host,'exit')
+      host.kill(bundle.endsWith('shutdown')?'SIGTERM':'SIGKILL')
+      await exited
+      let recovery=before
+      if(bundle.endsWith('double'))recovery=before.replace(anchor,'if(offset===17){await file.writeFile(raw.subarray(17,23));await file.sync();await new Promise(resolve=>setTimeout(resolve,30000));signal.throwIfAborted()}else '+anchor)
+      if(bundle==='site-saved')recovery=before.replace('review=await verify(reviewer,false)','review=await verify(reviewer,false);await new Promise(resolve=>setTimeout(resolve,30000))')
+      await fs.writeFile(file,recovery)
+      if(bundle.endsWith('prefix'))await fs.writeFile(cut,'not ours')
+      if(bundle==='site-first')await fs.appendFile(html,'edited')
+      if(bundle==='site-occupied')await fs.writeFile(js,'already here')
+      if(bundle==='xlsx-stage'){
+        const stage=(await fs.readdir(project)).find(s=>s.startsWith('.astra-xlsx-'))
+        await fs.appendFile(path.join(project,stage,'result.xlsx'),'not approved')
+      }
+      const protectedBytes=await fs.readFile(cut)
+      await restart()
+      await api('/api/agent')
+      if(bundle.endsWith('double')||bundle==='site-saved'){
+        if(bundle==='site-saved'){
+          for(let i=0;i<180&&calls.length===checkpoint;i++)await delay(60)
+          assert.equal(calls.length,checkpoint+1)
+          await delay(450)
+        }else{
+          for(let i=0;i<180&&(await fs.stat(cut)).size!==23;i++)await delay(60)
+          assert.equal((await fs.stat(cut)).size,23)
+        }
+        const stopped=once(host,'exit')
+        host.kill('SIGKILL')
+        await stopped
+        await fs.writeFile(file,before)
+        await restart()
+        await api('/api/agent')
+      }
+      const cancel=bundle.endsWith('cancel')
+      if(cancel)await delay(850)
+      else for(let i=0;i<150&&!await summary();i++)await delay(80)
+      const text=await summary()
+      assert.equal((await report()).filter(m=>m.type==='user').length,1)
+      if(cancel||/prefix|first|occupied|stage/.test(bundle)){
+        if(!cancel)assert.match(text,/НЕ ПРИНЯТО/,await debug())
+        assert.equal(calls.length,checkpoint)
+        assert.deepEqual(await fs.readFile(cut),protectedBytes)
+        if(bundle==='site-occupied')assert.equal(await fs.readFile(js,'utf8'),'already here')
+      }else{
+        assert.match(text,bundle==='site-veto'?/НЕ ПРИНЯТО/:/выполнено после перезапуска/,await debug())
+        assert.equal((await fs.stat(cut,{bigint:true})).ino,st.ino)
+        assert.deepEqual((await fs.readFile(cut)).subarray(0,17),partial)
+        if(book){
+          assert.equal(calls.length,checkpoint)
+          require('node:child_process').execFileSync(env.ASTRA_FILES_PYTHON,['-I','-c','import openpyxl,sys; b=openpyxl.load_workbook(sys.argv[1]); assert list(b.active.values)==[("ID","сумма"),("A",7),("B",8)]',cut])
+          assert(!(await fs.readdir(project)).some(s=>s.startsWith('.astra-xlsx-')))
+        }else{
+          assert.equal((await fs.stat(html,{bigint:true})).mtimeNs,first.mtimeNs)
+          for(const [name,body] of Object.entries(siteData))assert.equal((await fs.readFile(path.join(project,name),'utf8')).trimEnd(),body)
+          assert.equal(calls.length,checkpoint+(split||bundle==='site-timeout'?2:1),await debug())
+          assert.equal(calls.at(-1).tools,0)
+          assert(calls.at(-1).messages.includes('Маяк'))
+          const last=JSON.parse(calls.at(-1).messages).findLast(m=>m.role==='user')
+          const prompt=typeof last.content==='string'?last.content:last.content.map(p=>p.text??'').join('')
+          const meta=JSON.parse(prompt.split('\n')[1])
+          assert.equal(meta.controllerChecks.shellCalls,0)
+          assert.equal(meta.controllerChecks.networkTools,0)
+          assert.deepEqual(meta.controllerChecks.verifiedNewFiles,Object.keys(siteData))
+          assert.equal(meta.steps.at(-1).mode,'Add File')
+          assert.equal(meta.steps.at(-1).hashesMatch,true)
+          if(split)assert.deepEqual(meta.steps.at(-1).additionalFiles,['app.js'])
+          if(bundle==='site-probe')assert.equal(meta.steps[0].status,'not found before create')
+          if(split)assert.equal(calls.at(-2).tools,0)
+        }
+      }
+      const after=calls.length,mtime=(await fs.stat(cut,{bigint:true})).mtimeNs
+      await restart()
+      await api('/api/agent')
+      await delay(550)
+      assert.equal(calls.length,after)
+      assert.equal((await fs.stat(cut,{bigint:true})).mtimeNs,mtime)
+      console.log('RESTART_BUNDLE_OK',bundle,checkpoint,'+',after-checkpoint)
+      return
+    }
+    if(writeCut||['--restart-review','--restart-review-stale','--restart-writer','--restart-writer-failed','--restart-writer-stale-source'].some(flag=>process.argv.includes(flag))){
+      if(writeCut){
+        // Split just the physical write in this isolated copy. The restart,
+        // persisted tool input, controller journal and recovery are real.
+        const file=path.join(project,plugin,'index.ts')
+        const js=await fs.readFile(file,'utf8')
+        const anchor='await file.writeFile(bytes)'
+        assert.equal(js.split(anchor).length,2)
+        let instrumented=js.replace(anchor,
+          'await file.writeFile(bytes.subarray(0,'+cutOffset+')); await file.sync(); await new Promise(resolve=>setTimeout(resolve,30000)); call.signal.throwIfAborted(); await file.writeFile(bytes.subarray('+cutOffset+'))')
+        if(secondWrite){
+          const append='await file.writeFile(bytes.subarray(offset))'
+          assert.equal(js.split(append).length,2)
+          instrumented=instrumented.replace(append,
+            'await file.writeFile(bytes.subarray(offset,'+(writeCut==='double-full'?'bytes.length':'offset+2')+')); await file.sync(); await new Promise(resolve=>setTimeout(resolve,30000)); signal.throwIfAborted()')
+        }
+        if(secondReview&&!twoReviews){
+          const verdict='verdict=result.answer\n        reviewID=result.id'
+          assert.equal(js.split(verdict).length,2)
+          instrumented=instrumented.replace(verdict,verdict+'\n        await new Promise(resolve=>setTimeout(resolve,30000))')
+        }
+        await fs.writeFile(file,instrumented)
+      }
+      const staleSource=writeCut==='source'||process.argv.includes('--restart-writer-stale-source')
+      const stale=staleSource||['prefix','overlong','replaced','link','symlink','deleted','deny','deny-read','policy','double-source','double-rollback'].includes(writeCut)||process.argv.includes('--restart-review-stale')
       const failed=process.argv.includes('--restart-writer-failed')
-      const writer=failed||staleSource||process.argv.includes('--restart-writer')
+      const writer=!!writeCut||failed||staleSource||process.argv.includes('--restart-writer')
       const source=path.join(project,'restart-input.csv')
       await fs.writeFile(source,'value\n3\n4\n')
       const sourceBefore=await fs.stat(source,{bigint:true})
@@ -521,44 +783,121 @@ async function main(){
           return JSON.parse(db.prepare('SELECT value FROM kv WHERE key LIKE ?').get('%/turn/'+id+'/%').value)
         }finally{db.close()}
       }
-      await api(session+'/prompt',{text:'Прочитай restart-input.csv. Создай в корне только restart-report.json, исходники не меняй. Суммируй значения. Без shell и сети. Нужна независимая рецензия.'})
-      const beforeCalls=writer?3:4
+      await api(session+'/prompt',{text:'Прочитай restart-input.csv. Создай в корне только '+reportName+', исходники не меняй. Суммируй значения. Без shell и сети. Нужна независимая рецензия.'})
+      const beforeCalls=writeCut?2:writer?3:4
+      const result=path.join(project,reportName)
+      if(writeCut){
+        for(let i=0;i<180&&calls.length<=2;i++){
+          if((await fs.stat(result).catch(()=>null))?.size===cutOffset){await delay(120);break}
+          await delay(50)
+        }
+      }
       for(let i=0;i<200&&calls.length<beforeCalls;i++)await delay(60)
+      if(writeCut&&calls.length!==beforeCalls){
+        const history=(await api('/api/session/'+turnReceipt().checkpoint.worker+'/context')).data
+        console.error('Unexpected worker result',history.flatMap(m=>m.type==='assistant'?
+          m.content.filter(p=>p.type==='tool').map(p=>[p.name,p.state.status,p.state.error?.message]):[]))
+      }
       assert.equal(calls.length,beforeCalls,JSON.stringify((await api(session+'/context')).data.flatMap(m=>
         m.type==='assistant'?m.content.filter(p=>p.type==='text').map(p=>p.text):[])))
-      assert.equal(calls.at(-1).model,writer?'worker':'judge')
-      const result=path.join(project,'restart-report.json')
+      assert.equal(calls.at(-1).model,writer?reportWorker:'judge')
       const before=await fs.stat(result,{bigint:true})
+      if(writeCut)assert.deepEqual(await fs.readFile(result),Buffer.from(reportBody).subarray(0,cutOffset))
       if(writer){
         const {checkpoint}=turnReceipt()
         assert.equal(checkpoint.stage,'execution')
         assert.equal(checkpoint.ready,false)
         const history=(await api('/api/session/'+checkpoint.worker+'/context')).data
-        const receipts=history.filter(m=>m.type==='assistant').flatMap(m=>m.content.filter(p=>p.type==='tool'&&p.name==='write'))
+        const receipts=history.filter(m=>m.type==='assistant').flatMap(m=>m.content.filter(p=>p.type==='tool'&&p.name!=='read'))
         assert.equal(receipts.length,1)
-        assert.equal(receipts[0].state.status,failed?'error':'completed')
+        assert.equal(receipts[0].state.status,writeCut?'running':failed?'error':'completed',JSON.stringify(receipts[0].state.error))
+        if(writeCut)assert.deepEqual(checkpoint.files,[])
         assert.equal(history.some(m=>m.type==='assistant'&&m.finish==='stop'),false)
       }
+      if(writeCut==='cancel'){
+        assert((await api(session+'/interrupt',{})).interrupted)
+        await api('/api/experimental/session/'+id+'/wait',{})
+        await delay(400)
+      }
       const done=once(host,'exit')
-      host.kill('SIGKILL')
+      host.kill(writeCut==='shutdown'?'SIGTERM':'SIGKILL')
       await done
       if(staleSource)await fs.writeFile(source,'value\n3\n5\n')
-      else if(stale)await fs.writeFile(result,'{"sum":8}\n')
+      else if(writeCut==='prefix')await fs.writeFile(result,'{"bad')
+      else if(writeCut==='replaced'){await fs.rename(result,result+'.old');await fs.writeFile(result,reportBody)}
+      else if(writeCut==='link')await fs.link(result,result+'.link')
+      else if(writeCut==='symlink'){await fs.rename(result,result+'.old');await fs.symlink(result+'.old',result)}
+      else if(writeCut==='overlong')await fs.writeFile(result,reportBody+'-other')
+      else if(writeCut==='deleted')await fs.rename(result,result+'.old')
+      else if(writeCut==='policy')await fs.writeFile(path.join(config,'astra-auto-policy.json'),JSON.stringify({...policy,maxRequests:8}))
+      else if(writeCut==='deny'||writeCut==='deny-read'){
+        shipped.agents['astra-auto'].permissions.push({action:writeCut==='deny'?'edit':'read',resource:'*',effect:'deny'})
+        await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      }
+      else if(stale&&!secondWrite)await fs.writeFile(result,'{"sum":8}\n')
+      let protectedBytes=stale&&writeCut?await fs.readFile(result).catch(()=>null):null
       await restart()
       await api('/api/agent')
+      let secondStat
+      if(secondWrite||secondReview){
+        const n=secondReview||writeCut==='double-full'?Buffer.byteLength(reportBody):cutOffset+2
+        for(let i=0;i<160;i++){
+          if((await fs.stat(result)).size===n&&calls.length===(secondReview?3:2))break
+          await delay(50)
+        }
+        assert.deepEqual(await fs.readFile(result),Buffer.from(reportBody).subarray(0,n))
+        assert.equal(calls.length,secondReview?3:2)
+        if(secondReview&&!twoReviews){
+          const {DatabaseSync}=require('node:sqlite')
+          const db=new DatabaseSync(path.join(env.XDG_DATA_HOME,'opencode','opencode.db'),{readOnly:true})
+          try{
+            const archived=db.prepare("SELECT COUNT(*) AS n FROM session_v2 WHERE metadata LIKE ? AND metadata LIKE ? AND time_archived IS NOT NULL")
+            for(let i=0;i<120&&!archived.get('%'+id+'%','%review%').n;i++)await delay(50)
+            assert.equal(archived.get('%'+id+'%','%review%').n,1)
+          }finally{db.close()}
+        }
+        secondStat=await fs.stat(result,{bigint:true})
+        if(writeCut==='double-cancel'){
+          assert((await api(session+'/interrupt',{})).interrupted)
+          await api('/api/experimental/session/'+id+'/wait',{})
+          await delay(300)
+        }
+        const exited=once(host,'exit')
+        host.kill(writeCut==='double-shutdown'?'SIGTERM':'SIGKILL')
+        await exited
+        // The new process runs the actual plugin, without any injected delay.
+        await fs.copyFile(path.join(rootSource,plugin,'index.ts'),path.join(project,plugin,'index.ts'))
+        if(writeCut==='double-source')await fs.writeFile(source,'value\n3\n6\n')
+        if(writeCut==='double-rollback')await fs.truncate(result,2)
+        if(writeCut==='judge-stale')await fs.writeFile(result,'{"sum":8}\n')
+        if(writeCut==='judge-short')await fs.truncate(result,cutOffset)
+        protectedBytes=await fs.readFile(result)
+        await restart()
+        await api('/api/agent')
+        if(writeCut==='judge-limit'){
+          for(let i=0;i<120&&calls.length<4;i++)await delay(60)
+          assert.equal(calls.length,4)
+          const killed=once(host,'exit')
+          host.kill('SIGKILL')
+          await killed
+          await restart()
+          await api('/api/agent')
+        }
+      }
       let context
-      if(failed){
+      if(failed||writeCut==='cancel'||writeCut==='double-cancel'){
         await delay(800)
         context=(await api(session+'/context')).data
         assert.equal(context.filter(m=>m.type==='user').length,1)
         assert.equal(context.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes('выполнено после перезапуска'))),false)
         assert.equal(calls.length,beforeCalls)
-        assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,before.mtimeNs)
-        assert.equal(await fs.readFile(result,'utf8'),'{"sum":7}\n')
-        console.log('RESTART_WRITER_FAILED_OK valid-looking file alone never triggers a review or a second write')
+        assert.equal((await fs.stat(result,{bigint:true})).mtimeNs,(secondStat??before).mtimeNs)
+        assert.equal(await fs.readFile(result,'utf8'),failed?reportBody:reportBody.slice(0,secondStat?cutOffset+2:cutOffset))
+        console.log(failed?'RESTART_WRITER_FAILED_OK':'RESTART_CANCEL_OK','no review or second write')
         return
       }
-      const expected=stale?'Автопроверка после перезапуска остановлена':'выполнено после перезапуска'
+      const changedDuringReview=['drift','judge-stale','judge-short','outage-drift'].includes(writeCut)
+      const expected=reviewerFailed?'НЕ ПРИНЯТО':stale||changedDuringReview?'Автопроверка после перезапуска остановлена':'выполнено после перезапуска'
       const showsOutcome=messages=>messages.some(m=>m.type==='assistant'&&m.content.some(p=>p.type==='text'&&p.text.includes(expected)))
       for(let i=0;i<150;i++){
         context=(await api(session+'/context')).data
@@ -568,9 +907,20 @@ async function main(){
       assert.equal(context.filter(m=>m.type==='user').length,1)
       const summary=JSON.stringify(context.map(m=>[m.type,m.outcome,m.error?.type,
         m.type==='assistant'&&m.content.filter(p=>p.type==='text').map(p=>p.text)]))
+      if(!showsOutcome(context)&&writeCut){
+        const history=(await api('/api/session/'+turnReceipt().checkpoint.worker+'/context')).data
+        console.error('Interrupted call',history.flatMap(m=>m.type==='assistant'?
+          m.content.filter(p=>p.type==='tool').map(p=>[p.name,p.state.status,p.state.error,m.error]):[]),turnReceipt().state)
+      }
       assert(showsOutcome(context),summary)
       if(stale){
         assert.equal(calls.length,beforeCalls)
+        if(writeCut){
+          assert.deepEqual(await fs.readFile(result).catch(()=>null),protectedBytes)
+          assert.notEqual(turnReceipt().state,'accepted')
+          console.log('RESTART_WRITING_STOP_OK',writeCut)
+          return
+        }
         assert.equal(await fs.readFile(result,'utf8'),staleSource?'{"sum":7}\n':'{"sum":8}\n')
         if(staleSource){
           assert.equal(await fs.readFile(source,'utf8'),'value\n3\n5\n')
@@ -579,33 +929,63 @@ async function main(){
         console.log((staleSource?'RESTART_WRITER_STALE_SOURCE_OK':'RESTART_STALE_OK')+' changed data is preserved and no reviewer is called')
         return
       }
-      assert.deepEqual(calls.map(c=>c.model),['worker','worker','worker',...(writer?[]:['judge']),'judge'],summary)
+      const expectedCalls=beforeCalls+(twoReviews?2:1)
+      assert.deepEqual(calls.map(c=>c.model),[reportWorker,reportWorker,...(writeCut?[]:['worker']),...(writer&&!twoReviews?[]:['judge']),'judge'],summary)
+      if(twoReviews){
+        assert.equal(calls.at(-2).tools,0)
+        assert.equal(calls.at(-2).messages,calls.at(-1).messages)
+      }
       const review=calls.at(-1)
       assert.equal(review.tools,0)
       const accepted=turnReceipt()
+      if(changedDuringReview||reviewerFailed){
+        assert.notEqual(accepted.state,'accepted')
+        assert.equal(accepted.requests,expectedCalls)
+        if(writeCut==='unavailable')assert.match(summary,/HTTP 503/)
+        assert.equal(await fs.readFile(result,'utf8'),writeCut==='judge-short'?reportBody.slice(0,cutOffset):changedDuringReview?'{"sum":8}\n':reportBody)
+        assert.doesNotMatch(summary,/выполнено после перезапуска/)
+        assert.doesNotMatch(summary,/CONTROLLER_ERROR/)
+        await restart()
+        await api('/api/agent')
+        await delay(500)
+        assert.equal(calls.length,expectedCalls)
+        console.log('RESTART_WRITING_NO_ACCEPT_OK',writeCut)
+        return
+      }
       assert.equal(accepted.state,'accepted')
       assert.equal(accepted.recovery.restart,true)
       assert.equal(accepted.checkpoint.mutations,1)
-      assert.equal(accepted.requests,beforeCalls+1)
+      assert.equal(accepted.requests,expectedCalls)
+      if(secondReview)assert.equal(accepted.recovery.requests,expectedCalls-2)
       if(writer){
         const request=JSON.parse(review.messages).findLast(m=>m.role==='user')
         const content=typeof request.content==='string'?request.content:request.content.map(part=>part.text??'').join('\n')
         const packet=JSON.parse(content.trimEnd().split('\n').at(-1))
-        assert.deepEqual(packet.observedFiles.map(({path,text})=>({path,text})),[{path:'restart-report.json',text:'{"sum":7}\n'}])
+        assert.deepEqual(packet.observedFiles.map(({path,text})=>({path,text})),[{path:reportName,text:reportBody}])
         assert.deepEqual(packet.sourceFiles.map(({path,text})=>({path,text})),[{path:'restart-input.csv',text:'value\n3\n4\n'}])
-        assert.deepEqual(packet.steps.flatMap(step=>step.operations.map(op=>op.tool)),['read','write'])
+        assert.deepEqual(packet.steps.flatMap(step=>step.operations.map(op=>op.tool)),writeCut?['read']:['read','write'])
+        if(writeCut){
+          assert.equal(packet.controllerVerifiedAfterRestart,reportName)
+          assert.equal(accepted.recovery.appendedBytes,Buffer.byteLength(reportBody)-cutOffset)
+          assert.equal(accepted.checkpoint.files.length,1)
+          if(writeCut==='shutdown'){
+            assert.equal(accepted.tokenBill.complete,true)
+            assert.equal(accepted.tokenBill.rows.reduce((sum,r)=>sum+r.tokens,0),12)
+          }
+        }
       }
       const restored=await fs.stat(result,{bigint:true})
-      assert.equal(restored.mtimeNs,before.mtimeNs)
+      if(secondReview||writeCut==='double-full')assert.equal(restored.mtimeNs,secondStat.mtimeNs)
+      if(!writeCut||writeCut==='full')assert.equal(restored.mtimeNs,before.mtimeNs)
       assert.equal(restored.ino,before.ino)
-      assert.equal(await fs.readFile(result,'utf8'),'{"sum":7}\n')
+      assert.equal(await fs.readFile(result,'utf8'),reportBody)
       assert.equal((await fs.stat(source,{bigint:true})).mtimeNs,sourceBefore.mtimeNs)
       assert.equal(await fs.readFile(source,'utf8'),'value\n3\n4\n')
       await restart()
       await api('/api/agent')
       await delay(500)
-      assert.equal(calls.length,beforeCalls+1,'a second restart cannot re-run the review')
-      console.log((writer?'RESTART_WRITER_OK':'RESTART_REVIEW_OK')+' hard restart, one user turn, one write, review only, no duplicate attempt')
+      assert.equal(calls.length,expectedCalls,'a second restart cannot re-run the review')
+      console.log((writeCut?'RESTART_WRITING_OK '+writeCut:writer?'RESTART_WRITER_OK':'RESTART_REVIEW_OK')+' restart, one user turn, one write, review only, no duplicate attempt')
       return
     }
     async function checkPatchDeadline(){

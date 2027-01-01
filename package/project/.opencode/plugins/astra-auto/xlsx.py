@@ -139,7 +139,7 @@ def snapshot(sheet, styles):
     )
 
 
-def main(source, sheet_name, staged):
+def main(source, sheet_name, staged, mode="create"):
     source = Path(source)
     raw = source.read_bytes()
     book = read_book(raw)
@@ -179,9 +179,17 @@ def main(source, sheet_name, staged):
     if end > len(kept):
         sheet.delete_rows(len(kept)+1, end-len(kept))
     sheet.cell(len(kept),2,formula)
-    with Path(staged).open("xb") as output:
-        book.save(output)
-    result = Path(staged).read_bytes()
+    if mode == "create":
+        with Path(staged).open("xb") as output:
+            book.save(output)
+    else:
+        require(mode == "verify")
+    # Verification never changes a candidate saved by a previous process.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(staged, flags), "rb") as saved:
+        meta = os.fstat(saved.fileno())
+        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16_000_000)
+        result = saved.read(16_000_001)
     verified = read_book(result)
     after = verified[sheet_name]
     require(verified.sheetnames == book.sheetnames and after.sheet_state == sheet.sheet_state)
