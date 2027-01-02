@@ -130,7 +130,9 @@ export function intent(raw:string,prior?:Creative,rules:Readonly<Rules>=released
   if(build&&(approved.test(x)||prior&&!newDesign.test(x)))return {...base,implementation:true}
   const designingSite=webBuild.test(x)
   const original=direction.test(x),expressive=affect.test(x)
-  if(/(?:без креатива|не придумывай(?! (?:события|факты|даты|подробности|цены|цифры|имена|биографию)(?!\p{L}))|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
+  // A constraint on factual claims still leaves the design open. Keep the
+  // constraint in the original brief for both the designer and the reviewer.
+  if(/(?:без креатива|не придумывай(?!\s+(?:никаких\s+)?(?:события|факты|даты|подробности|цены|цифры|имена|биографию|отзыв(?:ы|ов)|гаранти[ий]|контакт(?:ы|ов)|дефицит|кейс(?:ы|ов)|цитат(?:ы)?|статистику|метрики)(?!\p{L}))|без творческ|no creative changes)/iu.test(x))return {...base,implementation:build}
   const nameOnly=naming.test(x)&&!/(?:концепци|дизайн|интерьер|фасад|visual|concept).{0,80}(?:названи|слоган|name|slogan)/iu.test(x)
   const arrival=rules.entry==="broad"?/вход|\bentrance\b/iu.test(x):rules.entry==="scoped"&&entry.test(x)&&!utility.test(x)
   const freeIdea=/^(?:придумай (?:что[- ](?:нибудь|то)|чего[- ]нибудь)|пофантазируй|удиви меня|surprise me|use your imagination)(?!\p{L})/iu.test(x)

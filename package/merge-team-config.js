@@ -229,7 +229,7 @@ function migrateTeamConfig(currentText,latestText,globalMode,enableAuto){
   });
   // Rename only exact factory defaults. Keep custom descriptions, prompts,
   // model and provider names, and the IDs referenced by existing sessions.
-  var presetNames=["Astra Auto 2.0 RC","Astra Auto 2.1 RC","Astra Auto 2.1 RC.24 Pro","Astra Auto 2.1 RC.25 Pro","Astral Harness 2.1 RC.25","Astral Harness 2.1 RC.26","Astral Harness 2.1 RC.27","Astral Harness 2.1 RC.28","Astral Harness 2.1 RC.29 Pro","Astral Harness 2.2 RC.1","Astral Harness 2.2 RC.2","Astral Harness 2.2 RC.3","Astral Harness 2.3 RC.1","Astral Harness 2.3 RC.2","Astral Harness 2.4 RC.1","Astral Harness 2.4 RC.2","Astral Harness 2.4 RC.3"];
+  var presetNames=["Astra Auto 2.0 RC","Astra Auto 2.1 RC","Astra Auto 2.1 RC.24 Pro","Astra Auto 2.1 RC.25 Pro","Astral Harness 2.1 RC.25","Astral Harness 2.1 RC.26","Astral Harness 2.1 RC.27","Astral Harness 2.1 RC.28","Astral Harness 2.1 RC.29 Pro","Astral Harness 2.2 RC.1","Astral Harness 2.2 RC.2","Astral Harness 2.2 RC.3","Astral Harness 2.3 RC.1","Astral Harness 2.3 RC.2","Astral Harness 2.4 RC.1","Astral Harness 2.4 RC.2","Astral Harness 2.4 RC.3","Astral Harness 2.5 RC.1"];
   function refreshPreset(path,previous){
     var current=getValue(state,path);
     if(previous.indexOf(current)===-1)return;

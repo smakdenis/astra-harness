@@ -47,6 +47,7 @@ opencode.jsonc
 .opencode/plugins/astra-auto/project-notes.ts
 .opencode/plugins/astra-auto/review-depth.ts
 .opencode/plugins/astra-auto/layout.ts
+.opencode/plugins/astra-auto/viewport.ts
 .opencode/plugins/astra-auto/pro-review.ts
 .opencode/plugins/astra-auto/js-cases.ts
 .opencode/plugins/astra-auto/creative.ts

@@ -58,7 +58,34 @@ function patchDeadlineReply(res,model,mode,index){
   res.writeHead(200,{'content-type':'text/event-stream'})
   res.end(events.map((e,sequence_number)=>'event: '+e.type+'\ndata: '+JSON.stringify({...e,sequence_number})+'\n\n').join(''))
 }
+function landingRepair(firstPage,deleteOnly){
+  // Exceed the ordinary 16 KiB read limit, with the defective block near the end.
+  const heading='<h1>Бумага</h1>'
+  const scene='<svg viewBox="0 0 320 80" aria-hidden="true"><path d="M0 80L100 0L320 60Z"/></svg>'
+  const draft='<h1>Бумага</h1><p>Как это работает</p>'
+  const fixed='<h1>Персональная установка</h1><details><summary>Как это работает</summary>Настроим приложение на вашем устройстве.</details>'
+  const seed=firstPage.replace('</style>','/*'+'x'.repeat(17000)+'*/</style>')
+    .replace('<main>','<main id="poster">\n').replace('</main>','\n</main><script>void 0</script>')
+  const nav='<nav><a href="#poster">Установка</a></nav>'
+  const block=deleteOnly?nav+'\n</svg>\n'+fixed:draft
+  const before=seed.replace(heading,scene+'\n'+block)+'\n'
+  const after=deleteOnly?before.replace('\n</svg>\n','\n'):before.replace(draft,fixed)
+  const defects=deleteOnly?['2. Сразу после </nav> стоит лишний закрывающий тег </svg>. Убери эту строку.']:
+    ['1. В заголовке нет названия услуги, укажи персональную установку.',
+    '2. Текст «Как это работает» не раскрывает сценарий, добавь details с описанием.']
+  const hunk='*** Update File: index.html\n@@\n'
+  const update=(from,to)=>hunk+'-'+from+'\n+'+to.replaceAll('\n','\n+')
+  const patches={2:'*** Add File: index.html\n+'+seed.replaceAll('\n','\n+'),
+    3:update(heading,scene+'\n'+heading),4:update(heading,block),
+    7:deleteOnly?hunk+' '+nav+'\n-</svg>\n '+fixed:update(draft,fixed)}
+  return {before,after,defects,patches}
+}
 async function main(){
+  const firstPage='<!doctype html><html lang="ru"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Бумага</title><style>body{margin:0}h1{font-size:clamp(2rem,7vw,5rem)}</style></head><body><main><h1>Бумага</h1></main></body></html>'
+  const readyPage=firstPage.replace('</main>','<details><summary>Сценарий</summary>Установка</details></main>')
+  const landing=process.argv.find(s=>['--landing-continue','--landing-repair','--landing-repair-veto','--landing-repair-stale','--landing-repair-delete'].includes(s))?.slice(2)
+  const deleteOnly=landing==='landing-repair-delete'
+  const repair=landing?.startsWith('landing-repair')?landingRepair(firstPage,deleteOnly):undefined
   const bundle=process.argv.find(s=>s.startsWith('--restart-bundle='))?.split('=')[1]
   const siteData={'index.html':'<html><head><link rel="stylesheet" href="style.css"></head><body><h1>Маяк</h1><button id="count">0</button><script src="app.js"></script></body></html>','style.css':'button { color: #333; font-size: 2rem }','app.js':'document.querySelector("#count").onclick=e=>e.target.textContent="1";'}
   const writeCut=process.argv.find(s=>s.startsWith('--restart-writing='))?.split('=')[1]
@@ -126,6 +153,34 @@ async function main(){
       }else if(mode.endsWith('-hint')&&step===3)answer='Сайт записан, формы счётчика исправлены.'
       else if(step===2){step++;return}
       else answer='Unexpected second worker call.'
+    }else if(repair){
+      calls.at(-1).offered=(input.tools??[]).map(t=>t.function.name)
+      if(step===0)answer='Бумажный постер с заголовком услуги и раскрывающимся сценарием установки.'
+      else if(step===1)tool={name:'glob',arguments:JSON.stringify({path:project,pattern:'*',hidden:true})}
+      else if(repair.patches[step]){
+        if(step===7&&mode==='landing-repair-stale')await fs.writeFile(path.join(project,'index.html'),'External change')
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n'+repair.patches[step]+'\n*** End Patch'})}}
+      else if(step===5)answer='Сохранил index.html с иллюстрацией. В браузере не запускал.'
+      else if(step===6)answer=JSON.stringify({verdict:'fail',defects:repair.defects})
+      else if(step===8)answer=deleteOnly?'Убрал лишний закрывающий тег SVG в index.html.':'Исправил заголовок и раскрытие сценария в index.html.'
+      else if(step===9&&(mode==='landing-repair'||deleteOnly))answer=JSON.stringify({verdict:'pass',defects:[],checks:[
+        {id:1,ok:true,evidence:'Заголовок h1 называет услугу и масштабируется через clamp.'},
+        {id:2,ok:true,evidence:deleteOnly?'Единственный SVG закрыт перед nav, после навигации сразу идёт h1.':'Элемент details с summary раскрывает и скрывает описание установки.'}
+      ]})
+      else answer=JSON.stringify({verdict:'fail',defects:['2. В сценарии нет шага проверки настройки.']})
+    }else if(mode==='landing-continue'){
+      if(step===0)answer='PAPER-STUDIO. Крупный заголовок и раскрывающийся сценарий установки.'
+      else if(step===1)tool={name:'glob',arguments:JSON.stringify({path:project,pattern:'*',hidden:true})}
+      else if(step===2)tool={name:'glob',arguments:JSON.stringify({path:path.join(home,'.agents','skills'),pattern:'**/paper-studio*/SKILL.md',hidden:true})}
+      else if(step===3)tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Add File: index.html\n+'+firstPage+'\n*** End Patch'})}
+      else if(step===4)answer='[ASTRA_CONTINUE] Страница записана. Осталось добавить раскрывающийся сценарий.'
+      else if(step===5&&messages.includes('Продолжай исходную задачу в этой же сессии'))
+        tool={name:'patch',arguments:JSON.stringify({patchText:'*** Begin Patch\n*** Update File: index.html\n@@\n-'+firstPage+'\n+'+readyPage+'\n*** End Patch'})}
+      else if(messages.includes('Независимая проверка.'))answer=JSON.stringify({verdict:'pass',defects:[],checks:[
+        {id:1,ok:true,evidence:'Заголовок h1 масштабируется от 2rem до 5rem через clamp.'},
+        {id:2,ok:true,evidence:'Элемент details с summary раскрывает сценарий установки без внешних ресурсов.'}
+      ]})
+      else answer='Сохранил index.html с раскрывающимся сценарием установки. В браузере не запускал.'
     }else if(mode==='photo-concept'){
       if(messages.includes('Этап концепции.'))answer='CONCEPT-ALBUM. Название серии крупно, подпись раскрывается по нажатию.'
       else if(messages.includes('Независимая проверка.'))answer=JSON.stringify({verdict:'pass',defects:[],checks:[
@@ -548,6 +603,91 @@ async function main(){
     shipped.agents['astra-auto'].permissions=['edit','write','read','patch'].map(action=>({action,resource:'*',effect:'allow'}))
     await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
     await fs.writeFile(path.join(root,'outside.txt'),'outside-fixture-marker')
+    if(landing){
+      const variants=['low','medium','high','xhigh','max'].map(id=>({id,settings:{reasoningEffort:id}}))
+      const author='gpt-6.3-astra',judge='gpt-6.2-sol'
+      provider.models=Object.fromEntries([author,judge,'gpt-6.1-sol'].map(name=>[name,{name,...def,variants}]))
+      if(!repair)await fs.mkdir(path.join(home,'.agents','skills'),{recursive:true})
+      await fs.writeFile(path.join(project,'opencode.jsonc'),JSON.stringify(shipped))
+      await scenario(landing,{prefer:[],maxOutput:4096,localSiteMaxOutput:12288,maxTaskRequests:72,research:false})
+      if(repair){
+        const {before,after,defects}=repair
+        const brief='Создай продающий лендинг. Продаём персональную установку. Покажи раскрывающийся сценарий. '+
+          'Нужна авторская графика. Создай один новый index.html, CSS и JS внутри. Без сети, без shell.'
+        const {out}=await prompt(brief)
+        if(landing==='landing-repair-stale'){
+          assert(calls.length===8||calls.length===9,out)
+          assert.equal(await fs.readFile(path.join(project,'index.html'),'utf8'),'External change')
+          assert.match(out,/НЕ ПРИНЯТО/,out)
+          console.log('LANDING_REPAIR_STALE_OK later external change is preserved')
+          return
+        }
+        assert.equal(calls.length,10,out)
+        assert.deepEqual(calls.map(c=>c.model),[author,author,author,author,author,author,judge,author,author,judge])
+        assert.match(calls[0].messages,/Этап концепции\./)
+        assert.deepEqual(calls[7].offered,['patch'])
+        assert.equal(calls[8].tools,0)
+        const request=call=>{
+          const users=JSON.parse(call.messages).filter(m=>m.role==='user')
+          assert.equal(users.length,1,'expected a fresh child session')
+          const content=users[0].content
+          return typeof content==='string'?content:content.map(part=>part.text).join('\n')
+        }
+        const includesFile=(text,source)=>text.includes(source)||text.includes(JSON.stringify(source))
+        const correction=request(calls[7])
+        assert(includesFile(correction,before),'repair needs the entire original page')
+        for(const defect of defects)assert(correction.includes(defect),defect)
+        for(const [index,source] of [[6,before],[9,after]]){
+          const call=calls[index],review=request(call)
+          assert.equal(call.tools,0)
+          assert.match(review,/Всего 2,.*Дизайн по разметке.*Техника по коду/s)
+          assert(Buffer.byteLength(source)>16384&&Buffer.byteLength(source)<30000)
+          assert(includesFile(review,source),'review '+index+' needs the entire current page')
+          assert(!includesFile(review,index===6?after:before),'unexpected version in review '+index)
+        }
+        assert.equal(await fs.readFile(path.join(project,'index.html'),'utf8'),after)
+        assert.doesNotMatch(out,/ASTRA_CONTINUE/)
+        if(landing==='landing-repair-veto'){
+          assert.match(out,/НЕ ПРИНЯТО/,out)
+          assert.doesNotMatch(out,/Astra Auto · выполнено/)
+          console.log('LANDING_REPAIR_VETO_OK independent second veto stops after one patch')
+        }else{
+          assert.match(out,/Astra Auto · выполнено/,out)
+          assert.doesNotMatch(out,/НЕ ПРИНЯТО/)
+          if(deleteOnly)console.log('LANDING_REPAIR_DELETE_OK removed only the stray closing SVG tag between unchanged lines')
+          else console.log('LANDING_REPAIR_OK one patch after veto, full disk snapshots, design and behavior checked again')
+        }
+        return
+      }
+      const brief='Создай продающий лендинг. Продаём персональную установку. Не придумывай отзывы, гарантии, контакты, дефицит. '+
+        'Примени принципы paper-studio. Покажи раскрывающийся сценарий. Нужен вау-эффект, авторская графика. '+
+        'Создай один новый index.html, CSS и JS внутри. Без сети, без shell.'
+      const result=await prompt(brief)
+      assert.match(result.out,/Astra Auto · выполнено/,result.out)
+      assert.match(result.out,/Поиск внешнего руководства отклонён/)
+      assert.doesNotMatch(result.out,/ASTRA_CONTINUE|НЕ ПРИНЯТО/)
+      assert.equal(calls.length,8)
+      assert.match(calls[0].messages,/Этап концепции\./)
+      assert(calls[0].model===author&&calls[0].effort==='max')
+      assert(calls.slice(1,7).every(c=>c.model===author&&c.effort==='xhigh'))
+      assert.deepEqual(calls.map(c=>c.tools>0),[false,true,true,true,true,true,true,false])
+      assert.match(calls[1].messages,/320, 390, 768 и 1440 px/)
+      assert.match(calls[0].messages,/разные по сути задачи аудитории/)
+      assert.match(calls[0].messages,/даже на телефоне должно быть понятно, что покупают/)
+      assert.match(calls[1].messages,/Превышай его ради требований и качества/)
+      assert.match(calls[1].messages,/порядок Tab/)
+      assert.match(calls[1].messages,/первый законченный блок до 1200 токенов/)
+      assert.match(calls[3].messages,/external_directory/)
+      assert.match(calls[5].messages,/Продолжай исходную задачу в этой же сессии/)
+      assert.equal(calls[7].model,judge)
+      const proof=reviewData(calls[7])
+      assert.match(proof.concept,/PAPER-STUDIO/)
+      assert.match(proof.answer,/Поиск внешнего руководства отклонён/)
+      assert.equal(await fs.readFile(path.join(project,'index.html'),'utf8'),readyPage+'\n')
+      assert.deepEqual(proof.observedFiles.map(f=>[f.path,f.text]),[['index.html',readyPage+'\n']])
+      console.log('LANDING_CONTINUE_OK Max concept, xhigh implementation, denied optional glob, create, resume, update, independent disk review')
+      return
+    }
     if(bundle?.startsWith('copy')){
       const python=process.env.ASTRA_FILES_PYTHON
       assert(python)

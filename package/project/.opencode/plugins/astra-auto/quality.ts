@@ -52,7 +52,8 @@ export function dataOnlyContext(t:Task,material:readonly {role:string;text:strin
   return ![t.goal,...material.map(m=>m.text)].some(x=>host.test(x))
 }
 export function qualityPlan(t:Task){
-  const q=briefText(t)
+  const q=t.kind==="math"&&t.textOnly&&/данные ниже|data below/iu.test(t.goal)&&t.goal===t.last?
+    t.goal.split(/\r?\n/u,1)[0]:briefText(t)
   const has=(fmt:string)=>t.delivery?.files.some(f=>f.format===fmt)
   const domains=new Set<Domain>()
   const add=(name:Domain)=>domains.add(name)

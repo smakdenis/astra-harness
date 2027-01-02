@@ -428,7 +428,7 @@
       "mode": "primary",
       "model": "astra-auto/auto",
       "steps": 1,
-      "description": "Astral Harness 2.5 RC.1 — выбор подключённой модели и контролируемая проверка",
+      "description": "Astral Harness 2.5 RC.2 — выбор подключённой модели и контролируемая проверка",
       "system": "Контроллер Astral Harness получил запрос и отвечает за выполнение и проверку.",
       "permissions": []
     },
@@ -490,7 +490,7 @@
       },
       "models": {
         "auto": {
-          "name": "Astral Harness 2.5 RC.1",
+          "name": "Astral Harness 2.5 RC.2",
           "limit": {
             "context": 1000000,
             "output": 32000

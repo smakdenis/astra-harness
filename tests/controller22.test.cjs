@@ -1802,3 +1802,18 @@ test('a short storyboard keeps Max and escalates the same screenwriter after a c
   assert.deepEqual(options.log.map(r=>r[1]),['concept','implementation','review','implementation','review'])
   assert.ok(answer.includes(script)&&!answer.includes('НЕ ПРИНЯТО'),answer)
 })
+
+test('inline metrics use a checked local aggregate instead of a second paid pass',async t=>{
+  const {boot,options}=fixture(t)
+  const {analyse,usageAudit}=require('../package/project/.opencode/plugins/astra-auto/core.ts')
+  const q='Аудит затрат. Можно ли сэкономить 30%, сократив токены рецензирования на 50%? Данные ниже: id тип статус(a=принято,u=без подтверждения,r=в работе) полныйСчётчик totalБезКэша изНихReview причинаОстановки. Все завершённые ходы с полным счётчиком, включая нули. Без файлов.\n1 spreadsheet u 1 200 30 review\n2 code a 1 100 10 -\n3 text r 0 90 8 -'
+  const facts=usageAudit(analyse([{text:q}])).facts
+  options.catalog=['gpt-6.2-sol','gpt-6.1-sol'].map(id=>({id,providerID:'fixture',enabled:true,variants:[{id:'high'}],settings:{baseURL:'http://127.0.0.1:1/v1'},capabilities:{input:['text'],output:['text']},limit:{context:64000,output:8192}}))
+  let supplied=false
+  options.answer=(_,prompt)=>{supplied=prompt.includes(facts);return facts+' До цели не хватает 70 токенов.'}
+  const run=await boot()
+  const result=await run('metrics',q)
+  assert.ok(supplied,result)
+  assert.equal(options.hits,1)
+  assert.ok(result.includes(facts)&&!result.includes('НЕ ПРИНЯТО'),result)
+})
