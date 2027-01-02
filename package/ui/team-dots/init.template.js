@@ -20,7 +20,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   const current = () => ctx.GetService("Composer").Directory() || dir
   const projectName = folder => slash(folder).replace(/\/+$/,"").split("/").pop() || folder
-  const isLead = s => !s.parentId && (!s.agent || s.agent === "team-lead")
+  const isLead = s => !s.parentId && (!s.agent || s.agent === "team-lead" || s.agent === "astra-auto")
   const busy = s => s.busy || s.status === "busy"
   const attention = s => s.status === "waiting-permission" || s.status === "waiting-question"
   const colors = ["#7256D9","#128A80","#CD6942","#4079D3","#A94A8E"]
@@ -101,7 +101,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const active=!!routed && s.id===routed.id
       const st=status(s)
       const children=[ui.text(s.title||"Без названия",{color:"text-strong",size:14,truncate:true,noWrap:true,weight:active?"semibold":"medium"})]
-      let sub=st[0] || (active ? "Открыт" : "Team-lead")
+      let sub=st[0] || (active ? "Открыт" : s.agent === "astra-auto" ? "Astra Auto" : "Team-lead")
       if(s.messages) sub+="   ·   "+s.messages+" сообщ."
       children.push(ui.text(sub,{size:12,color:st[1],truncate:true}))
       const color=colors[(s.id.charCodeAt(s.id.length-1)||0)%colors.length]
@@ -139,7 +139,7 @@ module.exports = plugin.defineWindow((ctx) => {
         else nodes.push(...project.chats.map(chatRow))
       }
     }
-    if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===1?"Нажмите звезду рядом с чатом":filter===2?"Нет активных задач":"Создайте первый диалог с Team-lead",{size:13,color:"text-weak",pad:16,wrap:true}))
+    if (!nodes.length) nodes.push(ui.text(q?"Совпадений нет":filter===1?"Нажмите звезду рядом с чатом":filter===2?"Нет активных задач":"Создайте первый диалог с Astra Auto или Team-lead",{size:13,color:"text-weak",pad:16,wrap:true}))
     return ui.frame({direction:"col",gap:12,pad:panel?12:18,w:"full",h:panel?"full":510},[
       row({gap:10},[badge(),ui.frame({direction:"col",grow:1,gap:2},[
         ui.text("Мои чаты",{size:17,weight:"semibold",color:"text-strong"}),label("Проекты и чаты команды")

@@ -7,10 +7,12 @@ for(const root of ['C:\\Projects\\Team','/home/example/Team']){
   const other=root+'/Other'
   const sessions=[
     {id:'a',directory:root,agent:'team-lead',title:'Закупка',status:'idle'},
-    {id:'b',directory:other,agent:'team-lead',title:'Разработка',status:'idle'},
+    {id:'b',directory:other,agent:'astra-auto',title:'Разработка',status:'idle'},
     {id:'c',directory:other,agent:'team-sol',parentId:'b',title:'Исполнитель',status:'busy'},
     {id:'d',directory:root,agent:'build',title:'Другой агент'},
-    {id:'e',directory:other,agent:'team-lead',title:'Архивный тест'}
+    {id:'e',directory:other,agent:'astra-auto',title:'Архивный тест'},
+    {id:'f',directory:root,agent:'astra-auto',title:'Автовыбор',status:'idle'},
+    {id:'g',directory:root,agent:'astra-auto',title:'Вложенный',parentId:'a'}
   ]
   const signal={Connect(){},Fire(){}}
   const stores=new Map()
@@ -40,7 +42,9 @@ for(const root of ['C:\\Projects\\Team','/home/example/Team']){
   assert.ok(render().some(n=>n.label==='Other'))
   assert.ok(render().some(n=>n.text==='Закупка'))
   assert.ok(render().some(n=>n.text==='Разработка'))
-  assert.ok(!render().some(n=>n.text==='Исполнитель'||n.text==='Другой агент'||n.text==='Архивный тест'))
+  assert.ok(render().some(n=>n.text==='Автовыбор'))
+  assert.ok(render().some(n=>n.text==='Astra Auto'))
+  assert.ok(!render().some(n=>['Исполнитель','Другой агент','Архивный тест','Вложенный'].includes(n.text)))
   assert.ok(specs.chats.show().busy)
   assert.ok(render().some(n=>n.text==='В работе · sol'))
   render().find(n=>n.help==='Новый чат в Other').onPress()

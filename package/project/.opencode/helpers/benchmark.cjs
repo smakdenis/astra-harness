@@ -33,7 +33,10 @@ function cases () {
       system: 'Ты извлекаешь факты из текста. Отвечай только фактами, без пояснений.',
       prompt: 'Документ: "Заказ №4712 от 3 марта 2026. Поставщик ООО «Северный ветер», сумма 184 000 ₽, срок поставки 14 мая 2026, статус: согласовано." Выдели номер, сумму, срок и статус.',
       grade (reply) {
-        if (/(?:не|отказ|отмен|отклон)[\s"'`*:]*согласован|отменен|отклонен/iu.test(reply)) return 0
+        if (/(?:неверн|неправильн|правильн|ошибоч|друг[а-я]+ сумма|отмен[её]н|отклон[её]н|не\s+согласован)/iu.test(reply)) return 0
+        if (/\d[\d ]*\s*(?:USD|доллар|EUR|евро)/iu.test(reply)) return 0
+        const numerical=reply.replace(/184\s?000|4712|14\s+мая\s+2026/giu,'')
+        if (/\d/u.test(numerical)) return 0
         const checks = [/\b4712\b/, /\b184\s?000\b/, /\b14\s+мая\s+2026/i, /(?:^|[^\p{L}])согласовано(?!\p{L})/iu]
         return checks.filter((re) => re.test(reply)).length / checks.length
       }
@@ -44,12 +47,14 @@ function cases () {
       prompt: 'Перескажи главный итог одним предложением не длиннее 20 слов: 12 февраля 2026 года в 04:17 возгорание произошло на складе №3 в Иркутске. Пострадавших нет. Пожарные потушили огонь за 47 минут, ущерб оценивается в 2,4 млн ₽.',
       grade (reply) {
         const words = reply.trim().split(/\s+/).filter(Boolean).length
-        let score = 0
-        if (words > 0 && words <= 20) score++
-        if (/склад/i.test(reply)) score++
-        if (/пострадавших\s+нет|нет\s+пострадавших/iu.test(reply)) score++
-        if (/(?<![\d.,])2[.,]4\s*(?:млн|миллиона)(?!\p{L})/iu.test(reply)) score++
-        return score / 4
+        if (words>20 || /Москва|Москве|украден|краж|доллар|USD|EUR|евро|погиб|ранен|пострадавшие есть/iu.test(reply)) return 0
+        const core=/пожар|возгоран|огонь/iu.test(reply)&&/ликвидир|потуш|тушен|тушён/iu.test(reply)
+        let score=0
+        if(words>0)score++
+        if(/склад/iu.test(reply)&&/Иркутск/iu.test(reply))score++
+        if(/пострадавших\s+нет|нет\s+пострадавших/iu.test(reply))score++
+        if(core&&/(?<![\d.,])2[.,]4\s*(?:млн|миллиона)\s*(?:₽|руб)/iu.test(reply))score++
+        return score/4
       }
     },
     {

@@ -86,6 +86,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 files=(
+  .opencode/plugins/astra-auto/arena.ts
+  .opencode/plugins/astra-auto/arena-plan.ts
+  .opencode/plugins/astra-auto/core.ts
+  .opencode/plugins/astra-auto/parallel.ts
+  .opencode/plugins/astra-auto/selftest.ts
+  .opencode/plugins/astra-auto/catalog.ts
+  .opencode/plugins/astra-auto/research.ts
+  .opencode/plugins/astra-auto/code-only.ts
+  .opencode/plugins/astra-auto/reconcile.ts
+  .opencode/plugins/astra-auto/map-cases.ts
+  .opencode/plugins/astra-auto/bounded-review.ts
+  .opencode/plugins/astra-auto/quality.ts
+  .opencode/plugins/astra-auto/skills.ts
+  .opencode/plugins/astra-auto/program.ts
+  .opencode/plugins/astra-auto/project-notes.ts
+  .opencode/plugins/astra-auto/review-depth.ts
+  .opencode/plugins/astra-auto/layout.ts
+  .opencode/plugins/astra-auto/viewport.ts
+  .opencode/plugins/astra-auto/pro-review.ts
+  .opencode/plugins/astra-auto/js-cases.ts
+  .opencode/plugins/astra-auto/creative.ts
+  .opencode/plugins/astra-auto/artifacts.ts
+  .opencode/plugins/astra-auto/delivery.ts
+  .opencode/plugins/astra-auto/render.py
+  .opencode/plugins/astra-auto/latent.py
+  .opencode/plugins/astra-auto/xlsx.ts
+  .opencode/plugins/astra-auto/xlsx.py
+  .opencode/plugins/astra-auto/deterministic.ts
+  .opencode/plugins/astra-auto/index.ts
   .opencode/plugins/astra-images/index.ts
   .opencode/plugins/lead-context/index.ts
   .opencode/plugins/vercel-token-pass/index.ts
@@ -100,6 +129,7 @@ files=(
   .opencode/helpers/worker.cjs
   .opencode/helpers/code-context.cjs
   .opencode/helpers/layout.cjs
+  .opencode/helpers/compare-astra.py
   AI-Team-Guide.md
   Test-Advanced.txt
   Test-Vercel.txt
@@ -222,3 +252,4 @@ for ((i=0;i<count;i++)); do
 done
 printf 'TEAM_PROJECT=%s\nDOTS_DIRECTORY=%s\nUpdated files: %s\n' "$target" "$config_root/plugins/team-dots" "$count"
 echo 'Migration completed in the original project. When work is idle, reload/restart OpenCode Desktop.'
+echo 'To use Auto in a new chat, select astra-auto (astra-auto/auto). Set ASTRA_ENABLE_AUTO=1 during installation to switch the original team-lead project preset.'

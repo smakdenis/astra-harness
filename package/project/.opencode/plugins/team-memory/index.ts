@@ -2,6 +2,10 @@ import { Plugin } from "@opencode/plugin"
 import { initial } from "./history"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
 
+type UserLike={type:"user";text:string;files?:readonly unknown[]}
+function userTurns(messages:readonly {type:string}[]):UserLike[]{
+  return messages.filter(m=>m.type==="user"&&"text" in m&&typeof m.text==="string") as UserLike[]
+}
 type Observation = Omit<typeof initial[number], "ok"> & { ok: boolean | null; uncached?: number }
 const groups = [
   { name: "расчёты и логика", roles: ["team-analysis", "team-sol", "team-sol-deep", "team-vercel-pro"] },
@@ -21,11 +25,11 @@ function domainFor(text: string) {
 }
 
 function topic(messages: {type:string; text?:string}[]) {
-  const turns = messages.filter(m => m.type === "user").slice(-5).reverse()
+  const turns = messages.filter(m => m.type === "user").reverse()
   for (const turn of turns) {
     const text = turn.text ?? ""
     const domain = domainFor(text)
-    if (domain !== "прочее" || !/^\s*(да(?=\s|$|[.!?,])|давай|дальше|продолж|приступ|сделай|передел|исправ|доработ|проверь|закончи|ок(?=\s|$|[.!?,])|ещ[её]|повтор|теперь|go on|continue)/iu.test(text)) return domain
+    if (domain !== "прочее" || !/^\s*(да(?=\s|$|[.!?,])|давай|дальше|продолж|приступ|сделай|доделай|передел|исправ|доработ|проверь|закончи|ок(?=\s|$|[.!?,])|ещ[её]|повтор|теперь|go on|continue)/iu.test(text)) return domain
   }
   return "прочее"
 }
@@ -57,7 +61,7 @@ function guidance(rows: Observation[], domain: string, report: boolean) {
     if (bucket.length < 40) bucket.push(row)
     buckets.set(key, bucket)
   }
-  const stats = Array.from(buckets.values(), values => ({ ...values[0], ...rate(values) }))
+  const stats = report ? Array.from(buckets.values(), values => ({ ...values[0], ...rate(values) })) : []
   if (report) {
     const table = [
       "### Рейтинг команды",
@@ -337,7 +341,7 @@ export default Plugin.define({
       if (event.agent !== "team-lead") return
       if(event.system.some(p=>p.type==="text" && p.text.startsWith("Lite: решай самостоятельно")))return
       const messages = await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])
-      const user = messages.findLast(m => m.type === "user")
+      const user = userTurns(messages).at(-1)
       if (!user?.text) return
       const report = /^рейтинг команды[.!?]?$/iu.test(user.text.trim())
       if(!report && !Object.keys(event.tools??{}).length && ["gpt-6.1-terra","gpt-6.1-sol"].includes(event.model.id))return
@@ -383,7 +387,7 @@ export default Plugin.define({
           if (part.type !== "tool" || part.name !== "subagent" || part.state.status !== "completed") continue
           const role = part.state.input?.agent
           const id = part.state.metadata?.sessionID
-          if (!marks.has(role) || typeof id !== "string") continue
+          if (typeof role !== "string" || !marks.has(role) || typeof id !== "string") continue
           const ids = children.get(role) ?? new Set<string>()
           ids.add(id)
           children.set(role, ids)
@@ -399,7 +403,7 @@ export default Plugin.define({
         const history = await ctx.session.context({sessionID: childID})
         const answers = history.filter(m => m.type === "assistant")
         const answer = answers.at(-1)
-        if (!answer?.time.completed || answer.error || !answer.model) continue
+        if (!answer?.time.completed || answer.error || !answer.model || answer.finish !== "stop") continue
         const model = answer.model
         const variant = model.variant && model.variant !== "default" ? "#" + model.variant : ""
         const tokens = answers.reduce((sum,m) => {
@@ -407,7 +411,7 @@ export default Plugin.define({
           return t ? sum + t.input + t.output + t.reasoning + t.cache.read + t.cache.write : sum
         }, 0)
         rows.push({domain, role, model: model.providerID + "/" + model.id + variant,
-          ok: marks.get(role)!, tokens, uncached: answers.reduce((n,a) => n + (a.tokens ? a.tokens.input + a.tokens.output + a.tokens.reasoning : 0), 0), ms: answer.time.completed - child.time.created})
+          ok: marks.get(role) === false || /^(?:я )?не (?:выполнил|смог|удалось)|^i (?:failed|could not)/iu.test(answer.content.filter(p=>p.type==="text").map(p=>p.text).join(" ").trim()) ? false : null, tokens, uncached: answers.reduce((n,a) => n + (a.tokens ? a.tokens.input + a.tokens.output + a.tokens.reasoning : 0), 0), ms: answer.time.completed - child.time.created})
       }
       if (rows.length) {
         // Immutable per-turn keys avoid lost updates between parallel chats.

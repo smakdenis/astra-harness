@@ -7,18 +7,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node tests/privacy.mjs
-      - run: node --test tests/hardware.test.cjs tests/benchmark.test.cjs tests/local.test.cjs tests/code-context.test.cjs tests/usage-pair.test.cjs
-      - run: node tests/config.mjs
-      - run: node tests/quota.mjs
-      - run: node tests/vision.mjs
-      - run: node tests/install.mjs
-      - run: node tests/lead.mjs
-      - run: node tests/dots.mjs
+      - run: node tests/check-all.cjs
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/check-host.cjs
